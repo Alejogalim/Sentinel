@@ -1,0 +1,160 @@
+# Sentinel — Workflow
+
+Start here. This file says **who does what, in which order, and where our work meets**. Each task has its own file with steps and a pass test:
+
+- Lead → [`plans/lead/`](plans/lead/)
+- Teammate → [`plans/teammate/`](plans/teammate/)
+- Why we build it this way → [design doc](docs/superpowers/specs/2026-12-05-sentinel-design.md)
+
+## How we work
+
+1. **One feature at a time, end to end.** Backend + screen in Vantage + its demo moment. A task is done only when its **Pass test** passes on the demo apps.
+2. **Branch per task**: `lead/perimeter`, `teammate/dragnet`, … Merge to `main` only after the pass test. Lead reviews teammate merges at each checkpoint.
+3. **Stuck for more than 30 minutes?** Write what you tried in the task file under `## Notes`, ping the other person, move to the next step meanwhile.
+4. **Never change a shared contract** (section below) without telling the other person first.
+5. **Every number we show comes from a real run.** Attacks only against our own `demo/` apps. Nothing destructive in Maze content, nothing in the accessibility tree.
+
+## Names
+
+| Name | What it is | Owner |
+|---|---|---|
+| Vantage | Desktop app (Wails: Go + React) | Shell: teammate · features: each owner builds their own screen |
+| Dragnet | Exposure scan | Teammate |
+| Witness | Timestamped proof | Teammate |
+| Maze | Honest agent files, decoys, fake pages | Teammate |
+| Overclock | Pro license | Teammate |
+| Vouch | Verified client tier | Teammate |
+| Perimeter | Gateway + agent detection + response ladder | Lead |
+| Tripwire | Canaries + watermarks | Lead |
+| Lineup | Clone comparison + evidence pack | Lead |
+| Nightscope | Clone radar | Lead |
+| Carbon | Hardening + measurement | Lead |
+| Nucleus | Server (licenses, Nightscope, hosted Perimeter) | Lead creates it; teammate adds license endpoint |
+
+## Order of work
+
+```mermaid
+flowchart LR
+  PF[Preflight - both] --> L0[L0 Core]
+  PF --> T0[T0 Apps + shell]
+  L0 --> L1[L1 Perimeter] --> L2[L2 Tripwire] --> L3[L3 Lineup] --> L4[L4 Nightscope] --> L5[L5 Carbon]
+  T0 --> T1[T1 Dragnet] --> T2[T2 Witness] --> T3[T3 Maze] --> T4[T4 Overclock] --> T5[T5 Vantage modes] --> T6[T6 Vouch]
+  T3 -. decoy bundle .-> L1
+  L2 -. canary list .-> T2
+  L2 -. canaries .-> L3
+  T2 -. proof bundle .-> L3
+```
+
+Dotted lines = where one person's output feeds the other. Until it arrives, use the stub described in the task file.
+
+## Schedule
+
+### Dec 5 evening — Preflight (both, ~2h)
+
+| # | Check | Pass | If it fails |
+|---|---|---|---|
+| P1 | CommandCode API | OpenAI-style `/chat/completions` call returns a DeepSeek V4.1 Flash reply | DeepSeek API or OpenRouter (only base URL changes) |
+| P2 | Vision model | One image-capable model reachable (CommandCode, Gemini Flash free, or Ollama `qwen2.5-vl`) | Lineup stage 2 runs text-only |
+| P3 | Wails | `wails doctor` green; `wails init -t react-ts` builds and opens a window | Fix webkit2gtk deps on Linux first |
+| P4 | Timestamping | FreeTSA returns an RFC 3161 token; Rekor reachable | Witness uses RFC 3161 only |
+| P5 | Agent attacker | `browser-use` completes one task on `localhost` with P1's model | Playwright crawler script |
+| P6 | Tools | Go ≥1.23, Node ≥20, `garble`, `javascript-obfuscator`, Chromium | — |
+| P7 | Repo | Layout below committed; both run `make dev` | — |
+
+### Day 1 — Dec 6
+
+| Time | Lead | Teammate |
+|---|---|---|
+| 08:00–11:00 | [L0 Core](plans/lead/00-core.md) | [T0 Apps + Vantage shell](plans/teammate/00-apps-and-shell.md) |
+| 11:00–20:00 | [L1 Perimeter](plans/lead/01-perimeter.md) | 11–16 [T1 Dragnet](plans/teammate/01-dragnet.md) · 16–20 [T2 Witness](plans/teammate/02-witness.md) |
+| 20:00–24:00 | [L2 Tripwire](plans/lead/02-tripwire.md) | [T3 Maze](plans/teammate/03-maze.md) |
+| 24:00 | **Checkpoint 1** (both): Dragnet on StudyForge → Witness snapshot → agent vs Tradequote behind Perimeter. Record a rough screen capture. Lead reviews and merges. | |
+
+### Day 2 — Dec 7
+
+| Time | Lead | Teammate |
+|---|---|---|
+| 08:00–13:00 | [L3 Lineup](plans/lead/03-lineup.md) | [T4 Overclock](plans/teammate/04-overclock.md) |
+| 13:00–17:00 | [L4 Nightscope](plans/lead/04-nightscope.md) | [T5 Vantage modes + settings](plans/teammate/05-vantage-modes.md) |
+| 17:00–21:00 | [L5 Carbon](plans/lead/05-carbon.md) | [T6 Vouch](plans/teammate/06-vouch.md) |
+| 21:00–24:00 | **Checkpoint 2** (both): full demo script end to end twice, fix breaks, tag `v1-demo`. | |
+
+### Dec 8–11 — Overflow and polish (both)
+- Finish anything unfinished, in priority order: L0, T0, L1, T1, T2, L2, L3, T3, then the rest.
+- Measurements into `docs/results.md` (with n): Perimeter AUC, detection latency, requests absorbed by Maze, Carbon before/after.
+- UI pass: consistency, copy, keyboard navigation, contrast.
+- Devpost description: problem, how it works, tech, challenges, limits.
+- Rehearse video (design §7) 3×; record final + backup take on Dec 11.
+
+### Dec 12 — Submit
+Freeze 12:00 PST. Upload video, write-up, repo link. Submit by 18:00 PST (2h buffer before 20:00).
+
+## If we fall behind
+
+A task that isn't done when its block ends keeps going **only if it's L0, T0, L1, T1 or T2**. Anything else moves to Dec 8 and the owner starts their next block. Cut last-to-first: Vouch → Carbon → Nightscope → Vantage polish → Lineup stage 2 (keep stage 1 + Tripwire decode). Never cut: Perimeter, Tripwire, Witness, Dragnet, the live agent demo.
+
+## Repo layout
+
+```
+go.mod                       module github.com/Alejogalim/sentinel
+Makefile                     dev, build, demo
+cmd/
+  sentinel-vantage/          Wails app (main.go, app.go bindings, frontend/ React+TS)
+  sentinel-perimeter/        reverse proxy + admin API
+  sentinel-nucleus/          licenses, Nightscope scheduler, hosted Perimeter registry
+internal/
+  ai/  store/  events/       shared: LLM client, SQLite, event types
+  dragnet/  witness/  maze/  overclock/  vouch/          teammate
+  perimeter/  tripwire/  lineup/  nightscope/  carbon/  lead
+demo/
+  tradequote/                web/ (Vite React TS), api/ (Go), seed/materials.json
+  studyforge/                vibecoded app (leaks kept on purpose)
+  clone/                     agent-built Tradequote clone (made in L3)
+  attacker/                  browser-use tasks, crawler script, clone prompt
+```
+
+Ports: Tradequote `:8080` · Perimeter proxy `:8000`, admin `:7701` · Nucleus `:7700` · StudyForge `:5174`.
+
+## Shared contracts
+
+```go
+// internal/ai
+type Provider struct{ Name, BaseURL, Model, APIKey string; Local bool }
+type Client interface {
+    Chat(ctx context.Context, msgs []Message, opts ChatOpts) (Reply, error) // opts: JSONSchema, Images, MaxTokens
+}
+func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeholders
+```
+
+```jsonc
+// Dragnet finding
+{ "id": "F-012", "severity": "critical|high|medium|low",
+  "category": "secret|logic_in_client|sourcemap|endpoint_map|prompt_leak|debug_artifact",
+  "location": { "url": "...", "file": "...", "line": 42 },
+  "evidence": "short excerpt (redacted)", "why": "what a copier gets",
+  "fix": "concrete step", "autofix": true }
+```
+
+```jsonc
+// Perimeter event — SSE GET :7701/events
+{ "ts": "...", "session": "s_ab12", "kind": "request|score|ladder|decoy_hit|canary_served|tarpit",
+  "path": "/api/materials", "risk": 0.87, "level": 2, "reason": "34 routes/min, no assets loaded" }
+```
+
+```jsonc
+// Witness bundle — <app>.witness.json
+{ "v": 1, "subject": { "kind": "folder|url", "name": "tradequote",
+    "files": [{ "path": "...", "sha256": "..." }], "screenshots": [{ "name": "...", "sha256": "..." }] },
+  "canaries": ["resolveTenantLedgerAliasV7", "SKU BM-7741-Q"],
+  "created": "...", "digest": "sha256 of RFC 8785 canonical subject+canaries",
+  "tsa": { "url": "https://freetsa.org/tsr", "token": "base64" },
+  "rekor": { "uuid": "...", "logIndex": 0, "inclusionProof": {} } }
+```
+
+```jsonc
+// Maze decoy bundle — maze.bundle.json (signed)
+{ "v": 1, "app": "tradequote", "rotation": "2026-12-06",
+  "files": { "AGENTS.md": "...", "llms.txt": "...", "robots.txt": "..." },
+  "decoys": [{ "route": "/api/_v7/ledger-alias", "kind": "endpoint|page|row", "body": "...", "canary": "resolveTenantLedgerAliasV7" }],
+  "signature": "ed25519 base64" }
+```
