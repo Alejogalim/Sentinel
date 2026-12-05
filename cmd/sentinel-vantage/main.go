@@ -4,6 +4,7 @@ import (
 	"embed"
 	"io/fs"
 	"log"
+	"os"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -17,6 +18,12 @@ import (
 var assets embed.FS
 
 func main() {
+	// `sentinel-vantage witness verify <file>` runs headless: a proof is only
+	// worth something if a script can check it without opening a window.
+	if len(os.Args) > 1 && os.Args[1] == "witness" {
+		os.Exit(runWitnessCLI(os.Args[2:]))
+	}
+
 	st, err := store.Open(store.DefaultPath())
 	if err != nil {
 		log.Fatalf("vantage: open store: %v", err)

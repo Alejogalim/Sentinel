@@ -96,6 +96,47 @@ export type ApplyResult = {
   branch?: string
 }
 
+/** One snapshot in the Witness timeline. Halves are recorded, not implied. */
+export type WitnessView = {
+  id: number
+  digest: string
+  created: string
+  subjectName: string
+  kind: 'folder' | 'url'
+  fileCount: number
+  /** FreeTSA timestamp token present and checked. */
+  tsa: boolean
+  /** Rekor transparency-log entry present and checked. */
+  rekor: boolean
+}
+
+/** What POST /api/witness/verify reports about one bundle. */
+export type VerifyResult = {
+  ok: boolean
+  digest: boolean
+  tsa: boolean
+  rekor: boolean
+  problems?: string[]
+  /** Files whose hash no longer matches, named so the user knows what moved. */
+  changed?: string[]
+}
+
+/** The full <app>.witness.json as GET /api/witness/bundle returns it. */
+export type WitnessBundle = {
+  v: number
+  subject: {
+    kind: 'folder' | 'url'
+    name: string
+    files: { path: string; sha256: string }[]
+    screenshots?: { name: string; sha256: string }[]
+  }
+  canaries: string[]
+  created: string
+  digest: string
+  tsa?: { url: string; token: string }
+  rekor?: { uuid: string; logIndex: number; inclusionProof?: unknown }
+}
+
 export type CoreEvent = {
   ts: string
   session: string
@@ -161,6 +202,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, findingId, branch }),
     }),
+  // Witness routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
+  // this build yet", so the screen never disappears behind an error.
+  witnessSnapshot: (appId: number) =>
+    request<WitnessView>('/api/witness/snapshot', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  witnessBundles: (appId: number) => request<WitnessView[]>(`/api/witness/bundles?appId=${appId}`),
+  witnessVerify: (appId: number, bundleId: number) =>
+    request<VerifyResult>('/api/witness/verify', {
+      method: 'POST',
+      body: JSON.stringify({ appId, bundleId }),
+    }),
+  witnessBundle: (appId: number, bundleId: number) =>
+    request<WitnessBundle>(`/api/witness/bundle?appId=${appId}&bundleId=${bundleId}`),
 }
 
 export function eventsURL() {

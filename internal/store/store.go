@@ -197,6 +197,73 @@ func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 	return apps, nil
 }
 
+// WitnessRecord is one stored witness bundle: what an app was, when, and the
+// TSA/Rekor proof that it was that way at that time.
+type WitnessRecord struct {
+	ID      int64     `json:"id"`
+	AppID   int64     `json:"appId"`
+	Digest  string    `json:"digest"`
+	Bundle  []byte    `json:"bundle"`
+	Created time.Time `json:"created"`
+}
+
+// SaveWitness stores bundleJSON (the <app>.witness.json bytes) for appID and
+// returns the new row id. The bundle is kept verbatim so it verifies later even
+// if the in-memory struct changes shape.
+func (s *Store) SaveWitness(ctx context.Context, appID int64, digest string, bundleJSON []byte) (int64, error) {
+	digest = strings.TrimSpace(digest)
+	if digest == "" {
+		return 0, errors.New("store: witness digest required")
+	}
+	if len(bundleJSON) == 0 {
+		return 0, errors.New("store: witness bundle required")
+	}
+
+	created := time.Now().UTC().Truncate(time.Second)
+	res, err := s.DB.ExecContext(ctx,
+		`INSERT INTO witness (app_id, digest, bundle, created) VALUES (?, ?, ?, ?)`,
+		appID, digest, string(bundleJSON), formatTime(created))
+	if err != nil {
+		return 0, fmt.Errorf("store: save witness: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("store: save witness id: %w", err)
+	}
+	return id, nil
+}
+
+// ListWitness returns appID's bundles newest first; the slice is empty, never
+// nil, so an app that was never witnessed is not an error.
+func (s *Store) ListWitness(ctx context.Context, appID int64) ([]WitnessRecord, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, app_id, digest, bundle, created FROM witness WHERE app_id = ? ORDER BY created DESC, id DESC`,
+		appID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list witness: %w", err)
+	}
+	defer rows.Close()
+
+	records := []WitnessRecord{}
+	for rows.Next() {
+		var (
+			r       WitnessRecord
+			created string
+		)
+		if err := rows.Scan(&r.ID, &r.AppID, &r.Digest, &r.Bundle, &created); err != nil {
+			return nil, fmt.Errorf("store: scan witness: %w", err)
+		}
+		if r.Created, err = time.Parse(time.RFC3339, created); err != nil {
+			return nil, fmt.Errorf("store: parse witness %d time: %w", r.ID, err)
+		}
+		records = append(records, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list witness: %w", err)
+	}
+	return records, nil
+}
+
 // formatTime renders t as RFC3339 UTC, the schema's timestamp form.
 func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)

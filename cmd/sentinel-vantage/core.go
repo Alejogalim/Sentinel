@@ -22,6 +22,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/store"
+	"github.com/Alejogalim/sentinel/internal/witness"
 )
 
 // version is reported by the core health endpoint.
@@ -128,6 +129,90 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		return nil, false
 	}
 
+	// ---- Witness ----
+	// A snapshot is hashes + a digest + two external proofs. Nothing about the
+	// user's code leaves the machine.
+
+	// witnessView is the timeline row; the full bundle stays in the store.
+	type witnessView struct {
+		ID          int64    `json:"id"`
+		Digest      string   `json:"digest"`
+		Created     string   `json:"created"`
+		SubjectName string   `json:"subjectName"`
+		Kind        string   `json:"kind"`
+		FileCount   int      `json:"fileCount"`
+		TSA         bool     `json:"tsa"`
+		Rekor       bool     `json:"rekor"`
+		Warnings    []string `json:"warnings,omitempty"`
+	}
+
+	viewOf := func(id int64, b witness.Bundle, warnings []string) witnessView {
+		return witnessView{
+			ID:          id,
+			Digest:      b.Digest,
+			Created:     b.Created,
+			SubjectName: b.Subject.Name,
+			Kind:        b.Subject.Kind,
+			FileCount:   len(b.Subject.Files),
+			TSA:         b.TSA != nil,
+			Rekor:       b.Rekor != nil,
+			Warnings:    warnings,
+		}
+	}
+
+	// takeWitness snapshots the app and asks for both proofs. A failing proof is
+	// a warning, not a failure: an offline machine must still produce a bundle
+	// that says "FreeTSA pending" rather than refusing to witness anything.
+	takeWitness := func(ctx context.Context, app store.App) (witness.Bundle, []string, error) {
+		var subj witness.Subject
+		var err error
+		if app.Kind == "web" {
+			if strings.TrimSpace(app.URL) == "" {
+				return witness.Bundle{}, nil, errAppNoURL
+			}
+			subj, err = witness.SnapshotURL(ctx, app.URL)
+		} else {
+			if strings.TrimSpace(app.Root) == "" {
+				return witness.Bundle{}, nil, errAppNoRoot
+			}
+			subj, err = witness.SnapshotFolder(ctx, app.Root)
+		}
+		if err != nil {
+			return witness.Bundle{}, nil, err
+		}
+
+		// Canaries come from Tripwire (L2). Until it lands the list is empty,
+		// which is honest: we have no marks to include yet.
+		b, err := witness.New(subj, nil, time.Now())
+		if err != nil {
+			return witness.Bundle{}, nil, err
+		}
+		var warnings []string
+		if tsa, err := witness.Stamp(ctx, b); err != nil {
+			warnings = append(warnings, "timestamp authority: "+err.Error())
+		} else {
+			b.TSA = &tsa
+		}
+		if rk, err := witness.Publish(ctx, b); err != nil {
+			warnings = append(warnings, "transparency log: "+err.Error())
+		} else {
+			b.Rekor = &rk
+		}
+		return b, warnings, nil
+	}
+
+	saveWitness := func(ctx context.Context, appID int64, b witness.Bundle, warnings []string) (witnessView, error) {
+		body, err := json.MarshalIndent(b, "", "  ")
+		if err != nil {
+			return witnessView{}, err
+		}
+		id, err := st.SaveWitness(ctx, appID, b.Digest, body)
+		if err != nil {
+			return witnessView{}, err
+		}
+		return viewOf(id, b, warnings), nil
+	}
+
 	mux.HandleFunc("POST /api/dragnet/scan", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AppID   int64 `json:"appId"`
@@ -166,6 +251,22 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		})
 
 		writeJSON(w, http.StatusOK, rep)
+
+		// Auto-snapshot after every scan, in the background: FreeTSA and Rekor
+		// take seconds, and a scan should not wait for a proof to be filed. A
+		// failure is logged and shown in the Witness screen as a pending half.
+		go func(app store.App) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			b, warnings, err := takeWitness(ctx, app)
+			if err != nil {
+				log.Printf("witness: auto-snapshot for %s failed: %v", app.Name, err)
+				return
+			}
+			if _, err := saveWitness(ctx, app.ID, b, warnings); err != nil {
+				log.Printf("witness: saving auto-snapshot for %s failed: %v", app.Name, err)
+			}
+		}(*target)
 	})
 
 	mux.HandleFunc("GET /api/ai/status", func(w http.ResponseWriter, r *http.Request) {
@@ -347,6 +448,132 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		}
 		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
 	})
+	mux.HandleFunc("POST /api/witness/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := lookupApp(w, r, body.AppID)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		b, warnings, err := takeWitness(ctx, *target)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		view, err := saveWitness(r.Context(), target.ID, b, warnings)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		bus.Publish(events.Event{
+			TS:      time.Now().UTC(),
+			Session: "witness",
+			Kind:    events.KindScore,
+			Path:    target.URL,
+			Reason:  fmt.Sprintf("witness: snapshot %d for %s (%s)", view.ID, target.Name, view.Digest[:12]),
+		})
+		writeJSON(w, http.StatusOK, view)
+	})
+
+	mux.HandleFunc("GET /api/witness/bundles", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		records, err := st.ListWitness(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		views := make([]witnessView, 0, len(records))
+		for _, rec := range records {
+			var b witness.Bundle
+			if err := json.Unmarshal(rec.Bundle, &b); err != nil {
+				continue // a bundle we cannot parse cannot be shown either
+			}
+			views = append(views, viewOf(rec.ID, b, nil))
+		}
+		writeJSON(w, http.StatusOK, views)
+	})
+
+	// witnessRecord finds one stored bundle for an app.
+	witnessRecord := func(r *http.Request, appID, bundleID int64) (witness.Bundle, store.WitnessRecord, error) {
+		records, err := st.ListWitness(r.Context(), appID)
+		if err != nil {
+			return witness.Bundle{}, store.WitnessRecord{}, err
+		}
+		for _, rec := range records {
+			if rec.ID != bundleID {
+				continue
+			}
+			var b witness.Bundle
+			if err := json.Unmarshal(rec.Bundle, &b); err != nil {
+				return witness.Bundle{}, rec, err
+			}
+			return b, rec, nil
+		}
+		return witness.Bundle{}, store.WitnessRecord{}, errors.New("unknown snapshot")
+	}
+
+	mux.HandleFunc("GET /api/witness/bundle", func(w http.ResponseWriter, r *http.Request) {
+		appID, err1 := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		bundleID, err2 := strconv.ParseInt(r.URL.Query().Get("bundleId"), 10, 64)
+		if err1 != nil || err2 != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId and bundleId are required"))
+			return
+		}
+		b, _, err := witnessRecord(r, appID, bundleID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, b)
+	})
+
+	mux.HandleFunc("POST /api/witness/verify", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID    int64 `json:"appId"`
+			BundleID int64 `json:"bundleId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := lookupApp(w, r, body.AppID)
+		if !ok {
+			return
+		}
+		b, _, err := witnessRecord(r, body.AppID, body.BundleID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		// Re-read the subject now: verification is about whether the app still
+		// matches what was witnessed, not whether the bundle parses.
+		var current witness.Subject
+		if b.Subject.Kind == "web" {
+			current, err = witness.SnapshotURL(ctx, target.URL)
+		} else {
+			current, err = witness.SnapshotFolder(ctx, target.Root)
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, witness.Verify(ctx, b, current))
+	})
+
 	mux.Handle("/", uiHandler{ui: ui})
 
 	srv := &http.Server{Addr: addr, Handler: guard(port, mux)}

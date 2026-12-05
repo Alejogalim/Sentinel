@@ -1,8 +1,10 @@
 module github.com/Alejogalim/sentinel
 
-go 1.26.0
+go 1.27
 
 require (
+	github.com/digitorus/pkcs7 v0.0.0-20260914070511-d678ea5ea03f
+	github.com/digitorus/timestamp v0.0.0-20260914073129-b4b58b92aa51
 	github.com/wailsapp/wails/v2 v2.17.1
 	modernc.org/sqlite v1.64.0
 )

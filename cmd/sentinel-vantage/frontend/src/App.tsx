@@ -6,6 +6,7 @@ import { Button } from './components/ui/button'
 import { Apps } from './screens/Apps'
 import { FeatureScreen } from './screens/features'
 import { Dragnet } from './screens/Dragnet'
+import { Witness } from './screens/Witness'
 import { Settings } from './screens/Settings'
 import { useApps } from './lib/useApps'
 import { useCore, type CoreStatus } from './lib/useCore'
@@ -157,6 +158,7 @@ export default function App() {
                 />
               )}
               {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
+              {screen === 'witness' && <Witness apps={apps} status={core.status} />}
               {screen === 'settings' && (
                 <Settings
                   status={core.status}
@@ -165,9 +167,10 @@ export default function App() {
                   eventCount={events.count}
                 />
               )}
-              {screen !== 'apps' && screen !== 'settings' && screen !== 'dragnet' && (
-                <FeatureScreen screenKey={screen} />
-              )}
+              {screen !== 'apps' &&
+                screen !== 'settings' &&
+                screen !== 'dragnet' &&
+                screen !== 'witness' && <FeatureScreen screenKey={screen} />}
             </motion.div>
           </AnimatePresence>
         </main>
