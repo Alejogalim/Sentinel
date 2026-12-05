@@ -137,6 +137,53 @@ export type WitnessBundle = {
   rekor?: { uuid: string; logIndex: number; inclusionProof?: unknown }
 }
 
+/** One fake thing only a flagged session may find. The canary marks what it copies. */
+export type MazeDecoy = {
+  route: string
+  kind: 'endpoint' | 'page' | 'row'
+  body: string
+  canary: string
+}
+
+/** maze.bundle.json, signed on approval. Files are plain text, named by filename. */
+export type MazeBundle = {
+  v: number
+  app: string
+  rotation: string
+  files: Record<string, string>
+  decoys: MazeDecoy[]
+  /** Empty until the core signs this bundle. */
+  signature: string
+}
+
+/** One linter finding. "block" must stop approval; "warn" is worth seeing. */
+export type MazeProblem = {
+  field: string
+  rule: string
+  detail: string
+  severity: 'block' | 'warn'
+}
+
+/** What POST /api/maze/draft returns: the draft plus the linter's verdict. */
+export type MazeDraft = {
+  bundle: MazeBundle
+  problems: MazeProblem[]
+}
+
+/** What POST /api/maze/approve returns once the core has signed the bundle. */
+export type MazeApproval = {
+  bundle: MazeBundle
+  problems: MazeProblem[]
+  approved: boolean
+}
+
+/** What GET /api/maze/stats reports. Absent routes mean no counter, not zero. */
+export type MazeStats = {
+  decoyHits: number
+  agentRequests: number
+  humanRequests: number
+}
+
 export type CoreEvent = {
   ts: string
   session: string
@@ -218,6 +265,21 @@ export const api = {
     }),
   witnessBundle: (appId: number, bundleId: number) =>
     request<WitnessBundle>(`/api/witness/bundle?appId=${appId}&bundleId=${bundleId}`),
+  // Maze routes are newer still: a core built before them answers 404 (and an
+  // unfinished one 501). Maze.tsx says so inline rather than failing the screen.
+  mazeDraft: (appId: number) =>
+    request<MazeDraft>('/api/maze/draft', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  mazeApprove: (appId: number) =>
+    request<MazeApproval>('/api/maze/approve', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  // 404 here is the normal state before the first approval, not an error.
+  mazeBundle: (appId: number) => request<MazeBundle>(`/api/maze/bundle?appId=${appId}`),
+  mazeStats: (appId: number) => request<MazeStats>(`/api/maze/stats?appId=${appId}`),
 }
 
 export function eventsURL() {

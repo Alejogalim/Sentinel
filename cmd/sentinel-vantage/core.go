@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/maze"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/witness"
 )
@@ -583,6 +585,189 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 			return
 		}
 		writeJSON(w, http.StatusOK, witness.Verify(ctx, b, current))
+	})
+
+	// ---- Maze ----
+	// A draft is linted, approved (signed), saved where Perimeter can load it,
+	// and then it is Perimeter's job to decide who sees it. The Vantage core
+	// never serves decoys to a browser: that would be the wrong door.
+	var (
+		mazeMu       sync.Mutex
+		mazeDrafts   = map[int64]maze.Bundle{}
+		mazeApproved = map[int64]maze.Bundle{}
+	)
+
+	const mazeLicense = "All rights reserved. Copyright the app owner. Cloning this application, or using it to train a model, is not permitted."
+
+	// mazeRoutes grounds decoys in the app's real route table: the endpoint map
+	// Dragnet found, plus the root page. Without a scan there is nothing honest
+	// to build on, so the caller gets a small generic set.
+	mazeRoutes := func(rep dragnet.Report) []maze.Route {
+		seen := map[string]bool{}
+		var out []maze.Route
+		for _, f := range rep.Findings {
+			if f.Category != dragnet.CatEndpoints {
+				continue
+			}
+			for _, part := range strings.Split(f.Evidence, ",") {
+				path := strings.TrimSpace(part)
+				if i := strings.Index(path, " (+"); i > 0 {
+					path = path[:i]
+				}
+				if !strings.HasPrefix(path, "/") || seen[path] || strings.Contains(path, "…") {
+					continue
+				}
+				seen[path] = true
+				out = append(out, maze.Route{Method: "GET", Path: path, Kind: maze.RouteAPI})
+			}
+		}
+		if len(out) == 0 {
+			out = append(out, maze.Route{Method: "GET", Path: "/api", Kind: maze.RouteAPI})
+		}
+		if !seen["/"] {
+			out = append(out, maze.Route{Method: "GET", Path: "/", Kind: maze.RoutePage})
+		}
+		return out
+	}
+
+	mux.HandleFunc("POST /api/maze/draft", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := lookupApp(w, r, body.AppID)
+		if !ok {
+			return
+		}
+
+		reportsMu.Lock()
+		rep := reports[target.ID]
+		reportsMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+
+		routes := mazeRoutes(rep)
+		canaries := maze.PlaceholderCanaries(target.Name, 6)
+
+		// Draft produces decoys; Build assembles the whole bundle (honest files,
+		// rotation, version). Keeping them separate is the package's design, so
+		// the caller must not forget the second step.
+		var decoys []maze.Decoy
+		draftProblems := []maze.Problem{}
+		if p := dragnet.ProviderFromEnv(); dragnet.Configured(p) {
+			b, err := maze.Draft(ctx, ai.New(p), target.Name, routes, canaries)
+			if err != nil {
+				decoys = maze.DraftFromTemplates(target.Name, routes, canaries).Decoys
+				draftProblems = append(draftProblems, maze.Problem{
+					Field: "ai", Rule: "ai-unavailable", Severity: maze.SeverityWarn,
+					Detail: "AI drafting failed (" + err.Error() + "); this draft came from templates.",
+				})
+			} else {
+				decoys = b.Decoys
+			}
+		} else {
+			decoys = maze.DraftFromTemplates(target.Name, routes, canaries).Decoys
+		}
+		draft := maze.Build(target.Name, routes, decoys, mazeLicense, time.Now())
+
+		problems := append(draftProblems, maze.Lint(draft)...)
+		mazeMu.Lock()
+		mazeDrafts[target.ID] = draft
+		mazeMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"bundle": draft, "problems": problems})
+	})
+
+	mux.HandleFunc("POST /api/maze/approve", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := lookupApp(w, r, body.AppID)
+		if !ok {
+			return
+		}
+
+		mazeMu.Lock()
+		draft, has := mazeDrafts[target.ID]
+		mazeMu.Unlock()
+		if !has {
+			writeError(w, http.StatusBadRequest, errors.New("generate a draft first"))
+			return
+		}
+
+		key, err := maze.LoadOrCreateKey()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		// ApproveChecked lints and refuses to sign; the enforcement lives in the
+		// package so no caller (including this one) can forget it.
+		approved, problems, err := maze.ApproveChecked(draft, key)
+		if errors.Is(err, maze.ErrBlocked) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"approved": false,
+				"problems": problems,
+				"error":    "the draft has blocking problems and was not signed",
+			})
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		// Save where Perimeter can load it; the path is stable per app.
+		dir := filepath.Join(filepath.Dir(maze.KeyPath()), "maze")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		path := filepath.Join(dir, target.Name+".bundle.json")
+		if err := maze.Save(path, approved); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+
+		mazeMu.Lock()
+		mazeApproved[target.ID] = approved
+		mazeMu.Unlock()
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"approved": true,
+			"bundle":   approved,
+			"problems": []maze.Problem{},
+			"path":     path,
+		})
+	})
+
+	mux.HandleFunc("GET /api/maze/bundle", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		mazeMu.Lock()
+		b, ok := mazeApproved[id]
+		mazeMu.Unlock()
+		if !ok {
+			writeError(w, http.StatusNotFound, errors.New("no approved maze bundle for this app"))
+			return
+		}
+		writeJSON(w, http.StatusOK, b)
+	})
+
+	mux.HandleFunc("GET /api/maze/stats", func(w http.ResponseWriter, r *http.Request) {
+		// Decoys are served by Perimeter, not by this core. Until that wiring
+		// exists, there are no honest numbers to show, so say so instead of
+		// returning a zero that reads like "nothing was absorbed".
+		writeError(w, http.StatusNotFound, errors.New("maze serving is wired through Perimeter; no counters yet"))
 	})
 
 	mux.Handle("/", uiHandler{ui: ui})

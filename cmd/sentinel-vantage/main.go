@@ -23,6 +23,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "witness" {
 		os.Exit(runWitnessCLI(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "maze" {
+		os.Exit(runMazeCLI(os.Args[2:]))
+	}
 
 	st, err := store.Open(store.DefaultPath())
 	if err != nil {

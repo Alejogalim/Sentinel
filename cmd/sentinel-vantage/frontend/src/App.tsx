@@ -6,6 +6,7 @@ import { Button } from './components/ui/button'
 import { Apps } from './screens/Apps'
 import { FeatureScreen } from './screens/features'
 import { Dragnet } from './screens/Dragnet'
+import { Maze } from './screens/Maze'
 import { Witness } from './screens/Witness'
 import { Settings } from './screens/Settings'
 import { useApps } from './lib/useApps'
@@ -19,6 +20,7 @@ type Screen =
   | { id: 'dragnet' }
   | { id: 'perimeter' }
   | { id: 'tripwire' }
+  | { id: 'maze' }
   | { id: 'witness' }
   | { id: 'lineup' }
   | { id: 'nightscope' }
@@ -29,6 +31,7 @@ const nav: { id: Screen['id']; label: string; section: 'overview' | 'protect' }[
   { id: 'dragnet', label: 'Dragnet', section: 'protect' },
   { id: 'perimeter', label: 'Perimeter', section: 'protect' },
   { id: 'tripwire', label: 'Tripwire', section: 'protect' },
+  { id: 'maze', label: 'Maze', section: 'protect' },
   { id: 'witness', label: 'Witness', section: 'protect' },
   { id: 'lineup', label: 'Lineup', section: 'protect' },
   { id: 'nightscope', label: 'Nightscope', section: 'protect' },
@@ -158,6 +161,7 @@ export default function App() {
                 />
               )}
               {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
+              {screen === 'maze' && <Maze apps={apps} status={core.status} />}
               {screen === 'witness' && <Witness apps={apps} status={core.status} />}
               {screen === 'settings' && (
                 <Settings
@@ -170,6 +174,7 @@ export default function App() {
               {screen !== 'apps' &&
                 screen !== 'settings' &&
                 screen !== 'dragnet' &&
+                screen !== 'maze' &&
                 screen !== 'witness' && <FeatureScreen screenKey={screen} />}
             </motion.div>
           </AnimatePresence>
