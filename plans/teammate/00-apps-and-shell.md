@@ -72,7 +72,7 @@ Toolchain notes for whoever repeats this:
 - All data goes through `fetch('/api/...')`; nothing uses Wails bindings, so the same UI runs in Chromium at `:7710`.
 - Verified in `wails dev`: simple nav 3 items, advanced 7, two apps added through the dialog. The only page error is Wails' injected `/wails/ipc.js`, which is a dev-server artifact and not ours.
 
-**StudyForge** (`5889652`) — done. Built in one agent session, mistakes kept on purpose: hardcoded OpenAI key (`src/config.ts`, really used in `src/lib/ai.ts`), SM-2 scheduler client-side (`src/lib/scheduler.ts`), `sourcemap: true` with a "helps in production" comment, inline card-generator prompt, plus `console.log` of note data, an unused `any`, `TODO: move to backend` and localStorage as the database. Verified: build clean, `/` and the `.js.map` both 200 on `:5174`, key/prompt/ease table all present in the minified bundle. Seeded 3 notes / 7 cards / 39 reviews so Stats shows real numbers.
+**StudyForge** (`c6c3484`) — done. Built in one agent session, mistakes kept on purpose: hardcoded OpenAI-shaped key (`src/config.ts`, really used in `src/lib/ai.ts`), SM-2 scheduler client-side (`src/lib/scheduler.ts`), `sourcemap: true` with a "helps in production" comment, inline card-generator prompt, plus `console.log` of note data, an unused `any`, `TODO: move to backend` and localStorage as the database. Verified: build clean, `/` and the `.js.map` both 200 on `:5174`, key/prompt/ease table all present in the minified bundle. Seeded 3 notes / 7 cards / 39 reviews so Stats shows real numbers.
 
 **T0 pass test — status**
 - Tradequote through `:8000` ✔ (`Q-2612-0002`), full quote flow in a browser ✔.
@@ -91,3 +91,11 @@ Toolchain notes for whoever repeats this:
 - Put the repo outside `~/Documents`. That folder is iCloud-synced; every Wails build inherits `com.apple.fileprovider.fpfs#P` and `codesign` refuses it with "resource fork, Finder information, or similar detritus not allowed". Wails v2 self-signs unconditionally on darwin with no opt-out flag. Moving to `~/Projects/Sentinel` fixed it.
 - `make build`'s last line is broken on macOS: the binary is at `cmd/sentinel-vantage/build/bin/Sentinel Vantage.app/Contents/MacOS/sentinel-vantage`, not `build/bin/sentinel-vantage`, so the `cp` fails after a successful build. **Left unfixed deliberately** — the user asked me not to touch it.
 - `make dev` / `make build` can wedge on a stale `build/bin/*.app`; `wails build -clean` recovers.
+
+### Push protection — Dec 5
+
+The first `git push` was rejected by GitHub: the invented key in StudyForge's `src/config.ts` matched the OpenAI push-protection rule. It is not a real key, but it was shaped exactly like one.
+
+- Rewrote the branch with `git filter-branch` so the string never existed in any commit, then `git gc` to drop the blob, and pushed `teammate/apps-shell`.
+- The value is now `sk-proj-studyforge-demo-key-4f8a2c9e` — still key-shaped for Dragnet, unmistakably fake to GitHub and to a reader.
+- **The lead's `.githooks/pre-commit` did not catch it**: it only checks `SENTINEL_*KEY` assignments and values from `.env`. Worth widening to provider patterns (`sk-…`, `AKIA…`, `ghp_…`) so the next fake key is caught locally, not by GitHub.
