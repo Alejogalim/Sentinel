@@ -76,7 +76,13 @@ Toolchain notes for whoever repeats this:
 **T0 pass test — status**
 - Tradequote through `:8000` ✔ (`Q-2612-0002`), full quote flow in a browser ✔.
 - StudyForge on `:5174` ✔.
-- "Vantage opens with both apps listed" — the window renders (confirmed by the user: black/gold, Unbounded wordmark). The *listing* is manual for now: there is no `/api/apps` until L0, so the shell keeps the list in localStorage per origin. Add Tradequote and StudyForge once in the window and it sticks; once the core store lands they come from SQLite instead.
+- “Vantage opens with both apps listed” ✔ — after merging L0 (`faeba5c`): the shell reads `/api/apps` from the core's SQLite store, both apps are listed, and Open on Tradequote opens `http://localhost:8000/` ("New quote"). The Core is badged online.
+- App list is polled every 5s so apps added by the core appear without reloading the window.
+
+**Integration notes after L0**
+- Real core routes: `GET /api/health`, `GET|POST /api/apps` (`name`, `kind` = `web|desktop`, `root`, `url`), `GET /api/events`. The Vantage window serves the UI from its own asset server, so the client must call the absolute core origin `http://localhost:7710`, which the core's CORS guard allows for `wails://wails` and the dev origins.
+- **No `DELETE /api/apps` yet.** Remove surfaces the core's 404 instead of hiding the card; a delete route belongs to L0.
+- Open: `window.open` on http(s) origins, Wails `BrowserOpenURL` on `wails://`; the `wails dev` webview swallows `window.open`, so runtime is the fallback.
 
 **P5, real run against our own app (not a throwaway page):** `browser-use` + `deepseek/deepseek-v4.1-flash` created a quote in Tradequote end to end — searched "seam tile", added the first result, set qty 50, pressed Create quote — and returned `Q-2612-0003` in 13 steps / 35 s. That is the attacker baseline for L1.
 
