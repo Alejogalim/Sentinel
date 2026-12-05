@@ -12,3 +12,4 @@ cmd/sentinel-vantage/frontend/package.json.md5
 
 demo/tradequote/web/dist/
 *.tsbuildinfo
+demo/studyforge/dist/

@@ -52,5 +52,26 @@ Toolchain notes for whoever repeats this:
 
 ### Blockers
 
-- **T0 cannot start yet**: `origin/main` is still at `5b47f63` (docs only) — no `go.mod`, `Makefile`, `cmd/`, `internal/`. Waiting on the lead's `lead/core` skeleton (L0).
-- Branch naming: this work is on `Teammate-00`, but the plan asks for `teammate/apps-shell`. Will rename/fork when T0 actually starts unless told otherwise.
+- ~~T0 cannot start yet~~ — the lead pushed the P7 skeleton on Dec 5 (`84a632a` … `fbabfb5`), merged into this branch. `internal/*` is still `doc.go` stubs, so L0's `internal/ai`, `store`, `events` and the `:7710` API do not exist yet; the shell renders a real "core offline" state until they land.
+- ~~Branch naming~~ — branch renamed to `teammate/apps-shell`.
+
+### T0 progress — Dec 5
+
+**Tradequote** (`5ee80b2`) — done, pass test reached through Perimeter.
+- `api/main.go` on `:8080`: `/api/materials?q=&page=`, `/api/materials/{sku}`, `/api/quotes` (GET/POST), `/api/quotes/{id}`, `/api/regions`, `/api/categories`, `/api/healthz`; serves `web/dist` with SPA fallback.
+- `seed/gen`: deterministic generator, 2,000 materials, 18 categories, 18 invented brands, 3 regions. First version had ~2,160 possible names for a 2,000-item target and spun forever on duplicates — it now samples a prebuilt pool of combinations.
+- Pricing engine lives in `api/main.go` **and** `web/src/lib/pricing.ts` on purpose (Dragnet must find it). Confirmed `.07/.04/.015`, `/api/quotes` and `api/materials` survive in the built bundle.
+- Bug found and fixed: an empty quote was charged freight + tax ($157.69 for nothing). Freight now requires at least one line, in both engines.
+- Verified end to end in a real browser (Playwright): search → add → qty 120 → totals → saved `Q-2612-0001`; list and materials screens render; route through `:8000` creates `Q-2612-0002`.
+
+**Vantage shell** (`df66bb6`) — done.
+- Tailwind v4 theme from the design tokens, Unbounded wordmark / Geist / Geist Mono, metallic gradient only on the mark.
+- Sidebar per T0; Simple mode = Apps, Dragnet, Perimeter; Advanced reveals Tripwire, Witness, Lineup, Nightscope.
+- Add app dialog (Radix) with URL / folder tabs. **Folder picking is a text input for now** — the native picker needs a Wails binding in `app.go`, which belongs to the shell owner but depends on the core store.
+- All data goes through `fetch('/api/...')`; nothing uses Wails bindings, so the same UI runs in Chromium at `:7710`.
+- Verified in `wails dev`: simple nav 3 items, advanced 7, two apps added through the dialog. The only page error is Wails' injected `/wails/ipc.js`, which is a dev-server artifact and not ours.
+
+**macOS build notes for the lead (Linux unaffected):**
+- Put the repo outside `~/Documents`. That folder is iCloud-synced; every Wails build inherits `com.apple.fileprovider.fpfs#P` and `codesign` refuses it with "resource fork, Finder information, or similar detritus not allowed". Wails v2 self-signs unconditionally on darwin with no opt-out flag. Moving to `~/Projects/Sentinel` fixed it.
+- `make build`'s last line is broken on macOS: the binary is at `cmd/sentinel-vantage/build/bin/Sentinel Vantage.app/Contents/MacOS/sentinel-vantage`, not `build/bin/sentinel-vantage`, so the `cp` fails after a successful build. Needs a platform branch in the Makefile.
+- `make dev` / `make build` can wedge on a stale `build/bin/*.app`; `wails build -clean` recovers.
