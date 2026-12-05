@@ -1,56 +1,202 @@
-// Command sentinel-perimeter runs the Sentinel gateway: a reverse proxy in
-// front of the protected app plus an admin API for health and, later,
-// detection events and the response ladder.
+// Command sentinel-perimeter runs the Sentinel gateway: a reverse proxy in front of the
+// protected app with agent detection, the response ladder, and an admin API.
 package main
 
 import (
+	"bufio"
+	"crypto/rand"
+	"encoding/json"
+	"flag"
+	"fmt"
 	"log"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/perimeter"
 )
 
-func env(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+func main() {
+	args := os.Args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "serve":
+			runServe(args[1:])
+			return
+		case "train":
+			runTrain(args[1:])
+			return
+		case "package":
+			runPackage(args[1:])
+			return
+		}
 	}
-	return def
+	runServe(args)
 }
 
-func main() {
-	listen := env("PERIMETER_LISTEN", ":8000")
-	upstream := env("PERIMETER_UPSTREAM", "http://localhost:8080")
-	admin := env("PERIMETER_ADMIN", ":7701")
+// runServe starts the proxy and the admin API.
+func runServe(args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "path to perimeter.yaml (empty = defaults)")
+	weights := fs.String("weights", "", "trained weights JSON (empty = built-in prior)")
+	record := fs.String("record", "", "append labeled samples to this JSONL file")
+	label := fs.String("label", "", "label for -record: human or agent")
+	_ = fs.Parse(args)
 
-	target, err := url.Parse(upstream)
+	cfg, err := perimeter.LoadConfig(*cfgPath)
 	if err != nil {
-		log.Fatalf("perimeter: bad upstream %q: %v", upstream, err)
+		log.Fatalf("perimeter: %v", err)
+	}
+	model, err := loadModel(*weights)
+	if err != nil {
+		log.Fatalf("perimeter: %v", err)
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(target)
+	secret := []byte(os.Getenv("PERIMETER_SECRET"))
+	if len(secret) == 0 {
+		secret = make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			log.Fatalf("perimeter: secret: %v", err)
+		}
+	}
+
+	bundle := perimeter.StubBundle()
+	if cfg.MazeBundle != "" {
+		bundle, err = perimeter.LoadBundle(cfg.MazeBundle)
+		if err != nil {
+			log.Fatalf("perimeter: %v", err)
+		}
+	}
+
+	var rec *perimeter.Recorder
+	if *record != "" || *label != "" {
+		if *record == "" || *label == "" {
+			log.Fatal("perimeter: -record and -label must be set together")
+		}
+		rec, err = perimeter.NewRecorder(*record, *label)
+		if err != nil {
+			log.Fatalf("perimeter: %v", err)
+		}
+		defer rec.Close()
+	}
+
 	bus := events.NewBus()
+	gw, err := perimeter.NewGateway(cfg, model, perimeter.NewKeyer(secret), bus, bundle, rec)
+	if err != nil {
+		log.Fatalf("perimeter: %v", err)
+	}
 
-	adminMux := http.NewServeMux()
-	adminMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	adminMux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
-		events.ServeSSE(w, r, bus)
-	})
-
-	proxySrv := &http.Server{Addr: listen, Handler: proxy}
-	adminSrv := &http.Server{Addr: admin, Handler: adminMux}
-
-	log.Printf("perimeter: proxying %s -> %s", listen, upstream)
-	log.Printf("perimeter: admin on %s", admin)
+	log.Printf("perimeter: model n=%d auc=%.3f", model.N, model.AUC)
+	log.Printf("perimeter: proxying %s -> %s", cfg.Listen, cfg.Upstream)
+	log.Printf("perimeter: admin on %s", cfg.Admin)
 
 	errc := make(chan error, 2)
-	go func() { errc <- proxySrv.ListenAndServe() }()
-	go func() { errc <- adminSrv.ListenAndServe() }()
+	// No WriteTimeout: SSE and the tarpit write for as long as a session lasts.
+	go func() {
+		srv := &http.Server{Addr: cfg.Listen, Handler: gw, ReadHeaderTimeout: 10 * time.Second}
+		errc <- srv.ListenAndServe()
+	}()
+	go func() {
+		srv := &http.Server{Addr: cfg.Admin, Handler: gw.Admin(), ReadHeaderTimeout: 10 * time.Second}
+		errc <- srv.ListenAndServe()
+	}()
 	log.Fatalf("perimeter: %v", <-errc)
+}
+
+// loadModel returns the trained weights at path, or the built-in prior.
+func loadModel(path string) (*perimeter.Model, error) {
+	if path == "" {
+		return perimeter.DefaultModel(), nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var m perimeter.Model
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// runTrain fits a model from labeled samples and writes its JSON.
+func runTrain(args []string) {
+	fs := flag.NewFlagSet("train", flag.ExitOnError)
+	from := fs.String("from", "data/sessions.jsonl", "labeled samples (JSONL)")
+	out := fs.String("out", "internal/perimeter/weights.json", "model output path")
+	_ = fs.Parse(args)
+
+	samples, err := readSamples(*from)
+	if err != nil {
+		log.Fatalf("perimeter: %v", err)
+	}
+	model, err := perimeter.Train(samples)
+	if err != nil {
+		log.Fatalf("perimeter: %v", err)
+	}
+
+	human, agent := map[string]bool{}, map[string]bool{}
+	for _, s := range samples {
+		switch s.Label {
+		case "human":
+			human[s.Session] = true
+		case "agent":
+			agent[s.Session] = true
+		}
+	}
+	fmt.Printf("samples=%d sessions(human)=%d sessions(agent)=%d AUC=%.3f\n", len(samples), len(human), len(agent), model.AUC)
+
+	b, err := json.MarshalIndent(model, "", "  ")
+	if err != nil {
+		log.Fatalf("perimeter: %v", err)
+	}
+	if err := os.WriteFile(*out, append(b, '\n'), 0o644); err != nil {
+		log.Fatalf("perimeter: %v", err)
+	}
+}
+
+// readSamples reads a JSONL sample file.
+func readSamples(path string) ([]perimeter.Sample, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var out []perimeter.Sample
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var s perimeter.Sample
+		if err := json.Unmarshal([]byte(line), &s); err != nil {
+			return nil, fmt.Errorf("sample line %d: %w", len(out)+1, err)
+		}
+		out = append(out, s)
+	}
+	return out, sc.Err()
+}
+
+// runPackage writes a self-hosting package into a directory.
+func runPackage(args []string) {
+	fs := flag.NewFlagSet("package", flag.ExitOnError)
+	out := fs.String("out", "", "output directory (required)")
+	cfgPath := fs.String("config", "", "path to perimeter.yaml (empty = defaults)")
+	_ = fs.Parse(args)
+	if *out == "" {
+		log.Fatal("perimeter: package: -out is required")
+	}
+	cfg, err := perimeter.LoadConfig(*cfgPath)
+	if err != nil {
+		log.Fatalf("perimeter: %v", err)
+	}
+	if err := perimeter.WritePackage(*out, cfg); err != nil {
+		log.Fatalf("perimeter: %v", err)
+	}
+	fmt.Printf("wrote %s/{perimeter.yaml,Dockerfile,docker-compose.yml}\n", *out)
 }

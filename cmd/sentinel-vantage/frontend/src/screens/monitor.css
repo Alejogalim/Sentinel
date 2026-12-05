@@ -1,0 +1,412 @@
+/* Perimeter monitor. Self-contained palette: black canvas, basalt panels, no blur or glass. */
+
+.monitor {
+    --void: #000000;
+    --basalt: #12100C;
+    --raised: #1C1913;
+    --seam: #3A3122;
+    --gold: #D4A93C;
+    --gold-bright: #F2D27A;
+    --gold-deep: #8C6A1E;
+    --ivory: #EFE8D8;
+    --ash: #A39A86;
+    --ember: #E0563B;
+    --verdigris: #5FB39A;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 24px;
+    background: var(--void);
+    color: var(--ivory);
+    font-size: 0.95rem;
+}
+
+.monitor :focus-visible {
+    outline: 2px solid var(--gold-bright);
+    outline-offset: 2px;
+}
+
+/* Header: watch ring + title + stats. */
+
+.monitor-head {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+}
+
+.monitor-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.monitor-heading h2 {
+    margin: 0;
+    font-size: 1.6rem;
+    font-weight: 600;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    color: var(--gold);
+}
+
+.monitor-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 26px;
+    margin: 0;
+}
+
+.monitor-stats div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.monitor-stats dt {
+    font-size: 0.68rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ash);
+}
+
+.monitor-stats dd {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: 1.05rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--ivory);
+}
+
+/* Watch ring: gold scope, ember when agents are present. */
+
+.watch-ring {
+    flex: 0 0 96px;
+    width: 96px;
+    height: 96px;
+    --ring-tone: var(--gold);
+}
+
+.watch-ring.is-alert {
+    --ring-tone: var(--ember);
+    animation: watch-pulse 900ms ease-out 1;
+}
+
+.ring-rim {
+    fill: none;
+    stroke: var(--seam);
+    stroke-width: 1.5;
+}
+
+.watch-ring.is-alert .ring-rim {
+    stroke: var(--ring-tone);
+}
+
+.ring-inner {
+    fill: none;
+    stroke: var(--raised);
+    stroke-width: 1;
+}
+
+.ring-ticks line {
+    stroke: var(--gold-deep);
+    stroke-width: 1;
+}
+
+.watch-ring.is-alert .ring-ticks line {
+    stroke: var(--ember);
+}
+
+.watch-sweep {
+    transform-box: view-box;
+    transform-origin: center;
+    animation: watch-sweep 6s linear infinite;
+}
+
+.sweep-fill {
+    fill: var(--ring-tone);
+    opacity: 0.16;
+}
+
+.sweep-edge {
+    stroke: var(--ring-tone);
+    stroke-width: 1.5;
+    opacity: 0.85;
+}
+
+.ring-hub {
+    fill: var(--ring-tone);
+}
+
+@keyframes watch-sweep {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@keyframes watch-pulse {
+    0% {
+        transform: scale(1);
+        opacity: 0.65;
+    }
+    45% {
+        transform: scale(1.05);
+        opacity: 1;
+    }
+    100% {
+        transform: scale(1);
+        opacity: 1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .watch-sweep {
+        animation: none;
+    }
+
+    .watch-ring.is-alert {
+        animation: none;
+    }
+}
+
+/* Offline state. */
+
+.monitor-offline {
+    margin: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--ember);
+    background: var(--basalt);
+    color: var(--ember);
+    font-family: var(--mono);
+    font-size: 0.85rem;
+}
+
+/* Sessions table. */
+
+.sessions-wrap {
+    overflow-x: auto;
+}
+
+.sessions {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--basalt);
+    border: 1px solid var(--seam);
+}
+
+.sessions caption {
+    padding: 10px 14px;
+    text-align: left;
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ash);
+    border-bottom: 1px solid var(--seam);
+}
+
+.sessions th {
+    padding: 8px 14px;
+    text-align: left;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ash);
+    border-bottom: 1px solid var(--seam);
+    white-space: nowrap;
+}
+
+.sessions td {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--raised);
+    vertical-align: middle;
+}
+
+.sessions tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.sessions tbody tr:hover {
+    background: var(--raised);
+}
+
+.mono {
+    font-family: var(--mono);
+}
+
+.num {
+    font-variant-numeric: tabular-nums;
+    color: var(--ivory);
+}
+
+.session-id {
+    color: var(--gold);
+    white-space: nowrap;
+}
+
+.risk-cell {
+    white-space: nowrap;
+}
+
+.risk-value {
+    margin-right: 10px;
+}
+
+.spark {
+    vertical-align: middle;
+}
+
+.spark-line {
+    stroke: var(--gold);
+}
+
+.spark.is-alert .spark-line {
+    stroke: var(--ember);
+}
+
+.reason {
+    color: var(--ash);
+    max-width: 42ch;
+}
+
+.sessions-empty {
+    margin: 10px 0 0;
+    font-size: 0.85rem;
+    color: var(--ash);
+}
+
+/* Level badges. */
+
+.badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.badge.lvl-0 {
+    color: var(--verdigris);
+    border-color: var(--verdigris);
+}
+
+.badge.lvl-1 {
+    color: var(--gold);
+    border-color: var(--gold);
+}
+
+.badge.lvl-2 {
+    color: var(--ember);
+    border-color: var(--ember);
+}
+
+.badge.lvl-3 {
+    color: var(--void);
+    background: var(--ember);
+    border-color: var(--ember);
+}
+
+/* Live feed. */
+
+.feed {
+    padding: 12px 16px 14px;
+    background: var(--basalt);
+    border: 1px solid var(--seam);
+}
+
+.feed h3 {
+    margin: 0 0 10px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--ash);
+}
+
+.feed-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.feed-item {
+    display: grid;
+    grid-template-columns: 88px 160px 110px minmax(0, 1fr);
+    gap: 12px;
+    align-items: baseline;
+    font-size: 0.85rem;
+}
+
+.feed-time {
+    color: var(--gold-deep);
+    font-variant-numeric: tabular-nums;
+}
+
+.feed-session {
+    color: var(--gold);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.feed-kind {
+    color: var(--gold-bright);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.feed-reason {
+    color: var(--ash);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.feed-empty {
+    font-size: 0.85rem;
+    color: var(--ash);
+}
+
+/* App shell header (App.tsx); palette literals mirror the tokens above. */
+
+.monitor-app {
+    min-height: 100%;
+    background: #000000;
+    color: #EFE8D8;
+}
+
+.app-header {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+    padding: 22px 24px 0;
+}
+
+.app-header h1 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    color: #D4A93C;
+}
+
+.app-header-status {
+    margin: 0;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+    color: #A39A86;
+}

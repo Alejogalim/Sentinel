@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react'
 import {getJSON} from './api'
+import Monitor from './screens/Monitor'
 
 function App() {
     const [coreOnline, setCoreOnline] = useState(false)
@@ -20,11 +21,15 @@ function App() {
     }, [])
 
     return (
-        <main className="vantage-skeleton">
-            <h1>Sentinel</h1>
-            <p>Vantage — skeleton</p>
-            <p style={{color: '#8a8a8a'}}>{coreOnline ? 'core online' : 'core offline'}</p>
-        </main>
+        <div className="monitor-app">
+            <header className="app-header">
+                <h1>Sentinel</h1>
+                <p className="app-header-status" role="status">
+                    {coreOnline ? 'core online' : 'core offline'}
+                </p>
+            </header>
+            <Monitor/>
+        </div>
     )
 }
 
