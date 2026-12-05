@@ -39,7 +39,7 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false)
 
   const core = useCore()
-  const { apps, addApp, removeApp } = useApps(core.status)
+  const { apps, addApp, removeApp, error } = useApps(core.status)
 
   const visible = useMemo(
     () => nav.filter((n) => mode === 'advanced' || simpleScreens.includes(n.id)),
@@ -144,7 +144,13 @@ export default function App() {
               className="max-w-5xl"
             >
               {screen === 'apps' && (
-                <Apps apps={apps} status={core.status} onAdd={() => setAddOpen(true)} onRemove={removeApp} />
+                <Apps
+                  apps={apps}
+                  status={core.status}
+                  error={error}
+                  onAdd={() => setAddOpen(true)}
+                  onRemove={removeApp}
+                />
               )}
               {screen === 'settings' && <Settings status={core.status} version={core.version} />}
               {screen !== 'apps' && screen !== 'settings' && <FeatureScreen screenKey={screen} />}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, CoreError } from './api'
+import { api } from './api'
 
 export type CoreStatus = 'connecting' | 'online' | 'offline'
 
@@ -20,7 +20,7 @@ export function useCore() {
         setVersion(h.version)
       } catch (e) {
         if (!alive) return
-        setStatus(e instanceof CoreError && e.status === 404 ? 'offline' : 'offline')
+        setStatus('offline')
       } finally {
         if (alive) timer = window.setTimeout(ping, 4000)
       }

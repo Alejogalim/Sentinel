@@ -1,41 +1,40 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, type App } from './api'
+import { api, type CoreApp } from './api'
 import type { CoreStatus } from './useCore'
 
-const KEY = 'vantage.apps'
+/** What the Apps screen renders, derived from the core's stored app. */
+export type AppView = {
+  id: number
+  name: string
+  kindLabel: 'live URL' | 'source folder'
+  target: string
+  isURL: boolean
+  created: string
+}
 
-function readLocal(): App[] {
-  try {
-    const raw = localStorage.getItem(KEY)
-    return raw ? (JSON.parse(raw) as App[]) : []
-  } catch {
-    return []
+function toView(a: CoreApp): AppView {
+  return {
+    id: a.id,
+    name: a.name,
+    kindLabel: a.kind === 'web' ? 'live URL' : 'source folder',
+    target: a.url || a.root || '',
+    isURL: a.kind === 'web',
+    created: a.created,
   }
 }
 
-function writeLocal(apps: App[]) {
-  localStorage.setItem(KEY, JSON.stringify(apps))
-}
-
-/**
- * Apps come from the Go core (internal/store) when it is up. Until the core's
- * /api/apps lands, the shell keeps the list in localStorage so Add app works and
- * the UI never invents servers it cannot reach.
- */
+/** The list lives in the core's SQLite store. No core, no list — by design. */
 export function useApps(status: CoreStatus) {
-  const [apps, setApps] = useState<App[]>(() => readLocal())
+  const [apps, setApps] = useState<AppView[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
   const reload = useCallback(async () => {
-    if (status !== 'online') {
-      setApps(readLocal())
-      return
-    }
+    if (status !== 'online') return
     setLoading(true)
     try {
       const remote = await api.listApps()
-      setApps(remote)
+      setApps(remote.map(toView))
       setError(null)
     } catch (e) {
       setError((e as Error).message)
@@ -46,50 +45,39 @@ export function useApps(status: CoreStatus) {
 
   useEffect(() => {
     void reload()
-  }, [reload])
+    // The store is owned by the core: keep the list fresh when another screen or
+    // a `sentinel-vantage` command adds an app. SQLite on loopback, so this is cheap.
+    if (status !== 'online') return
+    const id = window.setInterval(() => void reload(), 5000)
+    return () => window.clearInterval(id)
+  }, [reload, status])
 
   const addApp = useCallback(
     async (input: { name: string; kind: 'url' | 'folder'; target: string }) => {
-      const optimistic: App = {
-        id: `local-${Date.now().toString(36)}`,
-        addedAt: new Date().toISOString(),
-        protections: [],
-        ...input,
-      }
-      if (status === 'online') {
-        try {
-          const created = await api.addApp(input)
-          setApps((a) => [...a, created])
-          return created
-        } catch (e) {
-          setError((e as Error).message)
-        }
-      }
-      setApps((a) => {
-        const next = [...a, optimistic]
-        writeLocal(next)
-        return next
+      const created = await api.addApp({
+        name: input.name,
+        kind: input.kind === 'url' ? 'web' : 'desktop',
+        url: input.kind === 'url' ? input.target : undefined,
+        root: input.kind === 'folder' ? input.target : undefined,
       })
-      return optimistic
+      setApps((a) => [...a.filter((x) => x.id !== created.id), toView(created)])
+      return created
     },
-    [status],
+    [],
   )
 
-  const removeApp = useCallback(async (id: string) => {
-    setApps((a) => {
-      const next = a.filter((x) => x.id !== id)
-      writeLocal(next)
-      return next
-    })
+  const removeApp = useCallback(async (id: number) => {
     try {
       await api.removeApp(id)
-    } catch {
-      /* offline: local removal already happened */
+      setApps((a) => a.filter((x) => x.id !== id))
+    } catch (e) {
+      // The core has no DELETE route yet; say so instead of hiding the card.
+      setError((e as Error).message)
     }
   }, [])
 
   const sorted = useMemo(
-    () => [...apps].sort((a, b) => a.addedAt.localeCompare(b.addedAt)),
+    () => [...apps].sort((a, b) => a.created.localeCompare(b.created)),
     [apps],
   )
 

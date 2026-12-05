@@ -1,14 +1,22 @@
 // The UI talks to the Go core over plain HTTP + SSE, never Wails bindings alone,
 // so the same screens run in a Chromium tab at localhost:7710 (see the design
 // doc: Linux WebKitGTK fallback and smooth demo recording).
+//
+// The core listens on :7710 and also serves this UI from there. Inside the Wails
+// window the UI comes from the app's own asset handler, so requests have to use
+// the absolute core origin; the core's CORS guard allows wails://wails and the
+// localhost dev origins.
 
-export type App = {
-  id: string
+export const CORE = 'http://localhost:7710'
+
+/** Shape of an app as internal/store returns it. */
+export type CoreApp = {
+  id: number
   name: string
-  kind: 'url' | 'folder'
-  target: string
-  addedAt: string
-  protections?: string[]
+  kind: 'web' | 'desktop'
+  root?: string
+  url?: string
+  created: string
 }
 
 export type CoreEvent = {
@@ -29,8 +37,6 @@ export class CoreError extends Error {
   }
 }
 
-const CORE = '' // same origin when served by the core, proxied in `wails dev`
-
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(CORE + path, {
     headers: { 'Content-Type': 'application/json' },
@@ -45,11 +51,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ ok: boolean; version?: string }>('/api/healthz'),
-  listApps: () => request<App[]>('/api/apps'),
-  addApp: (input: { name: string; kind: 'url' | 'folder'; target: string }) =>
-    request<App>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
-  removeApp: (id: string) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
+  health: () => request<{ ok: boolean; version?: string }>('/api/health'),
+  listApps: () => request<CoreApp[]>('/api/apps'),
+  addApp: (input: { name: string; kind: 'web' | 'desktop'; url?: string; root?: string }) =>
+    request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
+  removeApp: (id: number) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
 }
 
 export function eventsURL() {
