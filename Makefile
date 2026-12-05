@@ -1,16 +1,26 @@
 SHELL := /bin/bash
+UNAME := $(shell uname -s)
+ifeq ($(UNAME),Linux)
+# Linux distros like Arch ship only webkit2gtk-4.1; the tag selects that ABI.
 WAILS_TAGS ?= webkit2_41
-.PHONY: dev build demo perimeter nucleus vantage tradequote clean hooks
+endif
+WAILS_FLAGS := $(if $(WAILS_TAGS),-tags $(WAILS_TAGS))
+-include .env   # local secrets (gitignored); exported to every target
+export
+.PHONY: dev build test demo perimeter nucleus vantage tradequote clean hooks
+
+test:       # live AI test runs only when SENTINEL_AI_KEY is set in .env
+	go test ./...
 
 hooks:      # secret guard; dev and build enable it automatically
 	@git config core.hooksPath .githooks
 
 dev: hooks  # run all services together; Ctrl+C stops all
-	@trap 'kill 0' EXIT INT TERM; \
+	@trap 'trap - EXIT INT TERM; kill 0' EXIT INT TERM; \
 	$(MAKE) --no-print-directory tradequote & \
 	go run ./cmd/sentinel-perimeter & \
 	go run ./cmd/sentinel-nucleus & \
-	(cd cmd/sentinel-vantage && wails dev -tags $(WAILS_TAGS)) & \
+	(cd cmd/sentinel-vantage && wails dev $(WAILS_FLAGS)) & \
 	wait
 
 tradequote: # starts once demo/tradequote exists (T0)
@@ -19,8 +29,9 @@ tradequote: # starts once demo/tradequote exists (T0)
 build: hooks
 	go build -o bin/sentinel-perimeter ./cmd/sentinel-perimeter
 	go build -o bin/sentinel-nucleus ./cmd/sentinel-nucleus
-	cd cmd/sentinel-vantage && wails build -tags $(WAILS_TAGS) -o sentinel-vantage
-	cp cmd/sentinel-vantage/build/bin/sentinel-vantage bin/
+	cd cmd/sentinel-vantage && wails build $(WAILS_FLAGS)
+	rm -rf bin/sentinel-vantage "bin/Sentinel Vantage.app"
+	cp -R cmd/sentinel-vantage/build/bin/. bin/
 
 demo:
 	@echo "demo: wired in Checkpoint 2"
