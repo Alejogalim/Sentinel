@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
@@ -95,6 +100,93 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		events.ServeSSE(w, r, bus)
+	})
+
+	// Dragnet reports are kept in memory for the session. Persisting them needs
+	// the findings table's id to become (app_id, id): every scan numbers from
+	// F-001, so two apps collide on the current primary key.
+	var (
+		reportsMu sync.Mutex
+		reports   = map[int64]dragnet.Report{}
+	)
+
+	mux.HandleFunc("POST /api/dragnet/scan", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		apps, err := st.ListApps(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		var target *store.App
+		for i := range apps {
+			if apps[i].ID == body.AppID {
+				target = &apps[i]
+				break
+			}
+		}
+		if target == nil {
+			writeError(w, http.StatusNotFound, errors.New("unknown app"))
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		var rep dragnet.Report
+		if target.Kind == "web" {
+			if strings.TrimSpace(target.URL) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
+				return
+			}
+			rep, err = dragnet.ScanURL(ctx, target.URL)
+		} else {
+			if strings.TrimSpace(target.Root) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("app has no root"))
+				return
+			}
+			rep, err = dragnet.ScanFolder(ctx, target.Root)
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+
+		reportsMu.Lock()
+		reports[target.ID] = rep
+		reportsMu.Unlock()
+
+		// The shell watches this stream; a scan is a score event.
+		bus.Publish(events.Event{
+			TS:      time.Now().UTC(),
+			Session: "dragnet",
+			Kind:    events.KindScore,
+			Path:    target.URL,
+			Risk:    float64(100-rep.Score) / 100,
+			Reason:  fmt.Sprintf("dragnet: %s scored %d/100 with %d findings", target.Name, rep.Score, len(rep.Findings)),
+		})
+
+		writeJSON(w, http.StatusOK, rep)
+	})
+
+	mux.HandleFunc("GET /api/dragnet/report", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		reportsMu.Lock()
+		rep, ok := reports[id]
+		reportsMu.Unlock()
+		if !ok {
+			writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
+			return
+		}
+		writeJSON(w, http.StatusOK, rep)
 	})
 	mux.Handle("/", uiHandler{ui: ui})
 

@@ -22,6 +22,36 @@ export type CoreApp = {
   created: string
 }
 
+/** One leak, per the WORKFLOW.md finding contract. */
+export type Finding = {
+  id: string
+  severity: 'critical' | 'high' | 'medium' | 'low'
+  category:
+    | 'secret'
+    | 'logic_in_client'
+    | 'sourcemap'
+    | 'endpoint_map'
+    | 'prompt_leak'
+    | 'debug_artifact'
+  location: { url?: string; file?: string; line?: number }
+  evidence: string
+  why: string
+  fix: string
+  autofix: boolean
+}
+
+export type ScanReport = {
+  target: string
+  kind: 'url' | 'folder'
+  score: number
+  findings: Finding[]
+  scannedAt: string
+  files: number
+  bytes: number
+  duration: number
+  notes?: string[]
+}
+
 export type CoreEvent = {
   ts: string
   session: string
@@ -59,6 +89,9 @@ export const api = {
   addApp: (input: { name: string; kind: 'web' | 'desktop'; url?: string; root?: string }) =>
     request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
   removeApp: (id: number) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
+  scan: (appId: number) =>
+    request<ScanReport>('/api/dragnet/scan', { method: 'POST', body: JSON.stringify({ appId }) }),
+  report: (appId: number) => request<ScanReport>(`/api/dragnet/report?appId=${appId}`),
 }
 
 export function eventsURL() {

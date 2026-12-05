@@ -5,6 +5,7 @@ import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Apps } from './screens/Apps'
 import { FeatureScreen } from './screens/features'
+import { Dragnet } from './screens/Dragnet'
 import { Settings } from './screens/Settings'
 import { useApps } from './lib/useApps'
 import { useCore, type CoreStatus } from './lib/useCore'
@@ -155,6 +156,7 @@ export default function App() {
                   onRemove={removeApp}
                 />
               )}
+              {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
               {screen === 'settings' && (
                 <Settings
                   status={core.status}
@@ -163,7 +165,9 @@ export default function App() {
                   eventCount={events.count}
                 />
               )}
-              {screen !== 'apps' && screen !== 'settings' && <FeatureScreen screenKey={screen} />}
+              {screen !== 'apps' && screen !== 'settings' && screen !== 'dragnet' && (
+                <FeatureScreen screenKey={screen} />
+              )}
             </motion.div>
           </AnimatePresence>
         </main>
