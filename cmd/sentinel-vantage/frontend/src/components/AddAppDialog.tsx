@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Button } from './ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
+import { hasNativePicker, pickFolder } from '../lib/pickFolder'
 import { cn } from '../lib/utils'
 
 type Kind = 'url' | 'folder'
@@ -75,14 +76,36 @@ export function AddAppDialog({
             <label htmlFor="target" className="mb-1.5 block text-xs font-medium text-ash">
               {kind === 'url' ? 'App URL' : 'Folder path'}
             </label>
-            <input
-              id="target"
-              autoFocus
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-              placeholder={kind === 'url' ? 'http://localhost:8000' : '/Users/you/code/my-app'}
-              className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
-            />
+            <div className="flex gap-2">
+              <input
+                id="target"
+                autoFocus
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                placeholder={kind === 'url' ? 'http://localhost:8000' : '/Users/you/code/my-app'}
+                className="h-9 min-w-0 flex-1 rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+              />
+              {kind === 'folder' && hasNativePicker() && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={async () => {
+                    const dir = await pickFolder()
+                    if (dir) {
+                      setTarget(dir)
+                      if (!name.trim()) setName(deriveName(dir, 'folder'))
+                    }
+                  }}
+                >
+                  Browse…
+                </Button>
+              )}
+            </div>
+            {kind === 'folder' && !hasNativePicker() && (
+              <p className="mt-1.5 text-[11px] text-ash/70">
+                Paste the full path. The native picker is in the desktop window.
+              </p>
+            )}
           </div>
 
           <div>

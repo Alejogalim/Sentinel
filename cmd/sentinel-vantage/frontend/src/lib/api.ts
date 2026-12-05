@@ -67,6 +67,10 @@ export type FixPreview = {
 export type ApplyResult = {
   applied: boolean
   path: string
+  /** Present only when the patch was committed on a branch of its own. */
+  branch?: string
+  /** The branch the user was on; the review diff is `from..branch`. */
+  from?: string
 }
 
 export type CoreEvent = {
@@ -77,6 +81,46 @@ export type CoreEvent = {
   risk?: number
   level?: number
   reason?: string
+}
+
+/** One Perimeter session, as the core's admin proxy returns it. */
+export type PerimeterSession = {
+  id: string
+  first_seen: string
+  last_seen: string
+  requests: number
+  risk: number
+  level: number
+  reason: string
+  latency_ms: number | null
+  ua: string
+  history: number[]
+  features: Record<string, number>
+}
+
+/** The admin snapshot: absorbed count plus active sessions. */
+export type PerimeterSnapshot = {
+  absorbed: number
+  sessions: PerimeterSession[]
+}
+
+/** One redacted chunk, exactly as a cloud call would receive it. */
+export type ConsentChunk = {
+  index: number
+  /** 1-based first and last source line, inclusive. */
+  line: number
+  endLine: number
+  text: string
+}
+
+/**
+ * What POST /api/dragnet/consent returns before any body reaches a provider.
+ * `local` means nothing leaves the machine, so there is nothing to approve.
+ */
+export type Consent = {
+  chunks: ConsentChunk[]
+  redactions: number
+  local: boolean
 }
 
 export class CoreError extends Error {
@@ -106,8 +150,14 @@ export const api = {
   addApp: (input: { name: string; kind: 'web' | 'desktop'; url?: string; root?: string }) =>
     request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
   removeApp: (id: number) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
-  scan: (appId: number) =>
-    request<ScanReport>('/api/dragnet/scan', { method: 'POST', body: JSON.stringify({ appId }) }),
+  scan: (appId: number, opts?: { ai?: boolean; consent?: boolean }) =>
+    request<ScanReport>('/api/dragnet/scan', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  /** The redacted bodies a cloud scan would send. No model call. */
+  consent: (appId: number) =>
+    request<Consent>('/api/dragnet/consent', { method: 'POST', body: JSON.stringify({ appId }) }),
   report: (appId: number) => request<ScanReport>(`/api/dragnet/report?appId=${appId}`),
   // A core built before these routes existed answers 404 (and an unfinished one
   // 501); request() turns both into a CoreError, and Dragnet.tsx shows it inline.
@@ -116,13 +166,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, findingId }),
     }),
-  fixApply: (appId: number, findingId: string) =>
+  fixApply: (appId: number, findingId: string, opts?: { branch?: boolean }) =>
     request<ApplyResult>('/api/dragnet/fix/apply', {
       method: 'POST',
-      body: JSON.stringify({ appId, findingId }),
+      body: JSON.stringify({ appId, findingId, ...opts }),
     }),
+  perimeterSessions: () => request<PerimeterSnapshot>('/api/perimeter/sessions'),
 }
 
-export function eventsURL() {
-  return `${CORE}/api/events`
+export function eventsURL(path = '/api/events') {
+  return `${CORE}${path}`
 }

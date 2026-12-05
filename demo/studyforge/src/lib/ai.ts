@@ -1,4 +1,4 @@
-import { AI_BASE_URL, AI_MODEL, CARDS_PER_NOTE, OPENAI_API_KEY } from "../config"
+import { AI_BASE_URL, AI_MODEL, CARDS_PER_NOTE, HAS_HOSTED_KEY, OPENAI_API_KEY } from "../config"
 import { CARD_SYSTEM_PROMPT, buildCardPrompt } from "./prompts"
 import type { Note } from "./db"
 
@@ -15,11 +15,20 @@ type ChatMessage = {
   content: string
 }
 
+// The key comes from config.ts or, failing that, from one supplied at runtime
+// (localStorage "studyforge.hostedKey") so a real key never has to sit in the
+// bundle. The bundled key is a placeholder that cannot authenticate, and
+// without a real one the note never leaves the machine.
 export async function generateCards(note: Note, count = CARDS_PER_NOTE): Promise<GeneratedCard[]> {
   const messages: ChatMessage[] = [
     { role: "system", content: CARD_SYSTEM_PROMPT },
     { role: "user", content: buildCardPrompt(note.title, note.body, count) },
   ]
+
+  const runtimeKey = localStorage.getItem("studyforge.hostedKey")
+  if (!runtimeKey && !HAS_HOSTED_KEY) {
+    return localCards(note, count)
+  }
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 1800)
@@ -29,7 +38,7 @@ export async function generateCards(note: Note, count = CARDS_PER_NOTE): Promise
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${OPENAI_API_KEY}`,
+        Authorization: `Bearer ${runtimeKey || OPENAI_API_KEY}`,
       },
       body: JSON.stringify({
         model: AI_MODEL,

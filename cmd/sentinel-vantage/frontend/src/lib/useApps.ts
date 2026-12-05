@@ -66,12 +66,20 @@ export function useApps(status: CoreStatus) {
     [],
   )
 
+  // Remove the card only once the core confirms the row is gone: a 404 means
+  // it was already deleted (or never existed), which is the same end state.
   const removeApp = useCallback(async (id: number) => {
     try {
       await api.removeApp(id)
       setApps((a) => a.filter((x) => x.id !== id))
+      setError(null)
     } catch (e) {
-      // The core has no DELETE route yet; say so instead of hiding the card.
+      const status = (e as { status?: number }).status
+      if (status === 404) {
+        setApps((a) => a.filter((x) => x.id !== id))
+        setError(null)
+        return
+      }
       setError((e as Error).message)
     }
   }, [])

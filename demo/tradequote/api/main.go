@@ -1,6 +1,9 @@
-// Command tradequote serves the Tradequote demo app: the JSON API on :8080 and
-// the built React app from web/dist on the same origin, so Perimeter can proxy
-// it unchanged (localhost:8000 -> localhost:8080).
+// Command tradequote serves the Tradequote demo app: the JSON API on
+// 127.0.0.1:8080 and the built React app from web/dist on the same origin, so
+// Perimeter can proxy it unchanged (localhost:8000 -> localhost:8080).
+//
+// It binds loopback only: the API has no auth, so exposing it on the LAN would
+// let anyone call it directly and skip Perimeter. Pass -addr to override.
 //
 // Pricing deliberately runs here and again in the frontend bundle
 // (web/src/lib/pricing.ts). That duplication is the leak Dragnet is meant to
@@ -302,12 +305,22 @@ func (s *server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown quote"})
 }
 
+// devOrigins is the Vite dev server, the only page allowed to call this API
+// cross-origin. The built UI is served from this origin, so it never needs CORS;
+// anything else (another local page, a site that resolves to loopback) gets no
+// grant.
+var devOrigins = map[string]bool{
+	"http://localhost:5175": true,
+	"http://127.0.0.1:5175": true,
+}
+
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); strings.HasPrefix(o, "http://localhost:") || strings.HasPrefix(o, "http://127.0.0.1:") {
+		if o := r.Header.Get("Origin"); devOrigins[o] {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Add("Vary", "Origin")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -366,7 +379,7 @@ func loadCatalog(path string) (Catalog, error) {
 }
 
 func main() {
-	addr := flag.String("addr", ":8080", "listen address")
+	addr := flag.String("addr", "127.0.0.1:8080", "listen address (loopback only unless you opt in)")
 	seed := flag.String("seed", "", "path to materials.json")
 	web := flag.String("web", "web/dist", "built frontend directory")
 	flag.Parse()

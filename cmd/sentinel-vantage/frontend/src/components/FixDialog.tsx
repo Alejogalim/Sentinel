@@ -105,6 +105,7 @@ export function FixDialog({
   onOpenChange,
   appId,
   finding,
+  canBranch,
   onApplied,
   onScanAgain,
 }: {
@@ -112,6 +113,8 @@ export function FixDialog({
   onOpenChange: (open: boolean) => void
   appId: number
   finding: Finding | null
+  /** Folder apps may keep the patch on a branch; a URL app has no files. */
+  canBranch?: boolean
   onApplied?: (result: ApplyResult, finding: Finding) => void
   onScanAgain: () => void
 }) {
@@ -152,12 +155,12 @@ export function FixDialog({
     void loadPreview()
   }, [open, loadPreview])
 
-  async function apply() {
+  async function apply(branch = false) {
     if (findingId === null || applying) return
     setApplying(true)
     setApplyError(null)
     try {
-      const res = await api.fixApply(appId, findingId)
+      const res = await api.fixApply(appId, findingId, branch ? { branch: true } : undefined)
       if (!res.applied) {
         setApplyError(new Error('The core answered but reported that nothing was applied.'))
         return
@@ -190,7 +193,9 @@ export function FixDialog({
         : 'Preparing fix'
 
   const description = result
-    ? 'The patch is on disk. Re-scanning is what proves it worked.'
+    ? result.branch
+      ? 'The fix is committed on the branch below. Your own branch is untouched and the working tree is clean.'
+      : 'The patch is on disk. Re-scanning is what proves it worked.'
     : applying
       ? 'Writing the patch to disk. Nothing else is touched.'
       : previewProblem
@@ -245,6 +250,22 @@ export function FixDialog({
               Patch written to{' '}
               <span className="font-mono text-ivory">{result.path || preview?.path || 'the file'}</span>.
             </p>
+            {result.branch && (
+              <>
+                <p className="mt-1 text-sm text-ash">
+                  Committed on branch{' '}
+                  <span className="font-mono text-ivory">{result.branch}</span>. You are back on{' '}
+                  <span className="font-mono text-ivory">{result.from ?? 'your branch'}</span>.
+                </p>
+                <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ash">
+                  <span>Review it with</span>
+                  <code className="rounded border border-seam bg-void px-2 py-0.5 font-mono text-[11px] text-ivory">
+                    git diff {result.from ?? '<branch>'}..{result.branch}
+                  </code>
+                  <span>then merge or delete it.</span>
+                </p>
+              </>
+            )}
             <p className="mt-1 text-sm text-ash">
               Scan again to verify: Dragnet re-reads the app, and the copyability score should move
               if the leak is gone.
@@ -284,6 +305,17 @@ export function FixDialog({
                   Cancel
                 </Button>
               </DialogClose>
+              {canBranch && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void apply(true)}
+                  disabled={loading || applying || !preview}
+                  title="Commit the fix on a branch of its own and leave your branch and working tree untouched"
+                >
+                  Apply on new branch
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="primary"

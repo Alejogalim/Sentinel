@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/ai"
@@ -36,16 +35,17 @@ const defaultCoreAddr = "127.0.0.1:7710"
 // defaultPerimeterAdmin is where the Perimeter admin API listens when $SENTINEL_PERIMETER_ADMIN is unset.
 const defaultPerimeterAdmin = "http://127.0.0.1:7701"
 
-// allowedOrigins are the browser origins that may call the core API. Loopback
-// origins are additionally allowed by allowOrigin below, because WKWebView and
-// Chromium disagree about whether the window's origin is "localhost" or
-// "127.0.0.1" on the same port.
+// allowedOrigins are the exact browser origins that may call the core API.
+// Dev origins are listed under both "localhost" and "127.0.0.1" because WKWebView
+// and Chromium disagree about which one the window's origin uses on the same port.
 var allowedOrigins = map[string]bool{
 	"wails://wails":                true,
 	"http://wails.localhost":       true,
 	"http://wails.localhost:34115": true,
 	"http://localhost:34115":       true,
+	"http://127.0.0.1:34115":       true,
 	"http://localhost:5173":        true,
+	"http://127.0.0.1:5173":        true,
 	"http://127.0.0.1:7710":        true,
 	"http://localhost:7710":        true,
 }
@@ -77,20 +77,9 @@ func perimeterProxy() http.Handler {
 	}
 }
 
-// startCore serves the Vantage core API and the built UI on $SENTINEL_CORE_ADDR (default "127.0.0.1:7710"). It returns once listening; serve errors are logged.
-func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error) {
-	addr := os.Getenv("SENTINEL_CORE_ADDR")
-	if addr == "" {
-		addr = defaultCoreAddr
-	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, fmt.Errorf("vantage: core: invalid addr %q: %w", addr, err)
-	}
-	if ip := net.ParseIP(host); !ip.IsLoopback() {
-		return nil, fmt.Errorf("vantage: core must bind loopback, got %s", addr)
-	}
-
+// coreHandler builds the API routes. It is separate from startCore so a test
+// can drive the real routes without opening a socket.
+func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
@@ -126,6 +115,46 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 			return
 		}
 		writeJSON(w, http.StatusCreated, app)
+	})
+	// appID parses the {id} path value. A malformed id names no app, which is a
+	// 404 rather than a 400: there is nothing to fix in the request either way.
+	appID := func(w http.ResponseWriter, r *http.Request) (int64, bool) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusNotFound, errUnknownApp)
+			return 0, false
+		}
+		return id, true
+	}
+	mux.HandleFunc("PATCH /api/apps/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := appID(w, r)
+		if !ok {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var patch store.AppPatch
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, err := st.UpdateApp(r.Context(), id, patch)
+		if err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, app)
+	})
+	mux.HandleFunc("DELETE /api/apps/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := appID(w, r)
+		if !ok {
+			return
+		}
+		if err := st.DeleteApp(r.Context(), id); err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return
+		}
+		// 204: the app and its findings are gone, so there is nothing to return.
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		events.ServeSSE(w, r, bus)
@@ -168,13 +197,68 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 	mux.Handle("/api/perimeter/", perimeterProxy())
 
-	// Dragnet reports are kept in memory for the session. Persisting them needs
-	// the findings table's id to become (app_id, id): every scan numbers from
-	// F-001, so two apps collide on the current primary key.
-	var (
-		reportsMu sync.Mutex
-		reports   = map[int64]dragnet.Report{}
-	)
+	// appByID resolves the app a Dragnet request names. Every Dragnet route
+	// starts here so an unknown app is one 404, not five different messages.
+	appByID := func(w http.ResponseWriter, r *http.Request, id int64) (store.App, bool) {
+		app, err := st.GetApp(r.Context(), id)
+		if err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return store.App{}, false
+		}
+		return app, true
+	}
+
+	mux.HandleFunc("POST /api/dragnet/consent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, ok := appByID(w, r, body.AppID)
+		if !ok {
+			return
+		}
+
+		// A preview is only worth showing when a scan could act on it: with no
+		// usable provider the scan stays rules-only, and a consent dialog would
+		// ask the user to approve bytes nothing would send.
+		provider, ok := aiProvider()
+		if !ok {
+			writeError(w, http.StatusConflict, errNoProvider)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		var (
+			consent dragnet.Consent
+			err     error
+		)
+		if app.Kind == "web" {
+			if strings.TrimSpace(app.URL) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
+				return
+			}
+			consent, err = dragnet.PreviewURL(ctx, app.URL)
+		} else {
+			if strings.TrimSpace(app.Root) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("app has no root"))
+				return
+			}
+			consent, err = dragnet.PreviewFolder(ctx, app.Root)
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		// Preview functions never call a model, so they cannot know the
+		// provider; the core does, and this is the field that lets the screen
+		// skip a consent dialog that would mean nothing for a local model.
+		consent.Local = provider.Local
+		writeJSON(w, http.StatusOK, consent)
+	})
 
 	mux.HandleFunc("POST /api/dragnet/scan", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -186,20 +270,8 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		apps, err := st.ListApps(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		var target *store.App
-		for i := range apps {
-			if apps[i].ID == body.AppID {
-				target = &apps[i]
-				break
-			}
-		}
-		if target == nil {
-			writeError(w, http.StatusNotFound, errors.New("unknown app"))
+		target, ok := appByID(w, r, body.AppID)
+		if !ok {
 			return
 		}
 
@@ -207,6 +279,7 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		defer cancel()
 		opts := scanOptions(body.AI, body.Consent)
 		var rep dragnet.Report
+		var err error
 		if target.Kind == "web" {
 			if strings.TrimSpace(target.URL) == "" {
 				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
@@ -225,9 +298,14 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 			return
 		}
 
-		reportsMu.Lock()
-		reports[target.ID] = rep
-		reportsMu.Unlock()
+		// Persist before answering: the report the UI renders is the one the
+		// next request reads back, and it survives a restart.
+		// r.Context(), not the scan's: persisting is quick, and a report should
+		// not be dropped because the scan used up its own deadline.
+		if err := st.SaveReport(r.Context(), target.ID, rep); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 
 		// The shell watches this stream; a scan is a score event.
 		bus.Publish(events.Event{
@@ -248,9 +326,11 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
 			return
 		}
-		reportsMu.Lock()
-		rep, ok := reports[id]
-		reportsMu.Unlock()
+		rep, ok, err := st.LoadReport(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 		if !ok {
 			writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
 			return
@@ -258,55 +338,46 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		writeJSON(w, http.StatusOK, rep)
 	})
 
-	// Fix preview and apply share this lookup: a fix always belongs to a finding
-	// from the last scan of a folder app, never to a hand-typed id.
-	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, error) {
-		var body struct {
-			AppID     int64  `json:"appId"`
-			FindingID string `json:"findingId"`
-		}
+	// fixTarget reads the body and resolves the app, the finding and the report
+	// it belongs to. A fix comes from the last scan of a folder app, never from
+	// a hand-typed id, so a stale id cannot patch an unrelated file.
+	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, dragnet.Report, fixBody, error) {
+		body := fixBody{}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<15)).Decode(&body); err != nil {
-			return store.App{}, dragnet.Finding{}, err
+			return store.App{}, dragnet.Finding{}, dragnet.Report{}, body, badRequest{err}
 		}
-		apps, err := st.ListApps(r.Context())
+		a, err := st.GetApp(r.Context(), body.AppID)
 		if err != nil {
-			return store.App{}, dragnet.Finding{}, err
+			return store.App{}, dragnet.Finding{}, dragnet.Report{}, body, err
 		}
-		for _, a := range apps {
-			if a.ID != body.AppID {
+		if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
+			return a, dragnet.Finding{}, dragnet.Report{}, body, badRequest{errors.New("only folder apps can be patched")}
+		}
+		rep, ok, err := st.LoadReport(r.Context(), a.ID)
+		if err != nil {
+			return a, dragnet.Finding{}, dragnet.Report{}, body, err
+		}
+		if !ok {
+			return a, dragnet.Finding{}, dragnet.Report{}, body, badRequest{errors.New("scan the app before fixing it")}
+		}
+		for _, f := range rep.Findings {
+			if f.ID != body.FindingID {
 				continue
 			}
-			if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
-				return a, dragnet.Finding{}, errors.New("only folder apps can be patched")
+			if !f.Autofix {
+				return a, f, rep, body, badRequest{errors.New("this finding has no automatic fix")}
 			}
-			reportsMu.Lock()
-			rep, ok := reports[a.ID]
-			reportsMu.Unlock()
-			if !ok {
-				return a, dragnet.Finding{}, errors.New("scan the app before fixing it")
-			}
-			for _, f := range rep.Findings {
-				if f.ID == body.FindingID {
-					if !f.Autofix {
-						return a, f, errors.New("this finding has no automatic fix")
-					}
-					return a, f, nil
-				}
-			}
-			return a, dragnet.Finding{}, errors.New("unknown finding")
+			return a, f, rep, body, nil
 		}
-		return store.App{}, dragnet.Finding{}, errors.New("unknown app")
+		return a, dragnet.Finding{}, rep, body, badRequest{errors.New("unknown finding")}
 	}
 
 	mux.HandleFunc("POST /api/dragnet/fix/preview", func(w http.ResponseWriter, r *http.Request) {
-		app, finding, err := fixTarget(w, r)
+		app, finding, rep, _, err := fixTarget(w, r)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err)
+			writeError(w, fixErrorStatus(err), err)
 			return
 		}
-		reportsMu.Lock()
-		rep := reports[app.ID]
-		reportsMu.Unlock()
 		fixes, err := dragnet.Suggest(app.Root, rep)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -322,14 +393,11 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	})
 
 	mux.HandleFunc("POST /api/dragnet/fix/apply", func(w http.ResponseWriter, r *http.Request) {
-		app, finding, err := fixTarget(w, r)
+		app, finding, rep, body, err := fixTarget(w, r)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, err)
+			writeError(w, fixErrorStatus(err), err)
 			return
 		}
-		reportsMu.Lock()
-		rep := reports[app.ID]
-		reportsMu.Unlock()
 		fixes, err := dragnet.Suggest(app.Root, rep)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -338,6 +406,20 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		for _, fx := range fixes {
 			if fx.FindingID != finding.ID {
 				continue
+			}
+			// With branch set the patch is committed on sentinel/fix-<id> and
+			// the user is left on the branch they were on, so review and undo
+			// are git's job rather than Sentinel's.
+			if body.Branch {
+				branch, from, err := dragnet.ApplyOnBranch(app.Root, fx)
+				if err != nil {
+					writeError(w, http.StatusConflict, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"applied": true, "path": fx.Path, "branch": branch, "from": from,
+				})
+				return
 			}
 			if err := dragnet.Apply(app.Root, fx); err != nil {
 				writeError(w, http.StatusConflict, err)
@@ -350,7 +432,26 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	})
 	mux.Handle("/", uiHandler{ui: ui})
 
-	srv := &http.Server{Addr: addr, Handler: guard(port, mux)}
+	return mux
+}
+
+// startCore serves the Vantage core API and the built UI on $SENTINEL_CORE_ADDR (default "127.0.0.1:7710"). It returns once listening; serve errors are logged.
+func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error) {
+	addr := os.Getenv("SENTINEL_CORE_ADDR")
+	if addr == "" {
+		addr = defaultCoreAddr
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("vantage: core: invalid addr %q: %w", addr, err)
+	}
+	if ip := net.ParseIP(host); !ip.IsLoopback() {
+		return nil, fmt.Errorf("vantage: core must bind loopback, got %s", addr)
+	}
+
+	handler := coreHandler(st, bus, ui)
+
+	srv := &http.Server{Addr: addr, Handler: guard(port, handler)}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return nil, err
@@ -363,48 +464,113 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	return srv, nil
 }
 
-// guard rejects DNS-rebinding hosts, then adds the CORS headers allowed origins need and answers their preflights.
-// allowOrigin reports whether origin may call the core. Anything served from
-// loopback is trusted: the core binds loopback only, so this cannot widen
-// exposure beyond this machine, and it keeps the window working regardless of
-// which spelling the webview picked for the same host.
+// allowOrigin reports whether origin may call the core.
+//
+// Only the exact origins in allowedOrigins are trusted. Loopback is the
+// machine, not the app: any other local process that opens a port could point
+// a page at it, so being served from 127.0.0.1 is not a reason to answer.
+// The list carries both spellings the webviews pick for the same window
+// (WKWebView says 127.0.0.1, Chromium says localhost), so nothing is lost.
+//
+// Matching is exact on the whole origin string, which is why a host that merely
+// contains a loopback name ("localhost.evil.com") gets nothing, and why
+// "null" (file://, a sandboxed frame) is refused.
 func allowOrigin(origin string) bool {
-	if allowedOrigins[origin] {
-		return true
+	if origin == "" {
+		return false // no Origin header: not a cross-origin call this guards
 	}
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "wails") {
-		return false
-	}
-	switch u.Hostname() {
-	case "localhost", "127.0.0.1", "::1", "wails.localhost":
-		return true
-	}
-	return false
+	return allowedOrigins[origin]
 }
 
-// scanOptions decides whether a scan may use a model. Cloud providers are used
-// only when the request carries consent; a local provider needs none. With
-// neither configured the scan stays rules-only, which is the default.
-func scanOptions(want, consent bool) dragnet.Options {
-	if !want {
-		return dragnet.Options{}
+// errUnknownApp is the one message every route gives for an id that names no
+// app; the id itself is not worth echoing back.
+var errUnknownApp = errors.New("unknown app")
+
+// fixBody is the body fix preview and apply share. Preview ignores Branch;
+// apply reads it as "land this patch on its own branch".
+type fixBody struct {
+	AppID     int64  `json:"appId"`
+	FindingID string `json:"findingId"`
+	Branch    bool   `json:"branch"`
+}
+
+// appErrorStatus maps a store error to its HTTP status: an invalid value is the
+// caller's fault (400), a missing row is a 404, anything else is ours (500).
+func appErrorStatus(err error) int {
+	var invalid store.InvalidError
+	switch {
+	case errors.As(err, &invalid):
+		return http.StatusBadRequest
+	case errors.Is(err, store.ErrNotFound):
+		return http.StatusNotFound
+	default:
+		return http.StatusInternalServerError
 	}
+}
+
+// badRequest marks an error the fix routes refuse on their own terms: a URL
+// app, an unscanned one, a finding without a patch. That is the caller's fault
+// (400), unlike a store failure, which is ours.
+type badRequest struct{ error }
+
+func (e badRequest) Error() string { return e.error.Error() }
+func (e badRequest) Unwrap() error { return e.error }
+
+// fixErrorStatus maps a fix-route error to its status: a refused request is a
+// 400, a missing app is a 404, and a store failure is a 500 — reporting a
+// database error as 400 would blame the caller for our bug.
+func fixErrorStatus(err error) int {
+	var bad badRequest
+	var invalid store.InvalidError
+	switch {
+	case errors.As(err, &bad), errors.As(err, &invalid):
+		return http.StatusBadRequest
+	case errors.Is(err, store.ErrNotFound):
+		return http.StatusNotFound
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+// errNoProvider is the answer when AI triage is asked for but nothing can run
+// it. It is a 409: the core is fine, the configuration is missing.
+var errNoProvider = errors.New("no AI provider configured")
+
+// aiProvider is the one place the provider is chosen, so a consent preview and
+// the scan it precedes can never disagree about which model will run (or that
+// none will). ok is false when nothing is usable: with no provider the scan
+// stays rules-only, which is the default.
+func aiProvider() (ai.Provider, bool) {
 	if os.Getenv("SENTINEL_AI_PROVIDER") == "ollama" {
 		model := os.Getenv("SENTINEL_AI_MODEL")
 		if model == "" {
 			model = "qwen2.5:3b"
 		}
-		p := ai.Ollama(model)
-		return dragnet.Options{AI: ai.New(p), Local: true, Consent: true}
+		return ai.Ollama(model), true
 	}
 	p := ai.SentinelCloud()
-	if p.APIKey == "" {
+	if strings.TrimSpace(p.APIKey) == "" {
+		return ai.Provider{}, false
+	}
+	return p, true
+}
+
+// scanOptions decides whether a scan may use a model. Cloud providers are used
+// only when the request carries consent; a local provider needs none. With no
+// provider configured the scan stays rules-only.
+func scanOptions(want, consent bool) dragnet.Options {
+	if !want {
+		return dragnet.Options{}
+	}
+	p, ok := aiProvider()
+	if !ok {
 		return dragnet.Options{}
 	}
 	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: consent}
 }
 
+// guard rejects DNS-rebinding hosts, then adds the CORS headers allowed origins
+// need and answers their preflights.
 func guard(port string, next http.Handler) http.Handler {
 	loopback := "127.0.0.1:" + port
 	local := "localhost:" + port
@@ -419,7 +585,7 @@ func guard(port string, next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type")
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -427,6 +593,9 @@ func guard(port string, next http.Handler) http.Handler {
 		}
 		// Writes must be JSON: a cross-site form POST (text/plain, no preflight)
 		// can't set this header, so no page on the web can trigger a write.
+		// DELETE carries no body, so it has no content type to check; the Origin
+		// and Host guards above are what protect it, and the browser can only
+		// send it after a preflight this core answers to allowed origins only.
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch:
 			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {

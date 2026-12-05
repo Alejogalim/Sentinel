@@ -6,7 +6,8 @@ export default defineConfig({
   server: {
     port: 5175,
     proxy: {
-      '/api': 'http://localhost:8080',
+      // The API binds IPv4 loopback; naming 127.0.0.1 avoids a ::1 miss.
+      '/api': 'http://127.0.0.1:8080',
     },
   },
   build: {

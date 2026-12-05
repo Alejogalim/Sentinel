@@ -24,3 +24,29 @@ if [ -f .env ]; then
     if grep -qF -- "$value" <<<"$added"; then fail "the value of $name is staged"; fi
   done < <(sed -E 's/^export[[:space:]]+//' .env | grep -E '^[A-Z_]+=')
 fi
+
+# 4. Provider-shaped credentials. The demo targets and our test fixtures carry
+#    invented keys on purpose; .githooks/allowed-fake-keys names them, one exact
+#    literal per line (# starts a comment line). Each literal is cut out of the
+#    added text first, so it cannot mask a real key on the same line.
+allow=.githooks/allowed-fake-keys
+if [ -f "$allow" ]; then
+  while IFS= read -r literal; do
+    case $literal in '') continue ;; esac
+    added=${added//"$literal"/}
+  done < <(grep -vE '^[[:space:]]*(#|$)' "$allow" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+fi
+
+credential() { # name, ERE
+  if grep -qE -- "$2" <<<"$added"; then fail "$1 is staged"; fi
+}
+
+credential "an OpenAI key" 'sk-(proj-|svcacct-)?[A-Za-z0-9_-]{20,}'
+credential "an Anthropic key" 'sk-ant-[A-Za-z0-9_-]{20,}'
+credential "an AWS access key" 'AKIA[0-9A-Z]{16}'
+credential "a GitHub token" '((ghp|gho|ghs|ghr|ghu)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'
+credential "a Google API key" 'AIza[0-9A-Za-z_-]{30,}'
+credential "a Stripe live key" '(sk|rk)_live_[A-Za-z0-9]{16,}'
+# A committed PEM key: the header owns its line (after the diff's +), or starts a
+# quoted value in JSON/YAML/Go. Our redaction fixtures are allowlisted.
+credential "a private key" "(^\\+[[:space:]]*|[\"'])-----BEGIN [A-Z ]*PRIVATE KEY-----"

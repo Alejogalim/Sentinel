@@ -1,11 +1,7 @@
 import {useEffect, useState} from 'react'
-import {
-    getJSON,
-    subscribeEvents,
-    type PerimeterSession,
-    type PerimeterSnapshot,
-    type SentinelEvent,
-} from '../api'
+import {api, type CoreEvent, type PerimeterSession, type PerimeterSnapshot} from '../lib/api'
+import type {CoreStatus} from '../lib/useCore'
+import {useEvents} from '../lib/useEvents'
 import './monitor.css'
 
 // LEVEL_LABELS names the ladder levels, index = level.
@@ -102,15 +98,21 @@ function Sparkline({history, alert}: { history: number[], alert: boolean }) {
 }
 
 // Monitor is the Perimeter screen: live sessions, detection stats and event feed.
-export default function Monitor() {
+export default function Monitor({status}: {status: CoreStatus}) {
     const [snapshot, setSnapshot] = useState<PerimeterSnapshot | null>(null)
     const [offline, setOffline] = useState(false)
-    const [feed, setFeed] = useState<SentinelEvent[]>([])
+    const [feed, setFeed] = useState<CoreEvent[]>([])
+    // Every frame, not the newest render state: a burst within one render tick
+    // would otherwise collapse into a single feed entry.
+    useEvents(status, '/api/perimeter/events', (e) => {
+        if (!FEED_KINDS[e.kind]) return
+        setFeed((prev) => [e, ...prev].slice(0, 20))
+    })
 
     useEffect(() => {
         let live = true
         const poll = () => {
-            getJSON<PerimeterSnapshot>('/api/perimeter/sessions')
+            api.perimeterSessions()
                 .then((next) => {
                     if (!live) return
                     setSnapshot(next)
@@ -128,15 +130,6 @@ export default function Monitor() {
             window.clearInterval(id)
         }
     }, [])
-
-    useEffect(
-        () =>
-            subscribeEvents((e) => {
-                if (!FEED_KINDS[e.kind]) return
-                setFeed((prev) => [e, ...prev].slice(0, 20))
-            }, '/api/perimeter/events'),
-        [],
-    )
 
     const sessions = snapshot?.sessions ?? []
     const absorbed = snapshot?.absorbed ?? 0

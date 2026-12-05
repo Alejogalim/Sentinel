@@ -158,7 +158,7 @@ export default function App() {
                 />
               )}
               {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
-              {screen === 'perimeter' && <Monitor />}
+              {screen === 'perimeter' && <Monitor status={core.status} />}
               {screen === 'settings' && (
                 <Settings
                   status={core.status}

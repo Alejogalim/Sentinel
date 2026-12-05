@@ -118,6 +118,23 @@ Ports: Tradequote `:8080` · Perimeter proxy `:8000`, admin `:7701` · Nucleus `
 
 ## Shared contracts
 
+```jsonc
+// Vantage core API — 127.0.0.1:7710, loopback origins only, writes are JSON
+GET    /api/health                        -> { ok, version }
+GET    /api/apps                          -> [ app ]
+POST   /api/apps         { name, kind, root?, url? } -> app (201)
+PATCH  /api/apps/{id}    { name?, kind?, root?, url? } -> app
+DELETE /api/apps/{id}                     -> 204, cascades findings/reports
+GET    /api/events                        -> SSE
+POST   /api/dragnet/consent { appId }     -> { chunks:[{index,line,endLine,text}], redactions, local } (409: no AI provider)
+POST   /api/dragnet/scan    { appId, ai, consent } -> report (persisted)
+GET    /api/dragnet/report?appId=         -> report (404 before the first scan)
+POST   /api/dragnet/fix/preview { appId, findingId } -> fix
+POST   /api/dragnet/fix/apply   { appId, findingId, branch? } -> { applied, path, branch?, from? }
+// app = { id, name, kind:"web|desktop", root?, url?, created }
+// report = { target, kind:"url|folder", score, findings[], scannedAt, files, bytes, duration, notes? }
+```
+
 ```go
 // internal/ai
 type Provider struct{ Name, BaseURL, Model, APIKey string; Local bool }

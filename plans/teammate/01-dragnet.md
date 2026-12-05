@@ -25,8 +25,6 @@ Simple mode: paste StudyForge's link → score drops to 23/100 → "API key expo
 
 ## Notes
 
-## Notes
-
 ### Dec 5 — rules, API and screen (pass test half-green)
 
 Built and verified tonight, in the order the hints suggest (rules first, so the screen works before AI):
@@ -38,12 +36,6 @@ Built and verified tonight, in the order the hints suggest (rules first, so the 
 - **Measured:** StudyForge URL = **23/100**, 5 findings (secret, scheduler, prompt, sourcemap, console.log) — matches the demo's "drops to 23/100". Tradequote folder finds the client-side pricing engine.
 - `POST /api/dragnet/scan` + `GET /api/dragnet/report` in the core, and the Dragnet screen (app picker, copyability, one card per finding with why/fix). Verified through the UI, not just tests.
 - Tests in `internal/dragnet/scan_test.go` skip when the demo apps are down.
-
-### Open
-
-- **AI triage not built yet.** The pass test's "works with Ollama and with the cloud preset" is still unmet; today's detection is rule-only. That is also what will catch logic the heuristics miss.
-- **Fixes/autofix not built.** The demo moment ("one click") needs it.
-- **Findings are in memory, not the store.** `findings.id` is the primary key globally and every scan numbers from `F-001`, so two apps collide. Needs `(app_id, id)`; the lead owns the migration.
 
 ### Dec 5, late — T1 pass test complete
 
@@ -63,4 +55,4 @@ Built and verified tonight, in the order the hints suggest (rules first, so the 
 
 - Triage skips **minified** assets: a bundle is one enormous line, which makes a bad model prompt. On URL scans only the page HTML is triaged today, so an AI finding from StudyForge's URL scan is unlikely; the folder scan is where triage earns its keep. Splitting a minified bundle by statement is the next improvement.
 - The `sourcemap` autofix flips the Vite flag only. The committed `dist/*.js.map` and its `sourceMappingURL` comment are build output, so the finding clears on the next build rather than on apply.
-- Findings are still in memory (see T0 notes): `findings.id` needs to become `(app_id, id)` before they can be stored.
+- Findings live in memory per app until `lead/integration-fixes` lands the `(app_id, id)` primary key: `findings.id` alone is global and every scan numbers from `F-001`, so two apps collide.

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { api, type ApplyResult, type Finding, type ScanReport } from '../lib/api'
+import { api, type ApplyResult, type Consent, type Finding, type ScanReport } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { ConsentDialog } from '../components/ConsentDialog'
 import { FixDialog } from '../components/FixDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -40,19 +41,27 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
   const [report, setReport] = useState<ScanReport | null>(null)
   const [scanning, setScanning] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** AI triage is opt-in per session; rules-only stays the default path. */
+  const [triage, setTriage] = useState(false)
+  /** The cloud preview awaiting approval before any chunk leaves the machine. */
+  const [consent, setConsent] = useState<Consent | null>(null)
+  const [consentOpen, setConsentOpen] = useState(false)
   /** The finding whose patch is open in the dialog. */
   const [fixFor, setFixFor] = useState<Finding | null>(null)
-  /** findingId -> file the core wrote, so a card can say what already happened. */
+  /** findingId -> where the patch went, so a card can say what already happened. */
   const [applied, setApplied] = useState<Record<string, string>>({})
 
   useEffect(() => {
     if (selected === null && apps.length > 0) setSelected(apps[0].id)
   }, [apps, selected])
 
-  // A report and its applied fixes belong to one app; switching app starts clean.
+  // A report, its applied fixes and a pending preview belong to one app;
+  // switching app starts clean rather than approving another app's code.
   useEffect(() => {
     setApplied({})
     setFixFor(null)
+    setConsent(null)
+    setConsentOpen(false)
   }, [selected])
 
   // A previous report for this app survives a screen switch.
@@ -68,12 +77,12 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
     }
   }, [selected, status])
 
-  async function scan() {
+  async function runScan(opts?: { ai?: boolean; consent?: boolean }) {
     if (selected === null) return
     setScanning(true)
     setError(null)
     try {
-      setReport(await api.scan(selected))
+      setReport(await api.scan(selected, opts))
       // A fresh report is the truth: a patched finding is only "fixed" if it is
       // gone now, so drop the old notes.
       setApplied({})
@@ -84,8 +93,52 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
     }
   }
 
+  // With triage off the scan is the rules-only path it always was. With it on a
+  // local model needs no preview; a cloud one does, and the scan waits for the
+  // user to approve the exact redacted chunks.
+  async function scan() {
+    if (selected === null) return
+    if (!triage) {
+      await runScan()
+      return
+    }
+    setScanning(true)
+    setError(null)
+    try {
+      const preview = await api.consent(selected)
+      if (preview.local) {
+        await runScan({ ai: true })
+        return
+      }
+      setConsent(preview)
+      setConsentOpen(true)
+    } catch (e) {
+      // 409 is the core saying there is no provider to preview for: the scan
+      // would be rules-only, so say that instead of opening a hollow dialog.
+      const err = e as { status?: number; message?: string }
+      setError(
+        err.status === 409
+          ? `${err.message ?? 'No AI provider configured'} — set SENTINEL_AI_PROVIDER=ollama or SENTINEL_AI_KEY, or scan without AI triage.`
+          : err.message || 'The scan did not run.',
+      )
+      setConsent(null)
+      setConsentOpen(false)
+    } finally {
+      setScanning(false)
+    }
+  }
+
+  async function acceptConsent() {
+    setConsentOpen(false)
+    await runScan({ ai: true, consent: true })
+  }
+
   function noteApplied(result: ApplyResult, finding: Finding) {
-    setApplied((m) => ({ ...m, [finding.id]: result.path || 'the file' }))
+    const where = result.path || 'the file'
+    setApplied((m) => ({
+      ...m,
+      [finding.id]: result.branch ? `${where} on ${result.branch}` : where,
+    }))
   }
 
   const app = apps.find((a) => a.id === selected)
@@ -99,9 +152,35 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
             What your app hands to anyone who opens it: secrets, logic, source maps, prompts.
           </p>
         </div>
-        <Button variant="primary" onClick={scan} disabled={status !== 'online' || selected === null || scanning}>
-          {scanning ? 'Scanning…' : 'Scan now'}
-        </Button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={triage}
+            onClick={() => setTriage((v) => !v)}
+            disabled={status !== 'online'}
+            className={cn(
+              'flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs disabled:opacity-50',
+              triage ? 'border-gold/50 text-gold' : 'border-seam text-ash hover:text-ivory',
+            )}
+          >
+            <span
+              aria-hidden
+              className={cn(
+                'size-2 rounded-full',
+                triage ? 'bg-gold' : 'bg-ash/40',
+              )}
+            />
+            AI triage
+          </button>
+          <Button
+            variant="primary"
+            onClick={scan}
+            disabled={status !== 'online' || selected === null || scanning}
+          >
+            {scanning ? 'Scanning…' : 'Scan now'}
+          </Button>
+        </div>
       </div>
 
       {apps.length === 0 && (
@@ -245,6 +324,8 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
         <p className="text-sm text-ash">
           Pick an app and run a scan. URL scans read only the page and its scripts; folder scans read
           your source and respect <code className="font-mono text-ivory">.gitignore</code>.
+          {triage &&
+            ' AI triage is on: a local model runs in place, a cloud one asks you to approve the redacted chunks first.'}
         </p>
       )}
 
@@ -260,6 +341,8 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
           }}
           appId={selected}
           finding={fixFor}
+          // A URL app has no files to patch, so it never offers the branch path.
+          canBranch={app ? !app.isURL : false}
           onApplied={noteApplied}
           onScanAgain={() => {
             setFixFor(null)
@@ -267,6 +350,15 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
           }}
         />
       )}
+
+      <ConsentDialog
+        open={consentOpen}
+        onOpenChange={setConsentOpen}
+        consent={consent}
+        appName={app?.name ?? 'this app'}
+        onAccept={() => void acceptConsent()}
+        busy={scanning}
+      />
     </>
   )
 }

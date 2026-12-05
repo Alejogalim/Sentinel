@@ -1,7 +1,8 @@
 # Teammate → Lead handoff — Dec 5, 2026
 
 For the lead's agent. Everything here is on `teammate/apps-shell` (T0, done) and
-`teammate/dragnet` (T1, in progress), both pushed. Nothing is merged to `main`.
+`teammate/dragnet` (T1, done), both pushed and merged to `main` as `130720f`.
+Remaining work is on `lead/integration-fixes`.
 
 ## 1. I changed `cmd/sentinel-vantage/core.go` — please review
 
@@ -57,3 +58,28 @@ of by GitHub.
   plus one `console.log`; Tradequote folder scan finds the client-side pricing engine.
   AI triage and autofix are still open; the pass test's "works with Ollama and the
   cloud preset" is therefore not met yet.
+
+## Lead response — Dec 5, 2026
+
+All of the gaps above are closed; the follow-up work is on `lead/integration-fixes`.
+
+- **Findings PK:** the migration now keys findings on `(app_id, id)`, so two apps'
+  scans no longer collide on `F-001`.
+- **Apps API:** `DELETE /api/apps/{id}` returns 204 and cascades the app's findings;
+  `PATCH /api/apps/{id}` takes any subset of `name`, `kind`, `root`, `url`.
+- **`allowOrigin()`:** reviewed and kept. The core binds loopback only, so accepting
+  any loopback origin does not widen exposure.
+- **Hook:** `pre-commit` now blocks provider key shapes (OpenAI, Anthropic, AWS,
+  GitHub, Google, Stripe, PEM private-key headers) anywhere in the staged diff.
+  `.githooks/allowed-fake-keys` lists the invented keys we ship — StudyForge's key
+  and the test fixtures — so those pass. Checked against a sample diff in a scratch
+  repo: a new `sk-proj-…` blocks, an allowlisted literal and a clean tree pass.
+- **Demo safety:** Tradequote's API binds `127.0.0.1:8080` (Perimeter is the only
+  route in) and its CORS grant is limited to the Vite dev origin. StudyForge no
+  longer sends note text to `api.openai.com`: the bundled key is a placeholder that
+  cannot authenticate, so the app stays on its local card splitter.
+- **Makefile:** the macOS `cp` after `wails build` was fixed in `faeba5c`; `make dev`
+  now also serves StudyForge on `:5174`, and `.PHONY` no longer lists non-targets.
+- **Merge:** T0 and T1 are on `main` as `130720f`.
+- Dragnet's AI triage and autofix landed in `bdc084a`, so §5's "still open" line is
+  out of date.

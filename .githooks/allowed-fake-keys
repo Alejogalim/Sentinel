@@ -1,0 +1,19 @@
+# Invented credentials that belong in the repo on purpose. The pre-commit hook
+# skips these exact literals; anything else key-shaped is blocked. One literal
+# per line, no spaces. # starts a comment.
+#
+# StudyForge ships a fake OpenAI key as Dragnet's demo target (demo/studyforge/src/config.ts,
+# and the README/plan/handoff text that quotes it).
+sk-proj-studyforge-demo-key-4f8a2c9e
+# internal/dragnet test fixtures: fake keys the fixer rewrites and the scanner must find.
+sk-proj-go-demo-0123456789abcdef
+sk-proj-preview-demo-0123456789abcdef
+sk-proj-rotated-key-000000000000
+sk-proj-REALKEY1234567890abcdefXYZ
+# internal/ai test fixtures: fake keys for redaction and chat fake-transport tests.
+sk-verysecretkey0123456789abcdef
+sk-abcdefghijklmnopqrstuvwx
+sk_live_abcdefghijklmnop1234
+ghp_abcdefghijklmnopqrstuvwxyz0123456789
+# internal/ai/redact_test.go: the fake PEM block that Redact() must scrub.
+-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA
