@@ -98,3 +98,24 @@ does not patch build output — the next build would restore the leak.
 Witness stores bundles in the `witness` table and the shell will show a timeline
 per app. If `witness` has the same id-shape problem, expect the same request.
 I will open a fresh section here when I hit it.
+
+---
+
+## Update — T2 (Witness) finished on `teammate/witness`
+
+Pass test passes: snapshot of `demo/tradequote` verifies (content + FreeTSA +
+Rekor), one changed byte makes verification fail and names the file, and
+`--offline` verification checks content and the timestamp with no network.
+
+**One thing that affects your machine:** `go.mod` is now `go 1.27`, required by
+`github.com/digitorus/timestamp`. `GOTOOLCHAIN=auto` (default) downloads it on
+first build. If you pin a toolchain in CI, bump it.
+
+**`tripwire.List` wiring:** Witness takes a canary list; the field is in the
+bundle and the digest covers it. When L2 lands, the call site is
+`takeWitness` in `cmd/sentinel-vantage/core.go` (currently `nil`).
+
+**Not implemented, deliberately:** URL subjects hash the page HTML but take no
+screenshot (chromedp would add a browser runtime to the app); revocation and the
+Rekor checkpoint signature are out of scope. All three are written up in
+`plans/teammate/02-witness.md`.
