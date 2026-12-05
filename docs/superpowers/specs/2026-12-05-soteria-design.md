@@ -1,155 +1,97 @@
 # Soteria — Design
 
-Hackathon: BUILD 4 ALL (Devpost), Dec 5–12 2026, deadline **Dec 12, 8:00 PM PST**. Deliverables: working prototype, ≤3-min demo video, Devpost write-up. Judging: Impact 30%, Creativity 20%, CS connection 15%, Working demo 15%, Accessibility/Inclusion 10%, Presentation 10%. Target awards: Grand Prize, Best AI/ML.
+Hackathon: BUILD 4 ALL (Devpost), Dec 5–12 2026, deadline **Dec 12, 8:00 PM PST**. Deliverables: working prototype, ≤3-min video, Devpost write-up. Judging: Impact 30%, Creativity 20%, CS 15%, Working demo 15%, Accessibility 10%, Presentation 10%. Targets: Grand Prize, Best AI/ML. Team: 2 (lead + guided teammate). Execution plan: [`plan.md`](../../../plan.md).
 
-## 1. Intent and why
+## 1. Intent
 
-Indie developers and small teams spend months building an app; a copier (human or AI agent) can now map it, reverse engineer it, or describe it to a coding agent and ship a clone in hours, killing the creator's ability to monetize. Enterprise anti-bot / anti-tamper / brand-protection products exist but cost $20k–$100k+/yr and none of them models *an agent mapping functionality* or produces *proof that an app was rebuilt from yours*.
+Indie developers and small teams spend months on an app; a copier — or an AI agent — maps it, lifts its logic and data, or describes it to a coding agent and ships a clone in hours. Enterprise protection costs $20k–$100k+/yr and nobody sells "find what you're leaking, catch the agent, prove the clone came from you."
 
-Soteria is a protection layer any web app (and, partially, desktop app) can put in front of itself that makes cloning **fail where it can, expensive where it can't, and provable when it happens**.
+Soteria is a **desktop app** anyone can use to protect a web or desktop app: point it at a link or a source folder; simple mode does everything with recommended defaults, advanced mode exposes every control. Principle: **every feature must be useful to a paying user, not decoration.**
 
-### Hard limits (stated in the pitch, not hidden)
+### User questions every feature answers
+1. How exposed is my app? → **Exposure Report**
+2. Protect it. → **Gateway**, **Canaries & Watermarks**, **Lure**, **Hardening**
+3. Prove it's mine. → **Proof**
+4. Tell me when someone copies it. → **Radar**, **Lens**
+5. Help me act. → **Evidence pack + draft notice**
 
+### Hard limits (stated in the pitch)
 | Limit | Basis | Consequence |
 |---|---|---|
-| Anything rendered can be captured | Analog hole (camera on a screen); no OS/browser API prevents capture | No "screenshot blocking" claims |
-| Shipped code can't be perfectly hidden | Barak et al. 2001 (VBB obfuscation impossible); iO is ~34 GB for a 1-bit toy circuit | Obfuscation is a cost tax; real secrecy = never ship it |
-| Clone detection can't be exact | Rice's theorem (semantic equivalence undecidable) | Detector outputs evidence + confidence, never a verdict |
-| Ideas/function aren't owned | 17 U.S.C. §102(b), Google v. Oracle, SAS v. WPL | Pure "described it to an agent" clones are only answerable with priority proof and inherited markers |
+| Rendered output can be captured | analog hole | no screenshot-blocking claims |
+| Shipped code can't be perfectly hidden | Barak et al. 2001; iO impractical | hardening is a measured cost tax |
+| Clone detection is inexact | Rice's theorem | evidence + confidence, never verdicts |
+| Ideas/function aren't owned | 17 U.S.C. §102(b), Google v. Oracle | pure idea clones answered only by priority proof + inherited markers |
 
-Evidence that motivates the design: GPT‑5.5 + Ghidra/Binary Ninja over MCP reconstructs up to 91.7% of Tigress-obfuscated binaries, 78.8% even under virtualization (arXiv 2612.05213, Dec 2026). WebCloak (S&P'26) cut LLM-scraper recall 88.7% → 0%. Acoda (arXiv 2606.11755) induces LLM refusal/misreading up to 70%. Vendor injection defenses are improving fast (Anthropic reports ~0–28% ASR on current models), so agent-facing traps must rotate and be measured, not assumed.
+Evidence: GPT‑5.5 + Ghidra/Binary Ninja via MCP reconstructs up to 91.7% of obfuscated binaries, 78.8% under virtualization (arXiv 2612.05213). WebCloak cut LLM-scraper recall 88.7%→0% (S&P'26). Acoda induces LLM refusal/misreading up to 70% (arXiv 2606.11755). Vendor injection defenses are strong → agent-facing content must rotate and be measured.
 
-## 2. Goals, non-goals, anti-goals
+## 2. Goals / non-goals / anti-goals
 
 **Goals**
-- G1. Detect an AI/browser agent systematically mapping a web app, within seconds, from server-side signals only.
-- G2. Escalate response by risk: honest notice → decoys → agent-facing labyrinth → tarpit.
-- G3. Make clones carry traceable markers: structural watermarks on every visit, text-level watermarks + canaries on flagged sessions, trap features always present.
-- G4. Produce a tamper-evident, independently verifiable record of what the app looked like and when (priority proof).
-- G5. Compare a suspect app to the original and output a per-feature evidence report (AI-assisted), separating protectable expression from unprotectable function, plus a *draft* takedown notice.
-- G6. Offer an opt-in verified-client tier (user's idea 1, reframed) and agent-facing licensing/decoy content (user's idea 2, reframed).
-- G7. Show measured numbers in the demo: detection latency, tokens/requests burned, canary recovery, classifier AUC with n.
+- G1 Exposure Report from a URL (simple) or source folder (advanced): secrets, logic shipped to client, source maps, endpoint maps, prompt leaks — each with a concrete fix.
+- G2 Gateway detects an agent mapping an app within seconds from server-side signals; escalating ladder.
+- G3 Clones carry markers: structural watermarks for all, text marks + decoy rows for flagged sessions, canaries in code.
+- G4 Verifiable proof of what the app was and when, without uploading code.
+- G5 Lens: compare suspect vs original → per-feature evidence report + draft notice (never auto-sent).
+- G6 Radar: scheduled search for canaries/clones, webhook alerts.
+- G7 Measured demo numbers: detection latency, requests/tokens burned, canary recovery, classifier AUC (n stated), hardening before/after.
 
-**Non-goals (this week)**
-- Kernel drivers, full desktop anti-tamper suite, mobile SDKs.
-- Internet-scale crawling; Google Play scraping.
-- Production multi-tenant SaaS, billing, auth beyond a single demo admin.
+**Non-goals (this build):** real payments, kernel drivers, mobile SDKs, internet-scale crawling, multi-tenant production hosting, client-rendered HTML rewriting.
 
-**Anti-goals (would make this a failure even if it works)**
-- Anything that damages, deletes, exfiltrates, disables approvals, or executes on the copier's machine (CFAA §1030(a)(5)(A), EU 2013/40 Art. 4). No hack-back.
-- Hidden or ToS-buried installs, persistence, uninstall suppression, keystroke/screen/clipboard capture, biometrics (Sony BMG, FTC v. Sears, FTC v. DesignerWare, BIPA).
-- Trap text in the accessibility tree (`aria-*`, `alt` read by screen readers) or anything that degrades real users (EAA, ADA).
-- Hidden-Unicode payloads in `AGENTS.md` / `.cursor/rules` (that is Pillar's published attack).
-- Cloaking verified search crawlers.
-- Auto-sending DMCA / App Store complaints (§512(f); only the rights holder signs).
-- Claiming "uncloneable" or "prevents copying."
-- Demoing against any real third-party site or named competitor.
+**Anti-goals:** damaging/executing anything on a copier's machine (CFAA §1030(a)(5)(A)); hidden or ToS-buried installs, screen/keystroke capture; trap text in the accessibility tree; hidden-Unicode payloads in agent instruction files; cloaking search crawlers; auto-sending takedowns; "uncloneable" claims; demos against third-party sites; uploading user source code without explicit, previewed consent.
 
-## 3. Constraints
+## 3. Product decisions
 
-- 7 days, student team, Go as primary language.
-- Available: n8n Cloud Pro, Momen credits (130), Discord. Free/cheap LLMs (Gemini Flash / Groq free tiers, OpenRouter free, local Ollama).
-- Demo must run reliably offline-ish; record a backup video.
-- Everything demonstrated runs against **our own** sample app and **our own** agent-built clone of it.
+| Topic | Decision |
+|---|---|
+| Form factor | Wails desktop app (Go backend + React/TS UI). Local-first: source processing never leaves the machine. |
+| Modes | **Simple**: add app (link or folder) → scan → toggle recommended protections. **Advanced**: per-feature tabs, raw config, diffs, model per task. |
+| Web protection delivery | Link only → scan, proof, radar (zero setup). Simple mode → **hosted Gateway** via DNS CNAME. Advanced → **self-hosted Gateway** binary/Docker generated by the app. One binary serves both. Middleware SDK: later. |
+| Supported stacks (full) | JS/TS web apps (React/Next/Vite) and Go. Other languages: language-agnostic scan, proof, Lure. |
+| Hardening | Advanced only, Go (garble) + JS (javascript-obfuscator), always shipped with a before/after AI measurement. |
+| AI | One OpenAI-compatible client (base URL, key, model). Presets: Soteria Cloud (demo: user's CommandCode key, DeepSeek V4.1 Flash), BYO key (DeepSeek/OpenRouter/Gemini), local Ollama. Before any cloud call: redacted preview + one-time consent. |
+| Tiers | **Free**: everything local (scan, Lure, canaries, proof) with Ollama/BYO key. **Pro** (~$9/mo, student discount): hosted Gateway, Radar, Lens + evidence pack, cloud AI. Gated by Ed25519-signed license keys; no payment processing this build. |
+| Dogfooding | Soteria's own binary is hardened and canaried by Soteria; license gate is Soteria-protected. |
+| External services | No n8n, no Momen (n8n access ends after a month). Radar is a Go scheduler; alerts via generic webhook (Discord/Slack). |
+| Gateway focus | JSON APIs (where the real asset lives) + static asset pass-through; HTML rewriting limited to injecting decoy links/Lure. |
 
-## 4. Approaches considered
-
-| # | Approach | Trade-off | Decision |
-|---|---|---|---|
-| 1 | **Gateway + Proof (web-first)**: Go reverse proxy adds detection/decoys/watermarks; Proof ledger; AI clone diff; n8n radar | Most vivid demo, widest audience, strongest AI story; desktop only shown as a slice | **Chosen** |
-| 2 | Desktop Vault (Go custom VM, Acoda-style passes, TPM-gated code unlock) | Deepest CS, narrow audience, TPM demo risk | Reduced to a stretch slice (Sentinel RASP + optional TPM gate) |
-| 3 | All four layers thin | Matches "protect anything" vision; every layer shallow, crowded video | Rejected |
-
-User additions folded into approach 1:
-- **Idea 1 — client installed via ToS** → reframed as **Sentinel**, an *opt-in verified-client tier*. Reason: a website cannot install files; ToS/browsewrap isn't valid consent for device access (Nguyen v. B&N; FTC v. Sears; ePrivacy Art. 5(3), EDPB 2/2023). Anti-cheat (Vanguard/EAC) is the legitimate precedent: explicit, privilege-gated, plainly disclosed.
-- **Idea 2 — file that makes agents mess up copying** → reframed as **Lure**: truthful licensing notices that induce refusal + decoy specs/canaries served only to flagged sessions. Reason: misleading/wasting tokens is legally cheap (Intel v. Hamidi); damaging is a crime.
+## 4. User ideas, reframed
+- **"Client installed via ToS"** → **Sentinel**, opt-in verified tier (WebAuthn passkey on web; signed RASP verdict in desktop apps). Websites can't install files; ToS isn't consent for device monitoring (FTC v. Sears, Nguyen v. B&N, ePrivacy 5(3)). Anti-cheat is the legitimate model. Lowest priority this build.
+- **"File that makes agents mess up copying"** → **Lure**: honest licensing notices always; LLM-generated decoys + canaries only for flagged sessions; policy linter; never destructive (Intel v. Hamidi: wasting resources ≠ damage; CFAA: damage = crime).
 
 ## 5. Architecture
 
 ```mermaid
 flowchart LR
-  U[Visitor / Agent] --> G[Soteria Gateway\nGo reverse proxy]
-  G --> A[Protected sample app]
-  G --> S[(SQLite: sessions, events,\ncanaries, ledger)]
-  G --> L[Lure: decoys, labyrinth,\nlicensing notices]
-  G --> W[Watermarker]
-  SE[Sentinel\nverified client] -- signed verdict --> G
-  P[Proof ledger] --> TSA[RFC 3161 TSA + Rekor]
-  N[n8n Radar] -- /radar/ingest --> G
-  LENS[Lens: AI clone diff] --> R[Evidence report +\ndraft notice]
-  D[Console dashboard\nGo + htmx] --- G
+  subgraph Desktop[Soteria Desktop - Wails]
+    UI[React UI\nsimple/advanced] --> CORE[Go core: scan, proof, canary,\nlure, lens, harden, ai]
+  end
+  CORE -- admin API + SSE --> GW[soteria-gateway]
+  CORE -- license, radar, hosted gw --> SRV[soteria-server]
+  V[Visitor / agent] --> GW --> APP[Protected app API]
+  CORE --> TSA[RFC 3161 TSA + Rekor]
+  CORE --> LLM[OpenAI-compatible LLM\ncloud / BYO / Ollama]
+  SRV --> HOOK[Webhook alerts]
 ```
 
-Single Go binary (`soteria`) with subcommands: `gateway`, `proof`, `lens`, `sentinel-verify`; dashboard served by the gateway. Sample app is a separate small **server-rendered** web app (12-ish routes) plus a JSON API behind it.
+Three binaries from one Go module: `soteria-desktop`, `soteria-gateway`, `soteria-server`. Shared `internal/` packages. SQLite via pure-Go driver.
 
-Scope this week *(our call)*: the gateway is proven on server-rendered HTML + JSON APIs, handling gzip/br decoding and stripping/re-computing CSP/SRI where it rewrites. Client-rendered SPAs and streamed responses are stated as a limitation in the write-up; "drop in front of any web app" is the roadmap claim, not the demo claim.
+## 6. Demo apps
+- **Tradequote** — instant job quotes for small contractors; Vite+React+TS UI, Go API; assets: pricing engine + ~2,000 seeded materials. Carries the full chain (Gateway, agent attack, canaries, Lens, proof). Built carefully, realistic data, 4 screens.
+- **StudyForge** — notes → flashcards + spaced repetition; **vibecoded on purpose** with an AI agent in ≈4h, keeping typical leaks (frontend API key, algorithm in bundle, prod source maps, inline prompt). Carries simple mode: paste link → exposure report → fixes.
+- Both are ours; attacks run only against them.
 
-### 5.1 Gateway (G1, G2)
-- `net/http/httputil.ReverseProxy` + `ModifyResponse`; middleware chain: session → score → policy ladder → watermark → (decoy/tarpit).
-- Session key: signed cookie when present, else H(IP, UA, JA4/TLS fingerprint where available, Web Bot Auth signature presence).
-- Web Bot Auth (RFC 9421 signatures): verify when present; declared agents get their own policy.
-- **Scorer (AI feature):** ~10 features over a sliding window — routes/min, unique-route ratio, route-distribution entropy, inter-request interval CV, backtrack ratio, max depth, static-asset fetch ratio, referer-chain breaks, decoy hits, challenge latency. Logistic regression trained offline (Python) on browser-use sessions vs recorded human sessions; weights embedded as Go literals. LLM writes only the human-readable reason string, never the score. Report AUC with n.
-- **Ladder:** risk 0 real content + honest notice; 1 adds `nofollow`/`noindex` decoy links; 2 adds agent-facing labyrinth text in non-rendered nodes (never a11y attributes) and decoy endpoints; 3 tarpit (slow chunked responses, bounded so it can't become DoS on our own infra). Optional PoW step-up at ≥2.
-- All signals server-side: no injected fingerprinting JS (avoids consent issues and spoofing).
+## 7. Demo video (≈2:50)
+Problem + limits (20s) → StudyForge simple-mode scan (25s) → Tradequote: agent attack live, risk climbs, ladder engages; agent-built clone caught by canary/watermark; Lens report + draft notice (90s) → Proof verify + "Soteria protects itself" (20s) → impact, accessibility, honest limits (15s).
 
-### 5.2 Watermarker + canaries (G3)
-- **Every visit** (invisible to users and to the accessibility tree): HMAC(session) → CSS class-name salt, HTML attribute order, JSON key order, whitespace pattern in served HTML source.
-- **Flagged sessions only** (risk ≥1): zero-width/variation-selector marks in text nodes and harmless numeric jitter in demo data. Never applied to unflagged users, so screen readers, copy/paste, and form values stay clean *(our call, follows the a11y anti-goal)*.
-- Canaries: per-deployment fake identifiers/endpoints/fields (e.g. `resolveTenantLedgerAliasV7`, `/api/_v7/ledger-alias`) recorded in the canary registry and in the Proof ledger.
-- Decoder: given HTML/HAR/text/screenshot-OCR, recover session ID → which visit the clone came from.
+## 8. Approaches considered
+| # | Approach | Decision |
+|---|---|---|
+| 1 | Gateway + Proof web-first, AI clone diff | Chosen, now inside a desktop app |
+| 2 | Desktop Vault (custom VM, TPM-gated code) | Reduced to Hardening + Sentinel |
+| 3 | All layers thin | Rejected |
+| — | Upload source to our cloud | Rejected: users would hand us the asset they fear losing |
+| — | n8n-based radar | Rejected: access expires in a month |
 
-### 5.3 Lure (G6, user idea 2)
-- **Honest tier, always on:** `robots.txt` with Content Signals, `llms.txt` and `AGENTS.md` stating the license, that cloning/reimplementation is not permitted, and asking agents to stop — plain text, no hidden Unicode. DSM Art. 4 TDM opt-out.
-- **Flagged tier:** decoy spec pages and fake-but-plausible deprecated endpoints that embed canaries; labyrinth pages linked only for risk ≥1.
-- **AI generator:** LLM drafts decoys from the real route table/spec into a constrained JSON schema → **policy linter** rejects shell metacharacters, destructive verbs, credential paths, non-allowlisted URLs, a11y attributes → human approves → bundle signed and rotated per deploy.
-- **Eval harness:** run browser-use (+ at least one coding agent, e.g. Claude Code/Codex CLI pointed at a scraped copy) against protected vs unprotected app; record refusal rate, tokens/requests burned, canary recovery, and false positives (screen reader output, curl, a search-crawler UA).
-
-### 5.4 Sentinel (G6, user idea 1)
-- Web: **verified tier** via WebAuthn/passkey enrolment; one premium endpoint requires it. Plain-language consent screen, basic access always available without it.
-- Desktop slice: Go RASP library embedded in a tiny sample desktop app — debugger check (TracerPid/IsDebuggerPresent), Frida/injected-module check, self-hash of the binary, allowlisted RE-tool name check — classifies locally and sends only an Ed25519-signed verdict + coarse reason code. No process lists, screen, or keystrokes leave the device.
-- Stretch: TPM-sealed key (`go-tpm`) releasing an encrypted feature blob only to an attested client ("copied binary on laptop B never gets the code").
-
-### 5.5 Proof (G4)
-- Snapshot = spec JSON + route table + screenshots + canary manifest → RFC 8785 canonical JSON → SHA-256 → RFC 3161 timestamp (FreeTSA via `digitorus/timestamp`) + Rekor entry (`sigstore-go`); OpenTimestamps optional.
-- `soteria proof verify <bundle>` verifies offline against the TSA cert and Rekor inclusion proof.
-
-### 5.6 Lens — AI clone diff (G5)
-- Capture both apps with chromedp along a recorded flow: screenshots, accessibility tree, DOM.
-- Stage 1 recall: pHash (`corona10/goimagehash`), AX-tree (role,name,depth) shingle Jaccard, watermark/canary scan (near-conclusive when hit).
-- Stage 2 adjudication: vision LLM judge, strict JSON per feature `{evidence_nodes, evidence_regions, protectability: expression|mixed|function, similarity, rationale}`, run twice with order swapped; no cited evidence → no claim. Suspect content treated as hostile (scripts stripped, token caps, judge has no tools; injection test case included).
-- Output: evidence report + **draft** DMCA / App Store 5.2 notice for a human to review and sign.
-
-### 5.7 Radar
-- n8n Cloud workflow: Schedule → GitHub code search for canary strings, iTunes Search, Product Hunt → POST `/radar/ingest` → alert in console.
-
-### 5.8 Console
-- Go + htmx served by the gateway: live sessions with risk score and reason, ladder actions, canary hits, Proof snapshots, Lens reports, Radar alerts. (Momen not used: single binary, no external dependency during the demo.)
-
-## 6. Demo script (≤3 min)
-
-1. Problem + honest limits (20s).
-2. browser-use agent attacks the protected sample app live: risk climbs, reason shown, decoys/labyrinth engage, requests/tokens burned counter (50s).
-3. Agent-built clone of our app → Lens: canary `resolveTenantLedgerAliasV7` + session watermark found, per-feature report, draft notice (50s).
-4. Proof verify: snapshot dated before the clone (15s).
-5. Sentinel: verified tier / desktop verdict; stretch TPM unlock on A vs refusal on B (25s).
-6. Impact + accessibility (free for indie devs, a11y-safe, no spyware) (20s).
-
-## 7. Timeline
-
-| Day | Deliverable |
-|---|---|
-| Dec 5–6 | Sample app; gateway proxy, sessions, SQLite, event log; honest Lure tier |
-| Dec 7 | Scorer features + ladder + decoys/labyrinth/tarpit; collect agent vs human sessions, train LR |
-| Dec 8 | Watermarker + canary registry + decoder; LLM decoy generator + linter |
-| Dec 9 | Proof ledger + verify; Lens capture + stage 1 |
-| Dec 10 | Lens LLM judge + report + draft notice; n8n Radar; console |
-| Dec 11 | Sentinel (WebAuthn tier + desktop RASP verdict); eval harness numbers; stretch TPM |
-| Dec 12 | Freeze by noon PST, record video + backup, Devpost write-up, submit before 8 PM PST |
-
-**Cut order if behind** *(our proposal)*, cut first → last: TPM stretch → desktop RASP slice → n8n Radar → value-profiler-style extras → Lens stage-2 LLM judge (keep stage 1 + canary scan) → eval harness breadth (keep browser-use only). Never cut: gateway + scorer + ladder, canaries/watermarks, Proof verify, the live agent demo.
-
-**Judges access** *(our call)*: video + public repo are required/enough (project URL is optional per rules). Local demo, backup recording; no public hosted gateway this week.
-
-## 8. Left to the builder
-
-Package layout, SQLite schema, exact feature weights, labyrinth text generation method, chromedp vs rod, which LLM provider per step (free tier preferred), sample app domain, dashboard styling, task split across team members.
+## 9. Left to the builder
+Package internals, SQLite schema, classifier weights, UI styling, exact prompts, chromedp vs rod.
