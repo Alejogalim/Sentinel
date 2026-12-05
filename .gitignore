@@ -9,3 +9,6 @@ cmd/sentinel-vantage/frontend/dist/*
 cmd/sentinel-vantage/frontend/wailsjs/
 cmd/sentinel-vantage/frontend/package.json.md5
 .DS_Store
+
+demo/tradequote/web/dist/
+*.tsbuildinfo
