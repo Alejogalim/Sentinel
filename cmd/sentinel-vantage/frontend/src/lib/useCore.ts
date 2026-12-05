@@ -7,6 +7,7 @@ export type CoreStatus = 'connecting' | 'online' | 'offline'
 export function useCore() {
   const [status, setStatus] = useState<CoreStatus>('connecting')
   const [version, setVersion] = useState<string | undefined>()
+  const [lastError, setLastError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -18,9 +19,11 @@ export function useCore() {
         if (!alive) return
         setStatus(h.ok ? 'online' : 'offline')
         setVersion(h.version)
+        setLastError(null)
       } catch (e) {
         if (!alive) return
         setStatus('offline')
+        setLastError((e as Error).message)
       } finally {
         if (alive) timer = window.setTimeout(ping, 4000)
       }
@@ -33,5 +36,5 @@ export function useCore() {
     }
   }, [])
 
-  return { status, version }
+  return { status, version, lastError }
 }

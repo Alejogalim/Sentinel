@@ -9,12 +9,14 @@ export function Apps({
   apps,
   status,
   error,
+  coreError,
   onAdd,
   onRemove,
 }: {
   apps: AppView[]
   status: CoreStatus
   error: string | null
+  coreError?: string | null
   onAdd: () => void
   onRemove: (id: number) => void
 }) {
@@ -38,6 +40,7 @@ export function Apps({
           <span className="font-medium text-ivory">Vantage core is not running.</span> The app list
           lives in the core's store on <code className="font-mono text-ivory">:7710</code>; start the
           app with <code className="font-mono text-ivory">make dev</code> and this screen fills in.
+          {coreError && <div className="mt-1 font-mono text-xs text-ash/70">{coreError}</div>}
         </div>
       )}
 

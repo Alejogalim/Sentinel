@@ -6,8 +6,11 @@
 // window the UI comes from the app's own asset handler, so requests have to use
 // the absolute core origin; the core's CORS guard allows wails://wails and the
 // localhost dev origins.
+//
+// Use 127.0.0.1, not localhost: the core binds IPv4 only, and WKWebView resolves
+// localhost to ::1 first, where nothing is listening.
 
-export const CORE = 'http://localhost:7710'
+export const CORE = 'http://127.0.0.1:7710'
 
 /** Shape of an app as internal/store returns it. */
 export type CoreApp = {

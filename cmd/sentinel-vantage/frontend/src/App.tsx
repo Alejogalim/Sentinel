@@ -150,6 +150,7 @@ export default function App() {
                   apps={apps}
                   status={core.status}
                   error={error}
+                  coreError={core.lastError}
                   onAdd={() => setAddOpen(true)}
                   onRemove={removeApp}
                 />
