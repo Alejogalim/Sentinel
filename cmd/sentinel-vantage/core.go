@@ -562,9 +562,20 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		// Re-read the subject now: verification is about whether the app still
 		// matches what was witnessed, not whether the bundle parses.
 		var current witness.Subject
-		if b.Subject.Kind == "web" {
+		// The bundle records the SUBJECT kind ("url" | "folder"), which is not
+		// the app kind ("web" | "desktop"). Getting this wrong silently hashed
+		// the process working directory instead of the URL.
+		if b.Subject.Kind == "url" {
+			if strings.TrimSpace(target.URL) == "" {
+				writeError(w, http.StatusBadRequest, errAppNoURL)
+				return
+			}
 			current, err = witness.SnapshotURL(ctx, target.URL)
 		} else {
+			if strings.TrimSpace(target.Root) == "" {
+				writeError(w, http.StatusBadRequest, errAppNoRoot)
+				return
+			}
 			current, err = witness.SnapshotFolder(ctx, target.Root)
 		}
 		if err != nil {
