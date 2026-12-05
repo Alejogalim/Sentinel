@@ -8,6 +8,7 @@ import { FeatureScreen } from './screens/features'
 import { Dragnet } from './screens/Dragnet'
 import { Maze } from './screens/Maze'
 import { Witness } from './screens/Witness'
+import Monitor from './screens/Monitor'
 import { Settings } from './screens/Settings'
 import { useApps } from './lib/useApps'
 import { useCore, type CoreStatus } from './lib/useCore'
@@ -163,6 +164,7 @@ export default function App() {
               {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
               {screen === 'maze' && <Maze apps={apps} status={core.status} />}
               {screen === 'witness' && <Witness apps={apps} status={core.status} />}
+              {screen === 'perimeter' && <Monitor />}
               {screen === 'settings' && (
                 <Settings
                   status={core.status}
@@ -175,7 +177,8 @@ export default function App() {
                 screen !== 'settings' &&
                 screen !== 'dragnet' &&
                 screen !== 'maze' &&
-                screen !== 'witness' && <FeatureScreen screenKey={screen} />}
+                screen !== 'witness' &&
+                screen !== 'perimeter' && <FeatureScreen screenKey={screen} />}
             </motion.div>
           </AnimatePresence>
         </main>

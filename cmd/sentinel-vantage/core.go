@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path"
@@ -23,6 +24,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/maze"
+	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/witness"
 )
@@ -32,6 +34,9 @@ const version = "0.1.0"
 
 // defaultCoreAddr is where the Vantage core API listens when nothing overrides it.
 const defaultCoreAddr = "127.0.0.1:7710"
+
+// defaultPerimeterAdmin is where the Perimeter admin API listens when $SENTINEL_PERIMETER_ADMIN is unset.
+const defaultPerimeterAdmin = "http://127.0.0.1:7701"
 
 // allowedOrigins are the browser origins that may call the core API. Loopback
 // origins are additionally allowed by allowOrigin below, because WKWebView and
@@ -45,6 +50,33 @@ var allowedOrigins = map[string]bool{
 	"http://localhost:5173":        true,
 	"http://127.0.0.1:7710":        true,
 	"http://localhost:7710":        true,
+}
+
+// perimeterProxy reversely proxies /api/perimeter/ to the Perimeter admin API, $SENTINEL_PERIMETER_ADMIN (default "http://127.0.0.1:7701"), stripping the prefix.
+func perimeterProxy() http.Handler {
+	raw := strings.TrimSpace(os.Getenv("SENTINEL_PERIMETER_ADMIN"))
+	if raw == "" {
+		raw = defaultPerimeterAdmin
+	}
+	target, err := url.Parse(raw)
+	if err != nil || target.Scheme == "" || target.Host == "" {
+		target, _ = url.Parse(defaultPerimeterAdmin)
+	}
+	return &httputil.ReverseProxy{
+		FlushInterval: -1, // stream SSE bodies through immediately
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = target.Host
+			pr.Out.URL.Path = strings.TrimPrefix(pr.In.URL.Path, "/api/perimeter")
+			pr.Out.URL.RawPath = ""
+			if pr.Out.URL.Path == "" {
+				pr.Out.URL.Path = "/"
+			}
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "perimeter offline"})
+		},
+	}
 }
 
 // startCore serves the Vantage core API and the built UI on $SENTINEL_CORE_ADDR (default "127.0.0.1:7710"). It returns once listening; serve errors are logged.
@@ -74,11 +106,6 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		writeJSON(w, http.StatusOK, apps)
 	})
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
-		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mt != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, errors.New("content-type must be application/json"))
-			return
-		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var body struct {
 			Name string `json:"name"`
@@ -105,6 +132,43 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		events.ServeSSE(w, r, bus)
 	})
+
+	// Package self-hosting files; registered explicitly so it wins over the reverse proxy below.
+	mux.HandleFunc("POST /api/perimeter/package", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var body struct {
+			Dir      string `json:"dir"`
+			Upstream string `json:"upstream"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if !filepath.IsAbs(body.Dir) {
+			writeError(w, http.StatusBadRequest, errors.New("dir must be an absolute path"))
+			return
+		}
+		if body.Upstream == "" {
+			writeError(w, http.StatusBadRequest, errors.New("upstream is required"))
+			return
+		}
+		cfg := perimeter.DefaultConfig()
+		cfg.Upstream = body.Upstream
+		if err := perimeter.WritePackage(body.Dir, cfg); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "package files already exist in dir"})
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"dir":   body.Dir,
+			"files": []string{"perimeter.yaml", "Dockerfile", "docker-compose.yml"},
+		})
+	})
+
+	mux.Handle("/api/perimeter/", perimeterProxy())
 
 	// Dragnet reports are kept in memory for the session. Persisting them needs
 	// the findings table's id to become (app_id, id): every scan numbers from
@@ -880,9 +944,18 @@ func guard(port string, next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type")
 				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		// Writes must be JSON: a cross-site form POST (text/plain, no preflight)
+		// can't set this header, so no page on the web can trigger a write.
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+				writeError(w, http.StatusUnsupportedMediaType, errors.New("content-type must be application/json"))
 				return
 			}
 		}

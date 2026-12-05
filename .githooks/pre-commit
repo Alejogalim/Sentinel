@@ -11,8 +11,8 @@ fi
 
 added=$(git diff --cached -U0 --diff-filter=ACMR | grep '^+' | grep -v '^+++' || true)
 
-# 2. Any SENTINEL_*KEY assignment with a value.
-if grep -qE 'SENTINEL_[A-Z_]*KEY[[:space:]]*[=:][[:space:]]*["'\'']?[^"'\''[:space:]$<{]' <<<"$added"; then
+# 2. Any SENTINEL_*KEY assignment with a value (not reads like $SENTINEL_AI_KEY or ${SENTINEL_AI_KEY:-}).
+if grep -qE '(^|[^${A-Za-z0-9_])SENTINEL_[A-Z_]*KEY[[:space:]]*[=:][[:space:]]*["'\'']?[^"'\''[:space:]$<{]' <<<"$added"; then
   fail "a SENTINEL_*KEY value is staged"
 fi
 

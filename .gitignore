@@ -2,6 +2,9 @@
 *.db
 *.db-*
 /bin/
+/sentinel-vantage
+/sentinel-perimeter
+/sentinel-nucleus
 node_modules/
 cmd/sentinel-vantage/build/bin/
 cmd/sentinel-vantage/frontend/dist/*
