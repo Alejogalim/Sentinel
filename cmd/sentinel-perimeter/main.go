@@ -9,6 +9,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+
+	"github.com/Alejogalim/sentinel/internal/events"
 )
 
 func env(key, def string) string {
@@ -29,11 +31,16 @@ func main() {
 	}
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	bus := events.NewBus()
+
 	adminMux := http.NewServeMux()
 	adminMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
+	})
+	adminMux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+		events.ServeSSE(w, r, bus)
 	})
 
 	proxySrv := &http.Server{Addr: listen, Handler: proxy}

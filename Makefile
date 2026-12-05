@@ -1,12 +1,17 @@
 SHELL := /bin/bash
 WAILS_TAGS ?= webkit2_41
-.PHONY: dev build demo perimeter nucleus vantage tradequote clean hooks
+-include .env   # local secrets (gitignored); exported to every target
+export
+.PHONY: dev build test demo perimeter nucleus vantage tradequote clean hooks
+
+test:       # live AI test runs only when SENTINEL_AI_KEY is set in .env
+	go test ./...
 
 hooks:      # secret guard; dev and build enable it automatically
 	@git config core.hooksPath .githooks
 
 dev: hooks  # run all services together; Ctrl+C stops all
-	@trap 'kill 0' EXIT INT TERM; \
+	@trap 'trap - EXIT INT TERM; kill 0' EXIT INT TERM; \
 	$(MAKE) --no-print-directory tradequote & \
 	go run ./cmd/sentinel-perimeter & \
 	go run ./cmd/sentinel-nucleus & \
