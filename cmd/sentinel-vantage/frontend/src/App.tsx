@@ -1,36 +1,206 @@
-import {useEffect, useState} from 'react'
-import {getJSON} from './api'
+import { AnimatePresence, motion } from 'motion/react'
+import { useMemo, useState } from 'react'
+import { AddAppDialog } from './components/AddAppDialog'
+import { Badge } from './components/ui/badge'
+import { Button } from './components/ui/button'
+import { Apps } from './screens/Apps'
+import { FeatureScreen } from './screens/features'
+import { Dragnet } from './screens/Dragnet'
 import Monitor from './screens/Monitor'
+import { Settings } from './screens/Settings'
+import { useApps } from './lib/useApps'
+import { useCore, type CoreStatus } from './lib/useCore'
+import { useEvents } from './lib/useEvents'
+import { cn } from './lib/utils'
 
-function App() {
-    const [coreOnline, setCoreOnline] = useState(false)
+type Mode = 'simple' | 'advanced'
+type Screen =
+  | { id: 'apps' }
+  | { id: 'dragnet' }
+  | { id: 'perimeter' }
+  | { id: 'tripwire' }
+  | { id: 'witness' }
+  | { id: 'lineup' }
+  | { id: 'nightscope' }
+  | { id: 'settings' }
 
-    useEffect(() => {
-        let live = true
-        const check = () => {
-            getJSON<{ ok: boolean }>('/api/health')
-                .then((h) => live && setCoreOnline(h.ok))
-                .catch(() => live && setCoreOnline(false))
-        }
-        check()
-        const id = window.setInterval(check, 5000)
-        return () => {
-            live = false
-            window.clearInterval(id)
-        }
-    }, [])
+const nav: { id: Screen['id']; label: string; section: 'overview' | 'protect' }[] = [
+  { id: 'apps', label: 'Apps', section: 'overview' },
+  { id: 'dragnet', label: 'Dragnet', section: 'protect' },
+  { id: 'perimeter', label: 'Perimeter', section: 'protect' },
+  { id: 'tripwire', label: 'Tripwire', section: 'protect' },
+  { id: 'witness', label: 'Witness', section: 'protect' },
+  { id: 'lineup', label: 'Lineup', section: 'protect' },
+  { id: 'nightscope', label: 'Nightscope', section: 'protect' },
+]
 
-    return (
-        <div className="monitor-app">
-            <header className="app-header">
-                <h1>Sentinel</h1>
-                <p className="app-header-status" role="status">
-                    {coreOnline ? 'core online' : 'core offline'}
-                </p>
-            </header>
-            <Monitor/>
+const simpleScreens: Screen['id'][] = ['apps', 'dragnet', 'perimeter', 'settings']
+
+export default function App() {
+  const [mode, setMode] = useState<Mode>('simple')
+  const [screen, setScreen] = useState<Screen['id']>('apps')
+  const [addOpen, setAddOpen] = useState(false)
+
+  const core = useCore()
+  const events = useEvents(core.status)
+  const { apps, addApp, removeApp, error } = useApps(core.status)
+
+  const visible = useMemo(
+    () => nav.filter((n) => mode === 'advanced' || simpleScreens.includes(n.id)),
+    [mode],
+  )
+
+  return (
+    <div className="flex h-full min-h-screen bg-void text-ivory">
+      <aside className="flex w-60 shrink-0 flex-col border-r border-seam bg-basalt/40">
+        <div className="flex items-center gap-3 px-5 py-5">
+          <span
+            aria-hidden
+            className="gold-metal flex size-9 items-center justify-center rounded-lg text-sm font-bold text-black"
+          >
+            S
+          </span>
+          <div className="leading-tight">
+            <div className="font-display text-sm tracking-wide">Sentinel</div>
+            <div className="text-[11px] text-ash">Vantage</div>
+          </div>
         </div>
-    )
+
+        <nav className="flex-1 space-y-6 px-3 py-2">
+          {(['overview', 'protect'] as const).map((section) => {
+            const items = visible.filter((n) => n.section === section)
+            if (items.length === 0) return null
+            return (
+              <div key={section}>
+                <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-ash/70">
+                  {section === 'overview' ? 'Overview' : 'Protect'}
+                </div>
+                <div className="space-y-0.5">
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => setScreen(item.id)}
+                      aria-current={screen === item.id ? 'page' : undefined}
+                      className={cn(
+                        'w-full rounded-md px-2.5 py-2 text-left text-sm transition-colors',
+                        screen === item.id
+                          ? 'bg-raised text-ivory'
+                          : 'text-ash hover:bg-raised/60 hover:text-ivory',
+                      )}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </nav>
+
+        <div className="border-t border-seam px-3 py-3">
+          <button
+            onClick={() => setScreen('settings')}
+            className={cn(
+              'w-full rounded-md px-2.5 py-2 text-left text-sm',
+              screen === 'settings' ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
+            )}
+          >
+            Settings
+          </button>
+          <div className="mt-2 flex items-center gap-2 px-2.5 py-1">
+            <span
+              aria-hidden
+              className={cn(
+                'size-1.5 rounded-full',
+                core.status === 'online' ? 'bg-gold' : 'bg-ash/40',
+              )}
+            />
+            <span className="text-[11px] text-ash">
+              {core.status === 'online' ? 'core online' : core.status === 'connecting' ? 'connecting' : 'core offline'}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between gap-4 border-b border-seam px-8 py-3">
+          <div className="text-xs text-ash">
+            {apps.length === 0
+              ? 'Nothing protected yet'
+              : `${apps.length} app${apps.length === 1 ? '' : 's'} protected`}
+          </div>
+          <div className="flex items-center gap-3">
+            <ModeToggle mode={mode} onChange={setMode} />
+            <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+              Add app
+            </Button>
+          </div>
+        </header>
+
+        <main className="scroll-thin flex-1 overflow-y-auto px-8 py-7">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={screen + mode}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+              className="max-w-5xl"
+            >
+              {screen === 'apps' && (
+                <Apps
+                  apps={apps}
+                  status={core.status}
+                  error={error}
+                  coreError={core.lastError}
+                  onAdd={() => setAddOpen(true)}
+                  onRemove={removeApp}
+                />
+              )}
+              {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
+              {screen === 'perimeter' && <Monitor />}
+              {screen === 'settings' && (
+                <Settings
+                  status={core.status}
+                  version={core.version}
+                  events={events.state}
+                  eventCount={events.count}
+                />
+              )}
+              {screen !== 'apps' && screen !== 'settings' && screen !== 'dragnet' && screen !== 'perimeter' && (
+                <FeatureScreen screenKey={screen} />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </main>
+      </div>
+
+      <AddAppDialog open={addOpen} onOpenChange={setAddOpen} onAdd={addApp} />
+    </div>
+  )
 }
 
-export default App
+function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
+  return (
+    <div className="flex rounded-md border border-seam p-0.5" role="tablist" aria-label="Mode">
+      {(['simple', 'advanced'] as Mode[]).map((m) => (
+        <button
+          key={m}
+          role="tab"
+          aria-selected={mode === m}
+          onClick={() => onChange(m)}
+          className={cn(
+            'rounded px-2.5 py-1 text-xs capitalize',
+            mode === m ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
+          )}
+        >
+          {m}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function CoreStatusBadge({ status }: { status: CoreStatus }) {
+  return <Badge tone={status === 'online' ? 'gold' : 'ash'}>{status}</Badge>
+}

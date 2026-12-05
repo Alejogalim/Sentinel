@@ -1,0 +1,27 @@
+import { cn } from '../../lib/utils'
+
+type Tone = 'gold' | 'ash' | 'ember' | 'verdigris'
+
+const tones: Record<Tone, string> = {
+  gold: 'border-gold/40 text-gold',
+  ash: 'border-seam text-ash',
+  ember: 'border-ember/40 text-ember',
+  verdigris: 'border-verdigris/40 text-verdigris',
+}
+
+export function Badge({
+  tone = 'ash',
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLSpanElement> & { tone?: Tone }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium tracking-wide',
+        tones[tone],
+        className,
+      )}
+      {...props}
+    />
+  )
+}

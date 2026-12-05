@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +15,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/Alejogalim/sentinel/internal/ai"
+	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
@@ -30,7 +36,10 @@ const defaultCoreAddr = "127.0.0.1:7710"
 // defaultPerimeterAdmin is where the Perimeter admin API listens when $SENTINEL_PERIMETER_ADMIN is unset.
 const defaultPerimeterAdmin = "http://127.0.0.1:7701"
 
-// allowedOrigins are the only browser origins allowed to call the core API.
+// allowedOrigins are the browser origins that may call the core API. Loopback
+// origins are additionally allowed by allowOrigin below, because WKWebView and
+// Chromium disagree about whether the window's origin is "localhost" or
+// "127.0.0.1" on the same port.
 var allowedOrigins = map[string]bool{
 	"wails://wails":                true,
 	"http://wails.localhost":       true,
@@ -95,11 +104,6 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		writeJSON(w, http.StatusOK, apps)
 	})
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
-		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mt != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, errors.New("content-type must be application/json"))
-			return
-		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var body struct {
 			Name string `json:"name"`
@@ -129,11 +133,6 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 	// Package self-hosting files; registered explicitly so it wins over the reverse proxy below.
 	mux.HandleFunc("POST /api/perimeter/package", func(w http.ResponseWriter, r *http.Request) {
-		mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || mt != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, errors.New("content-type must be application/json"))
-			return
-		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var body struct {
 			Dir      string `json:"dir"`
@@ -169,6 +168,186 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 	mux.Handle("/api/perimeter/", perimeterProxy())
 
+	// Dragnet reports are kept in memory for the session. Persisting them needs
+	// the findings table's id to become (app_id, id): every scan numbers from
+	// F-001, so two apps collide on the current primary key.
+	var (
+		reportsMu sync.Mutex
+		reports   = map[int64]dragnet.Report{}
+	)
+
+	mux.HandleFunc("POST /api/dragnet/scan", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID   int64 `json:"appId"`
+			AI      bool  `json:"ai"`
+			Consent bool  `json:"consent"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		apps, err := st.ListApps(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		var target *store.App
+		for i := range apps {
+			if apps[i].ID == body.AppID {
+				target = &apps[i]
+				break
+			}
+		}
+		if target == nil {
+			writeError(w, http.StatusNotFound, errors.New("unknown app"))
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		opts := scanOptions(body.AI, body.Consent)
+		var rep dragnet.Report
+		if target.Kind == "web" {
+			if strings.TrimSpace(target.URL) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
+				return
+			}
+			rep, err = dragnet.ScanURLWith(ctx, target.URL, opts)
+		} else {
+			if strings.TrimSpace(target.Root) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("app has no root"))
+				return
+			}
+			rep, err = dragnet.ScanFolderWith(ctx, target.Root, opts)
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+
+		reportsMu.Lock()
+		reports[target.ID] = rep
+		reportsMu.Unlock()
+
+		// The shell watches this stream; a scan is a score event.
+		bus.Publish(events.Event{
+			TS:      time.Now().UTC(),
+			Session: "dragnet",
+			Kind:    events.KindScore,
+			Path:    target.URL,
+			Risk:    float64(100-rep.Score) / 100,
+			Reason:  fmt.Sprintf("dragnet: %s scored %d/100 with %d findings", target.Name, rep.Score, len(rep.Findings)),
+		})
+
+		writeJSON(w, http.StatusOK, rep)
+	})
+
+	mux.HandleFunc("GET /api/dragnet/report", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		reportsMu.Lock()
+		rep, ok := reports[id]
+		reportsMu.Unlock()
+		if !ok {
+			writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
+			return
+		}
+		writeJSON(w, http.StatusOK, rep)
+	})
+
+	// Fix preview and apply share this lookup: a fix always belongs to a finding
+	// from the last scan of a folder app, never to a hand-typed id.
+	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, error) {
+		var body struct {
+			AppID     int64  `json:"appId"`
+			FindingID string `json:"findingId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<15)).Decode(&body); err != nil {
+			return store.App{}, dragnet.Finding{}, err
+		}
+		apps, err := st.ListApps(r.Context())
+		if err != nil {
+			return store.App{}, dragnet.Finding{}, err
+		}
+		for _, a := range apps {
+			if a.ID != body.AppID {
+				continue
+			}
+			if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
+				return a, dragnet.Finding{}, errors.New("only folder apps can be patched")
+			}
+			reportsMu.Lock()
+			rep, ok := reports[a.ID]
+			reportsMu.Unlock()
+			if !ok {
+				return a, dragnet.Finding{}, errors.New("scan the app before fixing it")
+			}
+			for _, f := range rep.Findings {
+				if f.ID == body.FindingID {
+					if !f.Autofix {
+						return a, f, errors.New("this finding has no automatic fix")
+					}
+					return a, f, nil
+				}
+			}
+			return a, dragnet.Finding{}, errors.New("unknown finding")
+		}
+		return store.App{}, dragnet.Finding{}, errors.New("unknown app")
+	}
+
+	mux.HandleFunc("POST /api/dragnet/fix/preview", func(w http.ResponseWriter, r *http.Request) {
+		app, finding, err := fixTarget(w, r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		reportsMu.Lock()
+		rep := reports[app.ID]
+		reportsMu.Unlock()
+		fixes, err := dragnet.Suggest(app.Root, rep)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		for _, fx := range fixes {
+			if fx.FindingID == finding.ID {
+				writeJSON(w, http.StatusOK, fx)
+				return
+			}
+		}
+		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
+	})
+
+	mux.HandleFunc("POST /api/dragnet/fix/apply", func(w http.ResponseWriter, r *http.Request) {
+		app, finding, err := fixTarget(w, r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		reportsMu.Lock()
+		rep := reports[app.ID]
+		reportsMu.Unlock()
+		fixes, err := dragnet.Suggest(app.Root, rep)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		for _, fx := range fixes {
+			if fx.FindingID != finding.ID {
+				continue
+			}
+			if err := dragnet.Apply(app.Root, fx); err != nil {
+				writeError(w, http.StatusConflict, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"applied": true, "path": fx.Path})
+			return
+		}
+		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
+	})
 	mux.Handle("/", uiHandler{ui: ui})
 
 	srv := &http.Server{Addr: addr, Handler: guard(port, mux)}
@@ -185,6 +364,47 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 }
 
 // guard rejects DNS-rebinding hosts, then adds the CORS headers allowed origins need and answers their preflights.
+// allowOrigin reports whether origin may call the core. Anything served from
+// loopback is trusted: the core binds loopback only, so this cannot widen
+// exposure beyond this machine, and it keeps the window working regardless of
+// which spelling the webview picked for the same host.
+func allowOrigin(origin string) bool {
+	if allowedOrigins[origin] {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "wails") {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1", "wails.localhost":
+		return true
+	}
+	return false
+}
+
+// scanOptions decides whether a scan may use a model. Cloud providers are used
+// only when the request carries consent; a local provider needs none. With
+// neither configured the scan stays rules-only, which is the default.
+func scanOptions(want, consent bool) dragnet.Options {
+	if !want {
+		return dragnet.Options{}
+	}
+	if os.Getenv("SENTINEL_AI_PROVIDER") == "ollama" {
+		model := os.Getenv("SENTINEL_AI_MODEL")
+		if model == "" {
+			model = "qwen2.5:3b"
+		}
+		p := ai.Ollama(model)
+		return dragnet.Options{AI: ai.New(p), Local: true, Consent: true}
+	}
+	p := ai.SentinelCloud()
+	if p.APIKey == "" {
+		return dragnet.Options{}
+	}
+	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: consent}
+}
+
 func guard(port string, next http.Handler) http.Handler {
 	loopback := "127.0.0.1:" + port
 	local := "localhost:" + port
@@ -194,7 +414,7 @@ func guard(port string, next http.Handler) http.Handler {
 			return
 		}
 		origin := r.Header.Get("Origin")
-		if allowedOrigins[origin] {
+		if allowOrigin(origin) {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
@@ -202,6 +422,15 @@ func guard(port string, next http.Handler) http.Handler {
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type")
 				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		// Writes must be JSON: a cross-site form POST (text/plain, no preflight)
+		// can't set this header, so no page on the web can trigger a write.
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+				writeError(w, http.StatusUnsupportedMediaType, errors.New("content-type must be application/json"))
 				return
 			}
 		}

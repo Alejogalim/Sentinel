@@ -2,6 +2,9 @@
 *.db
 *.db-*
 /bin/
+/sentinel-vantage
+/sentinel-perimeter
+/sentinel-nucleus
 node_modules/
 cmd/sentinel-vantage/build/bin/
 cmd/sentinel-vantage/frontend/dist/*
@@ -9,3 +12,7 @@ cmd/sentinel-vantage/frontend/dist/*
 cmd/sentinel-vantage/frontend/wailsjs/
 cmd/sentinel-vantage/frontend/package.json.md5
 .DS_Store
+
+demo/tradequote/web/dist/
+*.tsbuildinfo
+demo/studyforge/dist/

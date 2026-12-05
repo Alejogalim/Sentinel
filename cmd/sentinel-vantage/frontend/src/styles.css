@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+/* Visual identity — docs/superpowers/specs/2026-12-05-sentinel-design.md
+   Black and gold. Ember only for detected attacks. Gold is earned: the metallic
+   gradient appears only on the Sentinel mark and Perimeter's watch ring. */
+@theme {
+  --color-void: #000000;
+  --color-basalt: #12100c;
+  --color-raised: #1c1913;
+  --color-seam: #3a3122;
+  --color-gold: #d4a93c;
+  --color-gold-bright: #f2d27a;
+  --color-gold-deep: #8c6a1e;
+  --color-ivory: #efe8d8;
+  --color-ash: #a39a86;
+  --color-ember: #e0563b;
+  --color-verdigris: #5fb39a;
+
+  --font-display: "Unbounded", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-seam);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--color-void);
+    color: var(--color-ivory);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-gold);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-gold) 35%, transparent);
+    color: var(--color-ivory);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.001ms !important;
+    }
+  }
+}
+
+/* The metallic gradient, used only by the Sentinel mark and the watch ring. */
+.gold-metal {
+  background-image: linear-gradient(180deg, var(--color-gold-bright), var(--color-gold) 45%, var(--color-gold-deep));
+}
+
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-seam) transparent;
+}
