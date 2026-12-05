@@ -57,3 +57,44 @@ of by GitHub.
   plus one `console.log`; Tradequote folder scan finds the client-side pricing engine.
   AI triage and autofix are still open; the pass test's "works with Ollama and the
   cloud preset" is therefore not met yet.
+
+---
+
+## Update — T1 (Dragnet) finished, two things need L0
+
+T1's pass test passes on both providers. Everything below is on
+`teammate/dragnet`, pushed. Full audit: 27/27 API checks, 19/19 UI checks,
+fixes applied and re-scanned (secret 17→43, sourcemap →33, debug →20).
+
+**Still blocked on L0 — findings persistence.** `findings.id` is `TEXT PRIMARY KEY`
+and every scan numbers from `F-001`, so app #2's `F-001` collides with app #1's.
+Dragnet keeps the last report per app in memory, which means a restart loses it and
+Witness/Lineup cannot read history. Suggested fix in `0001_init.sql` (or a
+`0002_*` migration if that file already shipped):
+
+```sql
+CREATE TABLE findings (
+  id       TEXT NOT NULL,          -- "F-012", per app
+  app_id   INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  ...
+  PRIMARY KEY (app_id, id)
+) STRICT;
+```
+
+If you prefer not to change the schema, say so and I will namespace ids as
+`<app_id>-F-012` at write time — but the composite key is cleaner and matches
+`ListFindings(appID)`.
+
+**Also missing:** `DELETE /api/apps` and `PATCH /api/apps` (kind/url/root).
+Without them the shell cannot remove an app or fix a mistyped one, and I had to
+change StudyForge's kind with a direct `sqlite3` update twice tonight.
+
+**Cuts I made deliberately, for the write-up:** "move a function behind an API
+route" is not an automatic fix (it rewrites someone's architecture), and Dragnet
+does not patch build output — the next build would restore the leak.
+
+## Heads-up for T2 (Witness) — same L0 surface
+
+Witness stores bundles in the `witness` table and the shell will show a timeline
+per app. If `witness` has the same id-shape problem, expect the same request.
+I will open a fresh section here when I hit it.
