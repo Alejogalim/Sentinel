@@ -119,3 +119,34 @@ bundle and the digest covers it. When L2 lands, the call site is
 screenshot (chromedp would add a browser runtime to the app); revocation and the
 Rekor checkpoint signature are out of scope. All three are written up in
 `plans/teammate/02-witness.md`.
+
+---
+
+## Update — T3 (Maze) ready for L1
+
+The bundle, linter, signing and reference server are on `teammate/maze`, pushed.
+**The second half of T3's pass test is yours**: nothing serves decoys until
+Perimeter uses the policy.
+
+Four calls, all in `internal/maze`:
+
+```go
+srv := &maze.Server{Bundle: b}              // b from maze.Load(...)
+if err := maze.VerifyBundle(b, pubKey); err != nil { /* refuse to serve */ }
+srv.Sessions().Set(r.URL.Path, sessionID, level)   // after your scoring
+handler = srv.Handler(handler)               // wrap the proxy
+stats := srv.Stats()                         // DecoyHits is "absorbed by Maze"
+```
+
+`Sessions().Set` is the only place level lives; unknown sessions are treated as
+humans (no decoys), which is the safe default. Bundles land at
+`~/.local/share/sentinel/maze/<app>.bundle.json`; `SetBundle` swaps a rotated
+one safely.
+
+**Canaries are placeholders until L2.** When `tripwire.Generate` exists, pass its
+output to `maze.Draft` and replace `maze.PlaceholderCanaries` at the call site in
+`cmd/sentinel-vantage/core.go`.
+
+**Counter honesty:** the core answers 404 for `/api/maze/stats` and the screen
+hides the number. The "absorbed 412 agent requests" line in the demo needs your
+serving path — do not put a number on screen before then.
