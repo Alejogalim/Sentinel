@@ -104,6 +104,7 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 
 	assets := map[string]bool{}
 	var ordered []string
+	var largestScript, largestScriptURL string
 	for _, m := range scriptSrcRe.FindAllStringSubmatch(pageText, -1) {
 		u := resolve(base, m[1])
 		if u == "" || assets[u] {
@@ -133,6 +134,10 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 		}
 		rep.Files++
 		rep.Bytes += int64(len(body))
+		if len(body) > len(largestScript) {
+			largestScript = string(body)
+			largestScriptURL = u
+		}
 		rep.Findings = append(rep.Findings, analyzeText(string(body), KindCode, func(line int) Location {
 			return Location{URL: u, Line: line}
 		})...)
@@ -160,6 +165,16 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 		rep.Findings = append(rep.Findings, f...)
 		if note != "" {
 			rep.Notes = append(rep.Notes, note)
+		}
+	}
+	// The bundle is where the logic and prompts live, so the largest script gets
+	// triaged too, split into readable chunks.
+	if largestScript != "" {
+		if f, note := triageText(ctx, opts, largestScript, largestScriptURL, "", rep.Findings); len(f) > 0 || note != "" {
+			rep.Findings = append(rep.Findings, f...)
+			if note != "" {
+				rep.Notes = append(rep.Notes, note)
+			}
 		}
 	}
 
@@ -487,14 +502,21 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 	// real folder scan would send.
 	if opts.AI != nil || opts.Collect != nil {
 		triaged := 0
+		seen := map[string]bool{}
 		for i := range rep.Findings {
 			if triaged >= 3 {
 				break
 			}
 			f := rep.Findings[i]
-			if f.Category != CatLogic && f.Category != CatPrompt {
+			// A file with a secret is worth sending *because* Prepare redacts it:
+			// the preview then shows the safety rather than claiming it.
+			if f.Category != CatLogic && f.Category != CatPrompt && f.Category != CatSecret {
 				continue
 			}
+			if seen[f.Location.File] {
+				continue
+			}
+			seen[f.Location.File] = true
 			body, err := os.ReadFile(filepath.Join(abs, f.Location.File))
 			if err != nil || len(body) > 32<<10 {
 				continue
@@ -521,8 +543,11 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 // must show the bytes a call would send, and a consent-only pass (Collect set,
 // AI nil) has to reach every body a real call would reach without the call.
 func triageText(ctx context.Context, opts Options, text, url, file string, known []Finding) ([]Finding, string) {
+	// A bundled asset is split on statement boundaries by Chunks; capping keeps
+	// one 250 KB bundle from costing a hundred model calls.
+	maxChunks := 0
 	if isMinified(text) {
-		return nil, "AI triage skipped: minified asset (rules still ran)"
+		maxChunks = 4
 	}
 	consent, chunks, err := Prepare(TriageRequest{Text: text, URL: url, File: file, Local: opts.Local})
 	if err != nil {
@@ -537,8 +562,11 @@ func triageText(ctx context.Context, opts Options, text, url, file string, known
 	if !opts.Local && !opts.Consent {
 		return nil, "AI triage skipped: cloud provider needs a consent preview"
 	}
-	if max := opts.MaxAIChunks; max > 0 && len(chunks) > max {
-		chunks = chunks[:max]
+	if maxChunks == 0 {
+		maxChunks = opts.MaxAIChunks
+	}
+	if maxChunks > 0 && len(chunks) > maxChunks {
+		chunks = chunks[:maxChunks]
 	}
 	if len(chunks) == 0 {
 		return nil, ""

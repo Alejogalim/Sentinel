@@ -143,17 +143,42 @@ func TestTriageChunksHonorLineBoundaries(t *testing.T) {
 	}
 }
 
-func TestTriageChunksKeepOverlongLineWhole(t *testing.T) {
+// A minified bundle is one enormous line. It is split so the model can read it
+// (the task's "split the bundle by function"), and every piece must keep the
+// same source line number and reconstruct the original exactly.
+func TestTriageChunksSplitOverlongLine(t *testing.T) {
 	text := strings.Repeat("y", 500)
 	chunks := Chunks(text, 100)
-	if len(chunks) != 1 {
-		t.Fatalf("got %d chunks, want 1: one line cannot be split", len(chunks))
+	if len(chunks) < 2 {
+		t.Fatalf("got %d chunks, want the line split", len(chunks))
 	}
-	if chunks[0].Text != text {
-		t.Errorf("overlong line was changed: %q", chunks[0].Text)
+	var joined strings.Builder
+	for _, c := range chunks {
+		if len(c.Text) > 100 {
+			t.Errorf("chunk %d is %d bytes, over the %d limit", c.Index, len(c.Text), 100)
+		}
+		if c.Line != 1 {
+			t.Errorf("chunk %d Line = %d, want 1: pieces come from one line", c.Index, c.Line)
+		}
+		joined.WriteString(c.Text)
 	}
-	if chunks[0].Line != 1 {
-		t.Errorf("Line = %d, want 1", chunks[0].Line)
+	if joined.String() != text {
+		t.Errorf("pieces do not reconstruct the original line")
+	}
+}
+
+// The split prefers statement boundaries, so a multi-function bundle is cut
+// between functions rather than mid-expression where it can be avoided.
+func TestTriageChunksPreferStatementBoundary(t *testing.T) {
+	body := strings.Repeat("const a=1;", 20) // 200 bytes of statements
+	chunks := Chunks(body, 60)
+	if len(chunks) < 2 {
+		t.Fatalf("got %d chunks, want a split", len(chunks))
+	}
+	for _, c := range chunks {
+		if c.Text != "" && !strings.HasSuffix(c.Text, ";") {
+			t.Errorf("chunk does not end on a statement boundary: %q", c.Text)
+		}
 	}
 }
 
