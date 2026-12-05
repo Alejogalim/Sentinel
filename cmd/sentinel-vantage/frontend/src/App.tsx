@@ -8,6 +8,7 @@ import { FeatureScreen } from './screens/features'
 import { Settings } from './screens/Settings'
 import { useApps } from './lib/useApps'
 import { useCore, type CoreStatus } from './lib/useCore'
+import { useEvents } from './lib/useEvents'
 import { cn } from './lib/utils'
 
 type Mode = 'simple' | 'advanced'
@@ -39,6 +40,7 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false)
 
   const core = useCore()
+  const events = useEvents(core.status)
   const { apps, addApp, removeApp, error } = useApps(core.status)
 
   const visible = useMemo(
@@ -152,7 +154,14 @@ export default function App() {
                   onRemove={removeApp}
                 />
               )}
-              {screen === 'settings' && <Settings status={core.status} version={core.version} />}
+              {screen === 'settings' && (
+                <Settings
+                  status={core.status}
+                  version={core.version}
+                  events={events.state}
+                  eventCount={events.count}
+                />
+              )}
               {screen !== 'apps' && screen !== 'settings' && <FeatureScreen screenKey={screen} />}
             </motion.div>
           </AnimatePresence>

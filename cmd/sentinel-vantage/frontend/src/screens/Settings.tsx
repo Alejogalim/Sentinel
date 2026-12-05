@@ -1,11 +1,23 @@
 import { Badge } from '../components/ui/badge'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import type { CoreStatus } from '../lib/useCore'
+import type { EventsStatus } from '../lib/useEvents'
 
-export function Settings({ status, version }: { status: CoreStatus; version?: string }) {
+export function Settings({
+  status,
+  version,
+  events,
+  eventCount,
+}: {
+  status: CoreStatus
+  version?: string
+  events: EventsStatus
+  eventCount: number
+}) {
   const rows: [string, string][] = [
     ['Core API', status === 'online' ? `online${version ? ` · ${version}` : ''}` : 'not running'],
     ['Core endpoint', 'http://localhost:7710'],
+    ['Event stream', events === 'live' ? `live · ${eventCount} received` : events],
     ['Perimeter proxy', 'http://localhost:8000'],
     ['Perimeter admin', 'http://localhost:7701'],
     ['Nucleus', 'http://localhost:7700'],
