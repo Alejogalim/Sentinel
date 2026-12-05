@@ -28,6 +28,8 @@ const severityTone: Record<Finding['severity'], string> = {
   low: 'text-ash border-seam',
 }
 
+const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
+
 function scoreTone(score: number) {
   if (score >= 80) return 'text-verdigris'
   if (score >= 50) return 'text-gold'
@@ -313,7 +315,16 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                 </CardBody>
               </Card>
             ) : (
-              report.findings.map((f) => (
+              SEVERITIES.filter((sev) => report.findings.some((f) => f.severity === sev)).map((sev) => (
+                <section key={sev} aria-labelledby={`sev-${sev}`}>
+                  <h2
+                    id={`sev-${sev}`}
+                    className="mb-2 mt-1 text-[11px] uppercase tracking-widest text-ash"
+                  >
+                    {sev} · {report.findings.filter((f) => f.severity === sev).length}
+                  </h2>
+                  <div className="space-y-3">
+                    {report.findings.filter((f) => f.severity === sev).map((f) => (
                 <Card key={f.id}>
                   <CardHeader>
                     <div className="min-w-0">
@@ -369,6 +380,9 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                     )}
                   </CardBody>
                 </Card>
+                    ))}
+                  </div>
+                </section>
               ))
             )}
           </div>
