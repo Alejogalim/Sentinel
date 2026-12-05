@@ -52,6 +52,31 @@ export type ScanReport = {
   notes?: string[]
 }
 
+/** What GET /api/ai/status reports about the core's one AI client. */
+export type AIStatus = {
+  configured: boolean
+  /** True for Ollama or any base URL on this machine: nothing leaves it. */
+  local: boolean
+  provider: string
+  model: string
+}
+
+/** One redacted excerpt POST /api/dragnet/consent would send to a model. */
+export type ConsentChunk = {
+  index: number
+  line: number
+  endLine: number
+  text: string
+}
+
+/** The exact preview the consent dialog renders. Redaction happens in the core. */
+export type ConsentPreview = {
+  chunks: ConsentChunk[]
+  redactions: number
+  local: boolean
+  chunksTotal: number
+}
+
 /** A patch Dragnet built for one finding, not yet written to disk. */
 export type FixPreview = {
   findingId: string
@@ -67,6 +92,8 @@ export type FixPreview = {
 export type ApplyResult = {
   applied: boolean
   path: string
+  /** Set when the patch landed on a fresh git branch instead of the working tree. */
+  branch?: string
 }
 
 export type CoreEvent = {
@@ -106,9 +133,22 @@ export const api = {
   addApp: (input: { name: string; kind: 'web' | 'desktop'; url?: string; root?: string }) =>
     request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
   removeApp: (id: number) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
-  scan: (appId: number) =>
-    request<ScanReport>('/api/dragnet/scan', { method: 'POST', body: JSON.stringify({ appId }) }),
+  scan: (appId: number, opts?: { ai?: boolean; consent?: boolean }) =>
+    request<ScanReport>('/api/dragnet/scan', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
   report: (appId: number) => request<ScanReport>(`/api/dragnet/report?appId=${appId}`),
+  // The AI routes are newer than the scan route: a core that predates them
+  // answers 404 (or 501 while unfinished). useAIStatus and ConsentDialog treat
+  // both as "not available yet" and say so, so Dragnet stays rule-only instead
+  // of breaking.
+  aiStatus: () => request<AIStatus>('/api/ai/status'),
+  consent: (appId: number) =>
+    request<ConsentPreview>('/api/dragnet/consent', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
   // A core built before these routes existed answers 404 (and an unfinished one
   // 501); request() turns both into a CoreError, and Dragnet.tsx shows it inline.
   fixPreview: (appId: number, findingId: string) =>
@@ -116,10 +156,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, findingId }),
     }),
-  fixApply: (appId: number, findingId: string) =>
+  fixApply: (appId: number, findingId: string, branch = true) =>
     request<ApplyResult>('/api/dragnet/fix/apply', {
       method: 'POST',
-      body: JSON.stringify({ appId, findingId }),
+      body: JSON.stringify({ appId, findingId, branch }),
     }),
 }
 

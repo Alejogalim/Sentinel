@@ -157,7 +157,7 @@ export function FixDialog({
     setApplying(true)
     setApplyError(null)
     try {
-      const res = await api.fixApply(appId, findingId)
+      const res = await api.fixApply(appId, findingId, true)
       if (!res.applied) {
         setApplyError(new Error('The core answered but reported that nothing was applied.'))
         return
@@ -245,10 +245,18 @@ export function FixDialog({
               Patch written to{' '}
               <span className="font-mono text-ivory">{result.path || preview?.path || 'the file'}</span>.
             </p>
-            <p className="mt-1 text-sm text-ash">
-              Scan again to verify: Dragnet re-reads the app, and the copyability score should move
-              if the leak is gone.
-            </p>
+            {result.branch ? (
+              <p className="mt-1 text-sm text-ash">
+                Written on a new branch{' '}
+                <span className="font-mono text-ivory">{result.branch}</span>. Your current branch is
+                untouched — merge it when you are happy.
+              </p>
+            ) : (
+              <p className="mt-1 text-sm text-ash">
+                Scan again to verify: Dragnet re-reads the app, and the copyability score should move
+                if the leak is gone.
+              </p>
+            )}
           </div>
         )}
 

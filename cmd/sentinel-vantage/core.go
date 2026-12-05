@@ -111,6 +111,23 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		reports   = map[int64]dragnet.Report{}
 	)
 
+	// lookupApp resolves appId against the store for both Dragnet scan handlers,
+	// so a consent preview can only describe an app a real scan could run on.
+	lookupApp := func(w http.ResponseWriter, r *http.Request, id int64) (*store.App, bool) {
+		apps, err := st.ListApps(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return nil, false
+		}
+		for i := range apps {
+			if apps[i].ID == id {
+				return &apps[i], true
+			}
+		}
+		writeError(w, http.StatusNotFound, errors.New("unknown app"))
+		return nil, false
+	}
+
 	mux.HandleFunc("POST /api/dragnet/scan", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AppID   int64 `json:"appId"`
@@ -121,42 +138,16 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		apps, err := st.ListApps(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		var target *store.App
-		for i := range apps {
-			if apps[i].ID == body.AppID {
-				target = &apps[i]
-				break
-			}
-		}
-		if target == nil {
-			writeError(w, http.StatusNotFound, errors.New("unknown app"))
+		target, ok := lookupApp(w, r, body.AppID)
+		if !ok {
 			return
 		}
 
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(r.Context(), scanTimeout)
 		defer cancel()
-		opts := scanOptions(body.AI, body.Consent)
-		var rep dragnet.Report
-		if target.Kind == "web" {
-			if strings.TrimSpace(target.URL) == "" {
-				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
-				return
-			}
-			rep, err = dragnet.ScanURLWith(ctx, target.URL, opts)
-		} else {
-			if strings.TrimSpace(target.Root) == "" {
-				writeError(w, http.StatusBadRequest, errors.New("app has no root"))
-				return
-			}
-			rep, err = dragnet.ScanFolderWith(ctx, target.Root, opts)
-		}
+		rep, err := scanApp(ctx, *target, scanOptions(body.AI, body.Consent))
 		if err != nil {
-			writeError(w, http.StatusBadGateway, err)
+			writeScanError(w, err)
 			return
 		}
 
@@ -177,6 +168,67 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		writeJSON(w, http.StatusOK, rep)
 	})
 
+	mux.HandleFunc("GET /api/ai/status", func(w http.ResponseWriter, r *http.Request) {
+		p := dragnet.ProviderFromEnv()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": dragnet.Configured(p),
+			"local":      p.Local,
+			"provider":   p.Name,
+			"model":      p.Model,
+		})
+	})
+
+	// Consent runs the real scan with no provider attached, so the preview comes
+	// from the same bodies a scan prepares and nothing can leave the machine. The
+	// stored report is left alone: this answers "what would you send?", it is not
+	// a scan, and overwriting the last report would erase findings the UI shows.
+	mux.HandleFunc("POST /api/dragnet/consent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := lookupApp(w, r, body.AppID)
+		if !ok {
+			return
+		}
+
+		// Local comes from the same provider decision a scan would make, so the UI
+		// can skip a preview exactly when a real scan would not need one.
+		local := dragnet.ProviderFromEnv().Local
+		var preview dragnet.Consent
+		opts := dragnet.Options{
+			Local: local,
+			Collect: func(c dragnet.Consent) {
+				preview.Chunks = append(preview.Chunks, c.Chunks...)
+				preview.Redactions += c.Redactions
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), scanTimeout)
+		defer cancel()
+		if _, err := scanApp(ctx, *target, opts); err != nil {
+			writeScanError(w, err)
+			return
+		}
+
+		// Bodies are prepared one at a time, each numbering from 0; the preview
+		// reads as one list, so renumber in the order the scan collected them.
+		chunks := make([]dragnet.ConsentChunk, len(preview.Chunks))
+		for i, c := range preview.Chunks {
+			c.Index = i
+			chunks[i] = c
+		}
+		writeJSON(w, http.StatusOK, consentPreview{
+			Chunks:      chunks,
+			Redactions:  preview.Redactions,
+			Local:       local,
+			ChunksTotal: len(chunks),
+		})
+	})
+
 	mux.HandleFunc("GET /api/dragnet/report", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
 		if err != nil {
@@ -195,46 +247,47 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 	// Fix preview and apply share this lookup: a fix always belongs to a finding
 	// from the last scan of a folder app, never to a hand-typed id.
-	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, error) {
+	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, bool, error) {
 		var body struct {
 			AppID     int64  `json:"appId"`
 			FindingID string `json:"findingId"`
+			Branch    bool   `json:"branch"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<15)).Decode(&body); err != nil {
-			return store.App{}, dragnet.Finding{}, err
+			return store.App{}, dragnet.Finding{}, false, err
 		}
 		apps, err := st.ListApps(r.Context())
 		if err != nil {
-			return store.App{}, dragnet.Finding{}, err
+			return store.App{}, dragnet.Finding{}, false, err
 		}
 		for _, a := range apps {
 			if a.ID != body.AppID {
 				continue
 			}
 			if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
-				return a, dragnet.Finding{}, errors.New("only folder apps can be patched")
+				return a, dragnet.Finding{}, body.Branch, errors.New("only folder apps can be patched")
 			}
 			reportsMu.Lock()
 			rep, ok := reports[a.ID]
 			reportsMu.Unlock()
 			if !ok {
-				return a, dragnet.Finding{}, errors.New("scan the app before fixing it")
+				return a, dragnet.Finding{}, body.Branch, errors.New("scan the app before fixing it")
 			}
 			for _, f := range rep.Findings {
 				if f.ID == body.FindingID {
 					if !f.Autofix {
-						return a, f, errors.New("this finding has no automatic fix")
+						return a, f, body.Branch, errors.New("this finding has no automatic fix")
 					}
-					return a, f, nil
+					return a, f, body.Branch, nil
 				}
 			}
-			return a, dragnet.Finding{}, errors.New("unknown finding")
+			return a, dragnet.Finding{}, body.Branch, errors.New("unknown finding")
 		}
-		return store.App{}, dragnet.Finding{}, errors.New("unknown app")
+		return store.App{}, dragnet.Finding{}, body.Branch, errors.New("unknown app")
 	}
 
 	mux.HandleFunc("POST /api/dragnet/fix/preview", func(w http.ResponseWriter, r *http.Request) {
-		app, finding, err := fixTarget(w, r)
+		app, finding, _, err := fixTarget(w, r)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -257,7 +310,7 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	})
 
 	mux.HandleFunc("POST /api/dragnet/fix/apply", func(w http.ResponseWriter, r *http.Request) {
-		app, finding, err := fixTarget(w, r)
+		app, finding, branch, err := fixTarget(w, r)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -273,6 +326,17 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		for _, fx := range fixes {
 			if fx.FindingID != finding.ID {
 				continue
+			}
+			if branch {
+				branch, err := dragnet.ApplyOnBranch(app.Root, fx)
+				if err != nil {
+					writeError(w, http.StatusConflict, err)
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"applied": true, "branch": branch, "path": fx.Path,
+				})
+				return
 			}
 			if err := dragnet.Apply(app.Root, fx); err != nil {
 				writeError(w, http.StatusConflict, err)
@@ -325,19 +389,58 @@ func scanOptions(want, consent bool) dragnet.Options {
 	if !want {
 		return dragnet.Options{}
 	}
-	if os.Getenv("SENTINEL_AI_PROVIDER") == "ollama" {
-		model := os.Getenv("SENTINEL_AI_MODEL")
-		if model == "" {
-			model = "qwen2.5:3b"
-		}
-		p := ai.Ollama(model)
-		return dragnet.Options{AI: ai.New(p), Local: true, Consent: true}
-	}
-	p := ai.SentinelCloud()
-	if p.APIKey == "" {
+	p := dragnet.ProviderFromEnv()
+	if !dragnet.Configured(p) {
 		return dragnet.Options{}
 	}
-	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: consent}
+	// Local and Consent come from one provider decision, so /api/ai/status, the
+	// consent preview and the scan itself can never disagree about them.
+	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: p.Local || consent}
+}
+
+// scanTimeout bounds one scan, whether counted from the HTTP request or from the
+// consent preview that runs the same scan without a provider.
+const scanTimeout = 2 * time.Minute
+
+// scanApp runs one Dragnet scan of app, choosing the mode from its kind.
+func scanApp(ctx context.Context, app store.App, opts dragnet.Options) (dragnet.Report, error) {
+	if app.Kind == "web" {
+		if strings.TrimSpace(app.URL) == "" {
+			return dragnet.Report{}, errAppNoURL
+		}
+		return dragnet.ScanURLWith(ctx, app.URL, opts)
+	}
+	if strings.TrimSpace(app.Root) == "" {
+		return dragnet.Report{}, errAppNoRoot
+	}
+	return dragnet.ScanFolderWith(ctx, app.Root, opts)
+}
+
+// The app is misconfigured when the scan has no target: that is the caller's
+// problem (400), not a failing upstream (502).
+var (
+	errAppNoURL  = errors.New("app has no url")
+	errAppNoRoot = errors.New("app has no root")
+)
+
+// writeScanError answers a failed scan with the status its cause deserves.
+func writeScanError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errAppNoURL) || errors.Is(err, errAppNoRoot) {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeError(w, http.StatusBadGateway, err)
+}
+
+// consentPreview is what POST /api/dragnet/consent returns: the redacted chunks
+// a cloud call would carry, in the order the scan prepared them. ChunksTotal is
+// stated separately so a future cap on the preview cannot make the UI claim the
+// call is smaller than it is.
+type consentPreview struct {
+	Chunks      []dragnet.ConsentChunk `json:"chunks"`
+	Redactions  int                    `json:"redactions"`
+	Local       bool                   `json:"local"`
+	ChunksTotal int                    `json:"chunksTotal"`
 }
 
 func guard(port string, next http.Handler) http.Handler {

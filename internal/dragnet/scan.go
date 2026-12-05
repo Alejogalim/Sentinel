@@ -30,6 +30,19 @@ var httpClient = &http.Client{Timeout: httpTimeout}
 var (
 	scriptSrcRe = regexp.MustCompile(`(?is)<script[^>]+src=["']([^"']+)["']`)
 	inlineRe    = regexp.MustCompile(`(?is)<script[^>]*>(.*?)</script>`)
+
+	// Stylesheets are matched tag-first rather than with one big pattern: href
+	// and rel come in either order, and a <link rel="preload"> is not a sheet.
+	linkTagRe  = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	relAttrRe  = regexp.MustCompile(`(?is)\brel\s*=\s*["']([^"']*)["']`)
+	hrefAttrRe = regexp.MustCompile(`(?is)\bhref\s*=\s*["']([^"']+)["']`)
+
+	// cssImportRe covers the three ways @import names a sheet: url("x"), url(x)
+	// and bare "x" (optionally followed by a media query, which we ignore).
+	cssImportRe = regexp.MustCompile(`(?i)@import\s+(?:url\(\s*(?:["']([^"')]+)["']|([^"')\s]+))\s*\)|["']([^"']+)["'])`)
+
+	// cssURLRe finds the target of url(…) inside a stylesheet, quoted or not.
+	cssURLRe = regexp.MustCompile(`(?i)url\(\s*["']?([^"')\s]+)["']?\s*\)`)
 )
 
 // Options tunes a scan. The zero value is a rules-only scan, which is what
@@ -45,10 +58,16 @@ type Options struct {
 	Consent bool
 	// MaxAIChunks caps how many chunks reach the model per scan.
 	MaxAIChunks int
+	// Collect, when set, receives the redacted preview of every body triage
+	// prepares, once per body and before any model call. The Vantage core uses
+	// it for POST /api/dragnet/consent: a scan run with AI nil reports what a
+	// cloud call would send without ever reaching a provider.
+	Collect func(Consent)
 }
 
-// ScanURL walks a live app: page, its scripts, and any source maps they point
-// at. It reads only these assets, so it needs no credentials and no code.
+// ScanURL walks a live app: page, its scripts, its stylesheets, and any source
+// maps they point at. It reads only these assets, so it needs no credentials and
+// no code.
 func ScanURL(ctx context.Context, target string) (Report, error) {
 	return ScanURLWith(ctx, target, Options{})
 }
@@ -132,6 +151,7 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 			}
 		}
 	}
+	collectCSS(ctx, base, pageText, &rep, skippedHosts)
 	for h := range skippedHosts {
 		rep.Notes = append(rep.Notes, "third-party host not scanned: "+h)
 	}
@@ -194,6 +214,162 @@ func resolve(base *url.URL, ref string) string {
 		return ""
 	}
 	return u.String()
+}
+
+// collectCSS scans the stylesheets a page loads, plus one level of @import.
+// CSS holds no business logic, but it does map a product's routes: url(/api/…)
+// in a rule is exactly the kind of surface Dragnet reports for scripts. The
+// breadth-first walk keeps a page with a hundred sheets, or a sheet that imports
+// twelve others, inside the same caps as the scripts.
+func collectCSS(ctx context.Context, base *url.URL, pageText string, rep *Report, skippedHosts map[string]bool) {
+	type sheet struct {
+		href  string
+		depth int // 0 = linked from the page, 1 = @import inside such a sheet
+	}
+
+	seen := map[string]bool{}
+	var queue []sheet
+	for _, u := range cssLinks(pageText, base) {
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		queue = append(queue, sheet{href: u})
+	}
+	if len(queue) > maxAssets {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%d stylesheets found, scanned the first %d", len(queue), maxAssets))
+		queue = queue[:maxAssets]
+	}
+
+	// The budget counts attempts, not successes: a broken link must not buy the
+	// scan more requests than a working one.
+	budget := maxAssets
+	for i := 0; i < len(queue); i++ {
+		if budget <= 0 {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("%d stylesheets left unscanned (%d asset cap)", len(queue)-i, maxAssets))
+			break
+		}
+		budget--
+		sh := queue[i]
+		au, err := url.Parse(sh.href)
+		if err != nil || au.Host != base.Host {
+			if err == nil {
+				skippedHosts[au.Host] = true
+			}
+			continue
+		}
+		body, err := fetch(ctx, sh.href, maxAssetBytes)
+		if err != nil {
+			rep.Notes = append(rep.Notes, "could not fetch "+sh.href+": "+err.Error())
+			continue
+		}
+		rep.Files++
+		rep.Bytes += int64(len(body))
+		rep.Findings = append(rep.Findings, cssFindings(string(body), func(line int) Location {
+			return Location{URL: sh.href, Line: line}
+		})...)
+
+		// One level deep only: a sheet that imports itself, or an import chain
+		// built by a bundler, must not turn one scan into a crawl.
+		if sh.depth > 0 {
+			continue
+		}
+		for _, imp := range cssImportURLs(string(body), sh.href) {
+			if seen[imp] {
+				continue
+			}
+			seen[imp] = true
+			queue = append(queue, sheet{href: imp, depth: 1})
+		}
+	}
+}
+
+// cssLinks returns the stylesheet URLs a page links to. The host check happens
+// in collectCSS, so a skipped third party lands in the report's notes.
+func cssLinks(page string, base *url.URL) []string {
+	var out []string
+	for _, tag := range linkTagRe.FindAllString(page, -1) {
+		rel := relAttrRe.FindStringSubmatch(tag)
+		href := hrefAttrRe.FindStringSubmatch(tag)
+		if rel == nil || href == nil {
+			continue
+		}
+		if !hasWord(strings.ToLower(rel[1]), "stylesheet") {
+			continue
+		}
+		if u := resolve(base, href[1]); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// cssImportURLs returns the sheets one stylesheet imports, resolved against the
+// stylesheet itself rather than the page that linked it.
+func cssImportURLs(text, sheetURL string) []string {
+	base, err := url.Parse(sheetURL)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range cssImportRe.FindAllStringSubmatch(text, -1) {
+		ref := m[1]
+		if ref == "" {
+			ref = m[2]
+		}
+		if ref == "" {
+			ref = m[3]
+		}
+		if u := resolve(base, ref); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// hasWord reports whether a space-separated attribute value contains word, so
+// rel="stylesheet alternate" still counts and rel="preload" does not.
+func hasWord(value, word string) bool {
+	for _, w := range strings.Fields(value) {
+		if w == word {
+			return true
+		}
+	}
+	return false
+}
+
+// cssFindings keeps only what a stylesheet can honestly prove. The code rules
+// see CSS as text, so a class named .discount.tax would read as a pricing engine
+// and content: "you are here" as a prompt: reporting those would inflate the
+// score without telling the user anything. An endpoint map is real here, and a
+// secret in a stylesheet is still a secret.
+func cssFindings(text string, loc func(line int) Location) []Finding {
+	found := analyzeText(text, KindCode, loc)
+	out := found[:0]
+	for _, f := range found {
+		// Endpoints are re-derived below, because the shared rule keys on a
+		// quoted path and a stylesheet writes url(/api/…) without quotes.
+		if f.Category == CatSecret {
+			out = append(out, f)
+		}
+	}
+	return append(out, endpointFinding(cssEndpointSource(text), loc)...)
+}
+
+// cssEndpointSource rewrites a stylesheet line for line: each url(…) target
+// becomes the quoted route the endpoint rule expects, and every other byte
+// becomes blank. Keeping one output line per input line is what lets the
+// finding point at the line the route really sits on.
+func cssEndpointSource(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		var b strings.Builder
+		for _, m := range cssURLRe.FindAllStringSubmatch(line, -1) {
+			fmt.Fprintf(&b, "%q ", m[1])
+		}
+		lines[i] = b.String()
+	}
+	return strings.Join(lines, "\n")
 }
 
 func fetch(ctx context.Context, target string, limit int64) ([]byte, error) {
@@ -288,6 +464,9 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 		found := analyzeText(string(body), kindOf(rel), func(line int) Location {
 			return Location{File: rel, Line: line}
 		})
+		found = append(found, configFindings(rel, string(body), func(line int) Location {
+			return Location{File: rel, Line: line}
+		})...)
 		// Build output is regenerated, so patching it would be a lie: the next
 		// build restores the leak. The fix belongs in the source that produced it.
 		if isBuildOutput(rel) {
@@ -303,8 +482,10 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 	}
 
 	// Triage a few small source files rather than the whole tree: one focused
-	// snippet per request is what stops the model from inventing findings.
-	if opts.AI != nil {
+	// snippet per request is what stops the model from inventing findings. A
+	// consent-only pass counts the same bodies, so its preview lists the files a
+	// real folder scan would send.
+	if opts.AI != nil || opts.Collect != nil {
 		triaged := 0
 		for i := range rep.Findings {
 			if triaged >= 3 {
@@ -318,12 +499,12 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 			if err != nil || len(body) > 32<<10 {
 				continue
 			}
+			triaged++
 			if extra, note := triageText(ctx, opts, string(body), "", f.Location.File, rep.Findings); len(extra) > 0 || note != "" {
 				rep.Findings = append(rep.Findings, extra...)
 				if note != "" {
 					rep.Notes = append(rep.Notes, note)
 				}
-				triaged++
 			}
 		}
 	}
@@ -335,19 +516,26 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 // triageText runs the model over one body when a provider is configured and
 // allowed. It returns findings to append and a note explaining any skip, so the
 // report never hides why AI did or did not run.
+//
+// The consent preview is prepared first and before any provider decision: it
+// must show the bytes a call would send, and a consent-only pass (Collect set,
+// AI nil) has to reach every body a real call would reach without the call.
 func triageText(ctx context.Context, opts Options, text, url, file string, known []Finding) ([]Finding, string) {
-	if opts.AI == nil {
-		return nil, ""
-	}
-	if !opts.Local && !opts.Consent {
-		return nil, "AI triage skipped: cloud provider needs a consent preview"
-	}
 	if isMinified(text) {
 		return nil, "AI triage skipped: minified asset (rules still ran)"
 	}
 	consent, chunks, err := Prepare(TriageRequest{Text: text, URL: url, File: file, Local: opts.Local})
 	if err != nil {
 		return nil, "AI triage skipped: " + err.Error()
+	}
+	if opts.Collect != nil && len(consent.Chunks) > 0 {
+		opts.Collect(consent)
+	}
+	if opts.AI == nil {
+		return nil, ""
+	}
+	if !opts.Local && !opts.Consent {
+		return nil, "AI triage skipped: cloud provider needs a consent preview"
 	}
 	if max := opts.MaxAIChunks; max > 0 && len(chunks) > max {
 		chunks = chunks[:max]
@@ -362,6 +550,27 @@ func triageText(ctx context.Context, opts Options, text, url, file string, known
 	return found, fmt.Sprintf("AI triage: %d chunk(s), %d value(s) redacted before sending", len(chunks), consent.Redactions)
 }
 
+// ProviderFromEnv resolves the model provider from the SENTINEL_AI_* env vars.
+// It lives next to the scan that uses it so the Vantage core has one decision to
+// share between a scan and GET /api/ai/status: a status reply can never promise
+// a provider the next scan would not use.
+func ProviderFromEnv() ai.Provider {
+	if os.Getenv("SENTINEL_AI_PROVIDER") == "ollama" {
+		model := os.Getenv("SENTINEL_AI_MODEL")
+		if model == "" {
+			model = "qwen2.5:3b"
+		}
+		return ai.Ollama(model)
+	}
+	return ai.SentinelCloud()
+}
+
+// Configured reports whether p can be used at all: a local model needs no key,
+// a hosted one is useless without one.
+func Configured(p ai.Provider) bool {
+	return p.Local || p.APIKey != ""
+}
+
 // isMinified is a proxy for "a bundler wrote this": real source keeps lines
 // short, bundles do not.
 func isMinified(text string) bool {
@@ -370,6 +579,33 @@ func isMinified(text string) bool {
 		return len(text) > 4000
 	}
 	return len(text)/len(lines) > 1200
+}
+
+// sourcemapFlagRe finds a bundler asked to emit production source maps.
+var configSourcemapRe = regexp.MustCompile(`(?m)^\s*sourcemap:\s*true\b`)
+
+// configFindings looks at the bundler configuration itself. A committed
+// `sourcemap: true` is the cause of the shipped `.map` file, so it is where the
+// fix belongs — the built output is regenerated on the next build.
+func configFindings(rel, body string, loc func(line int) Location) []Finding {
+	base := filepath.Base(rel)
+	if !strings.Contains(base, "vite.config") && !strings.Contains(base, "webpack.config") &&
+		!strings.Contains(base, "rollup.config") && !strings.Contains(base, "next.config") {
+		return nil
+	}
+	m := configSourcemapRe.FindString(body)
+	if m == "" {
+		return nil
+	}
+	return []Finding{{
+		Severity: High,
+		Category: CatSourcemap,
+		Location: loc(lineOf(body, m)),
+		Evidence: redactEvidence(strings.TrimSpace(m)),
+		Why:      "The build is configured to publish source maps, so your original source ships with the app.",
+		Fix:      "Turn production source maps off, or upload them to your error tracker only.",
+		Autofix:  true,
+	}}
 }
 
 // isBuildOutput reports whether a path is generated rather than authored.
@@ -410,6 +646,11 @@ func textExt(ext string) bool {
 func shouldSkipDir(name, rel string, ignore func(string) bool) bool {
 	switch name {
 	case ".git", "node_modules", "vendor", ".venv", "venv", "__pycache__", ".idea", ".vscode":
+		return true
+	// Build output is generated from the source we are about to scan. Counting
+	// it twice inflates the score with copies of the same leak and offers fixes
+	// that the next build would simply undo.
+	case "dist", "build", "out", "coverage", ".next", ".nuxt", ".output":
 		return true
 	}
 	return ignore(rel + "/")
