@@ -52,7 +52,8 @@ Toolchain notes for whoever repeats this:
 
 ### Blockers
 
-- ~~T0 cannot start yet~~ — the lead pushed the P7 skeleton on Dec 5 (`84a632a` … `fbabfb5`), merged into this branch. `internal/*` is still `doc.go` stubs, so L0's `internal/ai`, `store`, `events` and the `:7710` API do not exist yet; the shell renders a real "core offline" state until they land.
+- ~~T0 cannot start yet~~ — the lead pushed the P7 skeleton on Dec 5 (`84a632a` … `fbabfb5`), merged into this branch.
+- `internal/*` stubs are gone: L0 landed as `e310db6` (`internal/ai`, `store`, `events`, Vantage core API) plus macOS+Linux build fixes in `faeba5c`. Merged here as `09b2484`. `internal/ai` is ready for T1.
 - ~~Branch naming~~ — branch renamed to `teammate/apps-shell`.
 
 ### T0 progress — Dec 5
