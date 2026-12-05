@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { api, type Finding, type ScanReport } from '../lib/api'
+import { api, type ApplyResult, type Finding, type ScanReport } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { FixDialog } from '../components/FixDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
@@ -39,10 +40,20 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
   const [report, setReport] = useState<ScanReport | null>(null)
   const [scanning, setScanning] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The finding whose patch is open in the dialog. */
+  const [fixFor, setFixFor] = useState<Finding | null>(null)
+  /** findingId -> file the core wrote, so a card can say what already happened. */
+  const [applied, setApplied] = useState<Record<string, string>>({})
 
   useEffect(() => {
     if (selected === null && apps.length > 0) setSelected(apps[0].id)
   }, [apps, selected])
+
+  // A report and its applied fixes belong to one app; switching app starts clean.
+  useEffect(() => {
+    setApplied({})
+    setFixFor(null)
+  }, [selected])
 
   // A previous report for this app survives a screen switch.
   useEffect(() => {
@@ -63,11 +74,18 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
     setError(null)
     try {
       setReport(await api.scan(selected))
+      // A fresh report is the truth: a patched finding is only "fixed" if it is
+      // gone now, so drop the old notes.
+      setApplied({})
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setScanning(false)
     }
+  }
+
+  function noteApplied(result: ApplyResult, finding: Finding) {
+    setApplied((m) => ({ ...m, [finding.id]: result.path || 'the file' }))
   }
 
   const app = apps.find((a) => a.id === selected)
@@ -195,9 +213,25 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
                       {f.fix}
                     </p>
                     {f.autofix && (
-                      <Badge tone="gold" className="mt-3">
-                        autofix available
-                      </Badge>
+                      <div className="mt-3 flex flex-wrap items-center gap-3">
+                        <Badge tone="gold">autofix available</Badge>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
+                          onClick={() => setFixFor(f)}
+                        >
+                          Fix…
+                          <span className="sr-only"> — {categoryLabel[f.category]}</span>
+                        </Button>
+                        {applied[f.id] && (
+                          <span className="text-[11px] text-verdigris">
+                            patched <span className="font-mono">{applied[f.id]}</span> · scan again
+                            to verify
+                          </span>
+                        )}
+                      </div>
                     )}
                   </CardBody>
                 </Card>
@@ -215,6 +249,24 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
       )}
 
       {app && !report && scanning && <p className="mt-4 text-sm text-ash">Scanning {app.name}…</p>}
+
+      {selected !== null && (
+        <FixDialog
+          // Remount per finding so a previous patch never flashes in the new one.
+          key={fixFor?.id ?? 'none'}
+          open={fixFor !== null}
+          onOpenChange={(open) => {
+            if (!open) setFixFor(null)
+          }}
+          appId={selected}
+          finding={fixFor}
+          onApplied={noteApplied}
+          onScanAgain={() => {
+            setFixFor(null)
+            void scan()
+          }}
+        />
+      )}
     </>
   )
 }

@@ -52,6 +52,23 @@ export type ScanReport = {
   notes?: string[]
 }
 
+/** A patch Dragnet built for one finding, not yet written to disk. */
+export type FixPreview = {
+  findingId: string
+  title: string
+  /** The core's own fix kind (e.g. the strategy it picked). Treat as opaque. */
+  kind: string
+  path: string
+  files: string[]
+  diff: string
+}
+
+/** What POST /api/dragnet/fix/apply reports after writing the patch. */
+export type ApplyResult = {
+  applied: boolean
+  path: string
+}
+
 export type CoreEvent = {
   ts: string
   session: string
@@ -92,6 +109,18 @@ export const api = {
   scan: (appId: number) =>
     request<ScanReport>('/api/dragnet/scan', { method: 'POST', body: JSON.stringify({ appId }) }),
   report: (appId: number) => request<ScanReport>(`/api/dragnet/report?appId=${appId}`),
+  // A core built before these routes existed answers 404 (and an unfinished one
+  // 501); request() turns both into a CoreError, and Dragnet.tsx shows it inline.
+  fixPreview: (appId: number, findingId: string) =>
+    request<FixPreview>('/api/dragnet/fix/preview', {
+      method: 'POST',
+      body: JSON.stringify({ appId, findingId }),
+    }),
+  fixApply: (appId: number, findingId: string) =>
+    request<ApplyResult>('/api/dragnet/fix/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, findingId }),
+    }),
 }
 
 export function eventsURL() {

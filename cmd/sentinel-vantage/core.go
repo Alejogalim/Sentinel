@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/store"
@@ -112,7 +113,9 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 	mux.HandleFunc("POST /api/dragnet/scan", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			AppID int64 `json:"appId"`
+			AppID   int64 `json:"appId"`
+			AI      bool  `json:"ai"`
+			Consent bool  `json:"consent"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -137,19 +140,20 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
+		opts := scanOptions(body.AI, body.Consent)
 		var rep dragnet.Report
 		if target.Kind == "web" {
 			if strings.TrimSpace(target.URL) == "" {
 				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
 				return
 			}
-			rep, err = dragnet.ScanURL(ctx, target.URL)
+			rep, err = dragnet.ScanURLWith(ctx, target.URL, opts)
 		} else {
 			if strings.TrimSpace(target.Root) == "" {
 				writeError(w, http.StatusBadRequest, errors.New("app has no root"))
 				return
 			}
-			rep, err = dragnet.ScanFolder(ctx, target.Root)
+			rep, err = dragnet.ScanFolderWith(ctx, target.Root, opts)
 		}
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err)
@@ -188,6 +192,97 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		}
 		writeJSON(w, http.StatusOK, rep)
 	})
+
+	// Fix preview and apply share this lookup: a fix always belongs to a finding
+	// from the last scan of a folder app, never to a hand-typed id.
+	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, error) {
+		var body struct {
+			AppID     int64  `json:"appId"`
+			FindingID string `json:"findingId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<15)).Decode(&body); err != nil {
+			return store.App{}, dragnet.Finding{}, err
+		}
+		apps, err := st.ListApps(r.Context())
+		if err != nil {
+			return store.App{}, dragnet.Finding{}, err
+		}
+		for _, a := range apps {
+			if a.ID != body.AppID {
+				continue
+			}
+			if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
+				return a, dragnet.Finding{}, errors.New("only folder apps can be patched")
+			}
+			reportsMu.Lock()
+			rep, ok := reports[a.ID]
+			reportsMu.Unlock()
+			if !ok {
+				return a, dragnet.Finding{}, errors.New("scan the app before fixing it")
+			}
+			for _, f := range rep.Findings {
+				if f.ID == body.FindingID {
+					if !f.Autofix {
+						return a, f, errors.New("this finding has no automatic fix")
+					}
+					return a, f, nil
+				}
+			}
+			return a, dragnet.Finding{}, errors.New("unknown finding")
+		}
+		return store.App{}, dragnet.Finding{}, errors.New("unknown app")
+	}
+
+	mux.HandleFunc("POST /api/dragnet/fix/preview", func(w http.ResponseWriter, r *http.Request) {
+		app, finding, err := fixTarget(w, r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		reportsMu.Lock()
+		rep := reports[app.ID]
+		reportsMu.Unlock()
+		fixes, err := dragnet.Suggest(app.Root, rep)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		for _, fx := range fixes {
+			if fx.FindingID == finding.ID {
+				writeJSON(w, http.StatusOK, fx)
+				return
+			}
+		}
+		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
+	})
+
+	mux.HandleFunc("POST /api/dragnet/fix/apply", func(w http.ResponseWriter, r *http.Request) {
+		app, finding, err := fixTarget(w, r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		reportsMu.Lock()
+		rep := reports[app.ID]
+		reportsMu.Unlock()
+		fixes, err := dragnet.Suggest(app.Root, rep)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		for _, fx := range fixes {
+			if fx.FindingID != finding.ID {
+				continue
+			}
+			if err := dragnet.Apply(app.Root, fx); err != nil {
+				writeError(w, http.StatusConflict, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"applied": true, "path": fx.Path})
+			return
+		}
+		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
+	})
 	mux.Handle("/", uiHandler{ui: ui})
 
 	srv := &http.Server{Addr: addr, Handler: guard(port, mux)}
@@ -221,6 +316,28 @@ func allowOrigin(origin string) bool {
 		return true
 	}
 	return false
+}
+
+// scanOptions decides whether a scan may use a model. Cloud providers are used
+// only when the request carries consent; a local provider needs none. With
+// neither configured the scan stays rules-only, which is the default.
+func scanOptions(want, consent bool) dragnet.Options {
+	if !want {
+		return dragnet.Options{}
+	}
+	if os.Getenv("SENTINEL_AI_PROVIDER") == "ollama" {
+		model := os.Getenv("SENTINEL_AI_MODEL")
+		if model == "" {
+			model = "qwen2.5:3b"
+		}
+		p := ai.Ollama(model)
+		return dragnet.Options{AI: ai.New(p), Local: true, Consent: true}
+	}
+	p := ai.SentinelCloud()
+	if p.APIKey == "" {
+		return dragnet.Options{}
+	}
+	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: consent}
 }
 
 func guard(port string, next http.Handler) http.Handler {

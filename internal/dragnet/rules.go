@@ -111,9 +111,20 @@ var logicSignals = []struct {
 	},
 }
 
-// analyzeText runs every text rule over one file or asset.
+// ContentKind says what a body is, because the rules that apply differ: a
+// README is not shipped to a visitor, and prose that mentions "discount" is not
+// a pricing engine. Only secrets are worth looking for in docs.
+type ContentKind int
+
+const (
+	KindCode ContentKind = iota
+	KindMarkup
+	KindDoc
+)
+
+// analyzeText runs the text rules that make sense for one file or asset.
 // loc builds a Location for a given 1-based line.
-func analyzeText(text string, loc func(line int) Location) []Finding {
+func analyzeText(text string, kind ContentKind, loc func(line int) Location) []Finding {
 	var out []Finding
 	lines := strings.Split(text, "\n")
 
@@ -127,9 +138,12 @@ func analyzeText(text string, loc func(line int) Location) []Finding {
 					Evidence: redactEvidence(snippetAt(line, m, 30)),
 					Why:      r.why,
 					Fix:      r.fix,
-					Autofix:  false,
+					Autofix:  true,
 				})
 			}
+		}
+		if kind == KindDoc {
+			continue
 		}
 		if m := promptRe.FindString(line); m != "" {
 			out = append(out, Finding{
@@ -151,7 +165,7 @@ func analyzeText(text string, loc func(line int) Location) []Finding {
 					Evidence: redactEvidence(snippetAt(line, m, 40)),
 					Why:      "Debug output leaks internals and slows the bundle down.",
 					Fix:      "Strip debug statements for production builds.",
-					Autofix:  false,
+					Autofix:  true,
 				})
 				break
 			}
@@ -170,6 +184,9 @@ func analyzeText(text string, loc func(line int) Location) []Finding {
 		})
 	}
 
+	if kind == KindDoc {
+		return out
+	}
 	out = append(out, endpointFinding(text, loc)...)
 	out = append(out, logicFindings(text, loc)...)
 	return out

@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Alejogalim/sentinel/internal/ai"
 )
 
 const (
@@ -30,9 +32,29 @@ var (
 	inlineRe    = regexp.MustCompile(`(?is)<script[^>]*>(.*?)</script>`)
 )
 
+// Options tunes a scan. The zero value is a rules-only scan, which is what
+// every existing caller and test gets.
+type Options struct {
+	// AI, when set, runs triage on text that a model can read usefully. Minified
+	// assets are skipped: their single huge line is better left to the rules.
+	AI ai.Client
+	// Local providers (Ollama) need no consent preview; cloud ones do.
+	Local bool
+	// Consent records that the user has seen the redacted preview and allowed
+	// the call. Without it a cloud provider is not used at all.
+	Consent bool
+	// MaxAIChunks caps how many chunks reach the model per scan.
+	MaxAIChunks int
+}
+
 // ScanURL walks a live app: page, its scripts, and any source maps they point
 // at. It reads only these assets, so it needs no credentials and no code.
 func ScanURL(ctx context.Context, target string) (Report, error) {
+	return ScanURLWith(ctx, target, Options{})
+}
+
+// ScanURLWith is ScanURL plus optional AI triage.
+func ScanURLWith(ctx context.Context, target string, opts Options) (Report, error) {
 	started := time.Now()
 	if !strings.Contains(target, "://") {
 		target = "http://" + target
@@ -52,12 +74,12 @@ func ScanURL(ctx context.Context, target string) (Report, error) {
 
 	loc := func(line int) Location { return Location{URL: target, Line: line} }
 	pageText := string(page)
-	rep.Findings = append(rep.Findings, analyzeText(pageText, loc)...)
+	rep.Findings = append(rep.Findings, analyzeText(pageText, KindMarkup, loc)...)
 
 	// Inline scripts are part of the page and worth the same rules.
 	for _, m := range inlineRe.FindAllStringSubmatch(pageText, -1) {
 		if len(m[1]) > 200 {
-			rep.Findings = append(rep.Findings, analyzeText(m[1], loc)...)
+			rep.Findings = append(rep.Findings, analyzeText(m[1], KindCode, loc)...)
 		}
 	}
 
@@ -92,7 +114,7 @@ func ScanURL(ctx context.Context, target string) (Report, error) {
 		}
 		rep.Files++
 		rep.Bytes += int64(len(body))
-		rep.Findings = append(rep.Findings, analyzeText(string(body), func(line int) Location {
+		rep.Findings = append(rep.Findings, analyzeText(string(body), KindCode, func(line int) Location {
 			return Location{URL: u, Line: line}
 		})...)
 
@@ -112,6 +134,18 @@ func ScanURL(ctx context.Context, target string) (Report, error) {
 	}
 	for h := range skippedHosts {
 		rep.Notes = append(rep.Notes, "third-party host not scanned: "+h)
+	}
+
+	if f, note := triageText(ctx, opts, pageText, target, "", rep.Findings); len(f) > 0 || note != "" {
+		rep.Findings = append(rep.Findings, f...)
+		if note != "" {
+			rep.Notes = append(rep.Notes, note)
+		}
+	}
+
+	// Nothing here can be patched: a URL scan has no files to write.
+	for i := range rep.Findings {
+		rep.Findings[i].Autofix = false
 	}
 
 	finish(&rep, started)
@@ -183,6 +217,11 @@ func fetch(ctx context.Context, target string, limit int64) ([]byte, error) {
 // ScanFolder walks a source tree. It respects .gitignore, skips dependencies,
 // and detects the stack so the report can say what it looked at.
 func ScanFolder(ctx context.Context, root string) (Report, error) {
+	return ScanFolderWith(ctx, root, Options{})
+}
+
+// ScanFolderWith is ScanFolder plus optional AI triage.
+func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, error) {
 	started := time.Now()
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -246,17 +285,114 @@ func ScanFolder(ctx context.Context, root string) (Report, error) {
 			})
 			return nil
 		}
-		rep.Findings = append(rep.Findings, analyzeText(string(body), func(line int) Location {
+		found := analyzeText(string(body), kindOf(rel), func(line int) Location {
 			return Location{File: rel, Line: line}
-		})...)
+		})
+		// Build output is regenerated, so patching it would be a lie: the next
+		// build restores the leak. The fix belongs in the source that produced it.
+		if isBuildOutput(rel) {
+			for i := range found {
+				found[i].Autofix = false
+			}
+		}
+		rep.Findings = append(rep.Findings, found...)
 		return nil
 	})
 	if err != nil {
 		return rep, err
 	}
 
+	// Triage a few small source files rather than the whole tree: one focused
+	// snippet per request is what stops the model from inventing findings.
+	if opts.AI != nil {
+		triaged := 0
+		for i := range rep.Findings {
+			if triaged >= 3 {
+				break
+			}
+			f := rep.Findings[i]
+			if f.Category != CatLogic && f.Category != CatPrompt {
+				continue
+			}
+			body, err := os.ReadFile(filepath.Join(abs, f.Location.File))
+			if err != nil || len(body) > 32<<10 {
+				continue
+			}
+			if extra, note := triageText(ctx, opts, string(body), "", f.Location.File, rep.Findings); len(extra) > 0 || note != "" {
+				rep.Findings = append(rep.Findings, extra...)
+				if note != "" {
+					rep.Notes = append(rep.Notes, note)
+				}
+				triaged++
+			}
+		}
+	}
+
 	finish(&rep, started)
 	return rep, nil
+}
+
+// triageText runs the model over one body when a provider is configured and
+// allowed. It returns findings to append and a note explaining any skip, so the
+// report never hides why AI did or did not run.
+func triageText(ctx context.Context, opts Options, text, url, file string, known []Finding) ([]Finding, string) {
+	if opts.AI == nil {
+		return nil, ""
+	}
+	if !opts.Local && !opts.Consent {
+		return nil, "AI triage skipped: cloud provider needs a consent preview"
+	}
+	if isMinified(text) {
+		return nil, "AI triage skipped: minified asset (rules still ran)"
+	}
+	consent, chunks, err := Prepare(TriageRequest{Text: text, URL: url, File: file, Local: opts.Local})
+	if err != nil {
+		return nil, "AI triage skipped: " + err.Error()
+	}
+	if max := opts.MaxAIChunks; max > 0 && len(chunks) > max {
+		chunks = chunks[:max]
+	}
+	if len(chunks) == 0 {
+		return nil, ""
+	}
+	found, err := Triage(ctx, opts.AI, chunks, known)
+	if err != nil {
+		return nil, "AI triage failed: " + err.Error()
+	}
+	return found, fmt.Sprintf("AI triage: %d chunk(s), %d value(s) redacted before sending", len(chunks), consent.Redactions)
+}
+
+// isMinified is a proxy for "a bundler wrote this": real source keeps lines
+// short, bundles do not.
+func isMinified(text string) bool {
+	lines := strings.Split(text, "\n")
+	if len(lines) < 3 {
+		return len(text) > 4000
+	}
+	return len(text)/len(lines) > 1200
+}
+
+// isBuildOutput reports whether a path is generated rather than authored.
+func isBuildOutput(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	for _, dir := range []string{"dist/", "build/", "out/", "node_modules/", "coverage/", ".next/"} {
+		if strings.HasPrefix(rel, dir) || strings.Contains(rel, "/"+dir) {
+			return true
+		}
+	}
+	base := filepath.Base(rel)
+	return strings.Contains(base, ".min.") || strings.HasSuffix(base, "-bundle.js")
+}
+
+// kindOf maps a path to what the rules should look for in it.
+func kindOf(rel string) ContentKind {
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".md", ".txt":
+		return KindDoc
+	case ".html", ".htm":
+		return KindMarkup
+	}
+	return KindCode
 }
 
 // textExt limits folder scans to files that can hold a leak we understand.
