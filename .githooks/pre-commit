@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Blocks commits that would leak secrets. Enable once per clone: make hooks
+set -euo pipefail
+
+fail() { echo "pre-commit: $1" >&2; echo "Keys belong in .env (gitignored). Commit aborted." >&2; exit 1; }
+
+# 1. .env files must never be staged (except the empty template).
+if git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.env($|\.)' | grep -vx '.env.example' >/dev/null; then
+  fail "a .env file is staged"
+fi
+
+added=$(git diff --cached -U0 --diff-filter=ACMR | grep '^+' | grep -v '^+++' || true)
+
+# 2. Any SENTINEL_*KEY assignment with a value.
+if grep -qE 'SENTINEL_[A-Z_]*KEY[[:space:]]*[=:][[:space:]]*["'\'']?[^"'\''[:space:]$<{]' <<<"$added"; then
+  fail "a SENTINEL_*KEY value is staged"
+fi
+
+# 3. The literal values from the local .env, wherever they appear.
+if [ -f .env ]; then
+  while IFS='=' read -r name value; do
+    value=${value%\"}; value=${value#\"}
+    [[ $name =~ (KEY|SECRET|TOKEN)$ && ${#value} -ge 12 ]] || continue
+    if grep -qF -- "$value" <<<"$added"; then fail "the value of $name is staged"; fi
+  done < <(sed -E 's/^export[[:space:]]+//' .env | grep -E '^[A-Z_]+=')
+fi
