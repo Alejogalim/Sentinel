@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -23,7 +24,10 @@ const version = "0.1.0"
 // defaultCoreAddr is where the Vantage core API listens when nothing overrides it.
 const defaultCoreAddr = "127.0.0.1:7710"
 
-// allowedOrigins are the only browser origins allowed to call the core API.
+// allowedOrigins are the browser origins that may call the core API. Loopback
+// origins are additionally allowed by allowOrigin below, because WKWebView and
+// Chromium disagree about whether the window's origin is "localhost" or
+// "127.0.0.1" on the same port.
 var allowedOrigins = map[string]bool{
 	"wails://wails":                true,
 	"http://wails.localhost":       true,
@@ -108,6 +112,25 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 }
 
 // guard rejects DNS-rebinding hosts, then adds the CORS headers allowed origins need and answers their preflights.
+// allowOrigin reports whether origin may call the core. Anything served from
+// loopback is trusted: the core binds loopback only, so this cannot widen
+// exposure beyond this machine, and it keeps the window working regardless of
+// which spelling the webview picked for the same host.
+func allowOrigin(origin string) bool {
+	if allowedOrigins[origin] {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "wails") {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1", "wails.localhost":
+		return true
+	}
+	return false
+}
+
 func guard(port string, next http.Handler) http.Handler {
 	loopback := "127.0.0.1:" + port
 	local := "localhost:" + port
@@ -117,7 +140,7 @@ func guard(port string, next http.Handler) http.Handler {
 			return
 		}
 		origin := r.Header.Get("Origin")
-		if allowedOrigins[origin] {
+		if allowOrigin(origin) {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
