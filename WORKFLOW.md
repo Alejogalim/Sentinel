@@ -55,7 +55,7 @@ Dotted lines = where one person's output feeds the other. Until it arrives, use 
 |---|---|---|---|
 | P1 | CommandCode API | OpenAI-style `/chat/completions` call returns a DeepSeek V4.1 Flash reply | DeepSeek API or OpenRouter (only base URL changes) |
 | P2 | Vision model | One image-capable model reachable (CommandCode, Gemini Flash free, or Ollama `qwen2.5-vl`) | Lineup stage 2 runs text-only |
-| P3 | Wails | `wails doctor` green; `wails init -t react-ts` builds and opens a window | Fix webkit2gtk deps on Linux first |
+| P3 | Wails v2 | `wails doctor` green; `wails init -t react-ts` builds and opens a window on Hyprland; a CSS animation runs smoothly | Fix webkit2gtk deps; if rendering glitches try `WEBKIT_DISABLE_DMABUF_RENDERER=1`; demo can always run the UI in Chromium |
 | P4 | Timestamping | FreeTSA returns an RFC 3161 token; Rekor reachable | Witness uses RFC 3161 only |
 | P5 | Agent attacker | `browser-use` completes one task on `localhost` with P1's model | Playwright crawler script |
 | P6 | Tools | Go ≥1.23, Node ≥20, `garble`, `javascript-obfuscator`, Chromium | — |
@@ -113,7 +113,7 @@ demo/
   attacker/                  browser-use tasks, crawler script, clone prompt
 ```
 
-Ports: Tradequote `:8080` · Perimeter proxy `:8000`, admin `:7701` · Nucleus `:7700` · StudyForge `:5174`.
+Ports: Tradequote `:8080` · Perimeter proxy `:8000`, admin `:7701` · Nucleus `:7700` · Vantage core API/UI `:7710` · StudyForge `:5174`.
 
 ## Shared contracts
 
