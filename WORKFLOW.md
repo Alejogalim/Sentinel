@@ -55,7 +55,7 @@ Dotted lines = where one person's output feeds the other. Until it arrives, use 
 |---|---|---|---|
 | P1 | CommandCode API | OpenAI-style `/chat/completions` call returns a DeepSeek V4.1 Flash reply | DeepSeek API or OpenRouter (only base URL changes) |
 | P2 | Vision model | One image-capable model reachable (CommandCode, Gemini Flash free, or Ollama `qwen2.5-vl`) | Lineup stage 2 runs text-only |
-| P3 | Wails v2 | `wails doctor` green; `wails init -t react-ts` builds and opens a window on Hyprland; a CSS animation runs smoothly | Fix webkit2gtk deps; if rendering glitches try `WEBKIT_DISABLE_DMABUF_RENDERER=1`; demo can always run the UI in Chromium |
+| P3 | Wails v2 | `wails doctor` green; `wails init -t react-ts` builds and opens a window (Hyprland on Linux, the native WKWebView on macOS); a CSS animation runs smoothly | Linux: fix webkit2gtk deps; if rendering glitches try `WEBKIT_DISABLE_DMABUF_RENDERER=1`. macOS: `xcode-select --install`. Demo can always run the UI in Chromium |
 | P4 | Timestamping | FreeTSA returns an RFC 3161 token; Rekor reachable | Witness uses RFC 3161 only |
 | P5 | Agent attacker | `browser-use` completes one task on `localhost` with P1's model | Playwright crawler script |
 | P6 | Tools | Go ≥1.23, Node ≥20, `garble`, `javascript-obfuscator`, Chromium | — |
@@ -98,6 +98,7 @@ A task that isn't done when its block ends keeps going **only if it's L0, T0, L1
 ```
 go.mod                       module github.com/Alejogalim/sentinel
 Makefile                     dev, build, demo
+scripts/preflight.sh         P1–P6 checks, macOS and Linux
 cmd/
   sentinel-vantage/          Wails app (main.go, app.go bindings, frontend/ React+TS)
   sentinel-perimeter/        reverse proxy + admin API
