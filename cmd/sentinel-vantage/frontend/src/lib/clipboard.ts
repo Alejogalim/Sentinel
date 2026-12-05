@@ -13,9 +13,13 @@ function runtime(): ClipboardRuntime | undefined {
 
 export async function copyText(text: string): Promise<boolean> {
   const rt = runtime()
-  if (typeof rt?.ClipboardSetText === 'function') {
+  const httpOrigin = location.protocol === 'http:' || location.protocol === 'https:'
+
+  // On an http(s) origin the Wails runtime is only a shim: ClipboardSetText
+  // never resolves there, so awaiting it would hang the button. The browser API
+  // is the right call in that case; the runtime is for the packaged app.
+  if (!httpOrigin && typeof rt?.ClipboardSetText === 'function') {
     try {
-      // Wails answers false when it could not set the clipboard; fall through.
       if (await rt.ClipboardSetText(text)) return true
     } catch {
       /* fall through */
@@ -26,6 +30,14 @@ export async function copyText(text: string): Promise<boolean> {
     try {
       await navigator.clipboard.writeText(text)
       return true
+    } catch {
+      /* fall through */
+    }
+  }
+
+  if (httpOrigin && typeof rt?.ClipboardSetText === 'function') {
+    try {
+      if (await rt.ClipboardSetText(text)) return true
     } catch {
       /* fall through */
     }

@@ -10,7 +10,7 @@ import (
 // nothing. Every negative below is a shape that really appears in a bundle, a
 // lockfile or a stylesheet.
 
-// analyzeCode runs the rules over one line as if it came from a shipped script.
+// analyzeCode runs the rules over text as if it came from a shipped script.
 func analyzeCode(text string, kind ContentKind) []Finding {
 	return analyzeText(text, kind, func(line int) Location {
 		return Location{File: "app.js", Line: line}
@@ -19,7 +19,7 @@ func analyzeCode(text string, kind ContentKind) []Finding {
 
 // secretFindings keeps only the category this test cares about.
 func secretFindings(fs []Finding) []Finding {
-	out := fs[:0:0]
+	var out []Finding
 	for _, f := range fs {
 		if f.Category == CatSecret {
 			out = append(out, f)
@@ -28,8 +28,8 @@ func secretFindings(fs []Finding) []Finding {
 	return out
 }
 
-// entropyWhy fingerprints the entropy rule's finding, so a test can tell "the
-// prefix rule caught this" from "the entropy rule caught this".
+// isEntropyFinding fingerprints the entropy rule's finding, so a test can tell
+// "the prefix rule caught this" from "the entropy rule caught this".
 func isEntropyFinding(f Finding) bool {
 	return strings.Contains(f.Why, "no recognised prefix")
 }
@@ -38,14 +38,17 @@ func TestEntropySecretDetection(t *testing.T) {
 	tests := []struct {
 		name string
 		code string
-		kind ContentKind
-		// want is how many secret findings the line must produce, and whether
-		// the entropy rule must be the one that produced it.
+		// wantSecret is how many secret findings the line must produce, and
+		// wantEntropy whether the entropy rule must be the one producing it.
 		wantSecret  int
 		wantEntropy bool
-		// wantValueInEvidence: the raw value must NOT appear (redaction).
+		// value, when set, must never appear in the evidence: it is the secret.
 		value string
 	}{
+		// True positives. None of these names is claimed by the existing
+		// "Credential assignment" rule (it only knows api_key/secret_key/
+		// access_token/auth_token), so finding them proves the entropy rule
+		// works on its own.
 		{
 			name:        "assigned token",
 			code:        `const clientSecret = "Xk9f2Lm4Qp7Rt1Vw3Yz6Ba8Cd0Ef5Gh2"`,
@@ -109,7 +112,7 @@ func TestEntropySecretDetection(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := secretFindings(analyzeCode(tc.code, tc.kind))
+			got := secretFindings(analyzeCode(tc.code, KindCode))
 			if len(got) != tc.wantSecret {
 				t.Fatalf("got %d secret finding(s), want %d: %+v", len(got), tc.wantSecret, got)
 			}
