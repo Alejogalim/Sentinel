@@ -1,0 +1,11 @@
+.env
+*.db
+*.db-*
+/bin/
+node_modules/
+cmd/sentinel-vantage/build/bin/
+cmd/sentinel-vantage/frontend/dist/*
+!cmd/sentinel-vantage/frontend/dist/.gitkeep
+cmd/sentinel-vantage/frontend/wailsjs/
+cmd/sentinel-vantage/frontend/package.json.md5
+.DS_Store

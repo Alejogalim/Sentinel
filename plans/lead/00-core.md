@@ -19,3 +19,6 @@ Every feature plugs into these pieces. If they're solid by 11:00, both of us bui
 `make dev` → Vantage opens, Tradequote quote flow works through `localhost:8000`, `curl localhost:7701/healthz` and `localhost:7700/healthz` return 200, a one-line Go test calls `ai.Client.Chat` against P1's model and gets text back.
 
 ## Notes
+- Preflight (Dec 5, branch `lead/preflight`): P4 pass (FreeTSA granted, Rekor reachable). P3 pass with caveat: Arch ships only webkit2gtk-4.1, so Wails needs `-tags webkit2_41` (Makefile sets `WAILS_TAGS`); `wails doctor` still reports libwebkit missing, ignore it. P7 skeleton committed: `go build ./...`, `make build`, `make dev` (healthz 200 on :7700/:7701, Vantage window opens).
+- Toolchain: Go 1.27 (garble v0.18 requires it; go.mod says 1.26 because wails v2.17.1 requires it). Installed via mise; `go install` wails v2.17.1 + garble; `npm i -g javascript-obfuscator`.
+- P1 blocked: `SENTINEL_AI_KEY` not in the agent's env. Base URL `https://api.commandcode.ai/provider/v1`, model `deepseek/deepseek-v4.1-flash`. P2 candidates on CommandCode: `deepseek/deepseek-v4-flash-vision-exp`, `google/gemini-3.x-flash`, `nvidia/nemotron-3.5-super-vl`. P5 waits on P1.
