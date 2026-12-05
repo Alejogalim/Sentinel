@@ -1,8 +1,11 @@
 SHELL := /bin/bash
 WAILS_TAGS ?= webkit2_41
-.PHONY: dev build demo perimeter nucleus vantage tradequote clean
+.PHONY: dev build demo perimeter nucleus vantage tradequote clean hooks
 
-dev:        # run all services together; Ctrl+C stops all
+hooks:      # secret guard; dev and build enable it automatically
+	@git config core.hooksPath .githooks
+
+dev: hooks  # run all services together; Ctrl+C stops all
 	@trap 'kill 0' EXIT INT TERM; \
 	$(MAKE) --no-print-directory tradequote & \
 	go run ./cmd/sentinel-perimeter & \
@@ -13,7 +16,7 @@ dev:        # run all services together; Ctrl+C stops all
 tradequote: # starts once demo/tradequote exists (T0)
 	@if [ -f demo/tradequote/Makefile ]; then $(MAKE) -C demo/tradequote dev; else echo "tradequote: not built yet (T0)"; fi
 
-build:
+build: hooks
 	go build -o bin/sentinel-perimeter ./cmd/sentinel-perimeter
 	go build -o bin/sentinel-nucleus ./cmd/sentinel-nucleus
 	cd cmd/sentinel-vantage && wails build -tags $(WAILS_TAGS) -o sentinel-vantage
