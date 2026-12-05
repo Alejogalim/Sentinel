@@ -9,8 +9,8 @@ The first thing a user sees, and useful on its own: it fixes real leaks today, b
 - [x] **URL mode:** fetch HTML, collect JS/CSS assets, fetch `*.map` files when referenced or guessable.
 - [x] **Folder mode:** walk the repo (respect `.gitignore`), detect the stack (`package.json` / `go.mod`).
 - [x] **Rule scanners (no AI):** secret patterns + entropy, source maps present, debug leftovers, endpoint list from bundles (`fetch(`/axios URLs).
-- [ ] **AI triage:** split the bundle by function; ask the model (output = the Finding contract in WORKFLOW) to flag business logic and prompts shipped to the client and suggest fixes. Run `ai.Redact` first; in cloud mode show the consent preview with the exact redacted chunks.
-- [ ] **Fixes:** patch for autofixable items (remove sourcemap flag, move key to env + server stub, move a function behind an API route). Advanced = diff view; simple = "Apply on new branch" (folder mode).
+- [x] **AI triage:** split the bundle by function; ask the model (output = the Finding contract in WORKFLOW) to flag business logic and prompts shipped to the client and suggest fixes. Run `ai.Redact` first; in cloud mode show the consent preview with the exact redacted chunks.
+- [x] **Fixes:** patch for autofixable items (remove sourcemap flag, move key to env + server stub, move a function behind an API route). Advanced = diff view; simple = "Apply on new branch" (folder mode).
 - [x] **Screen:** "copyability" score 0–100, findings grouped by severity, each with *why* and *fix*.
 
 ## Pass test
@@ -44,3 +44,23 @@ Built and verified tonight, in the order the hints suggest (rules first, so the 
 - **AI triage not built yet.** The pass test's "works with Ollama and with the cloud preset" is still unmet; today's detection is rule-only. That is also what will catch logic the heuristics miss.
 - **Fixes/autofix not built.** The demo moment ("one click") needs it.
 - **Findings are in memory, not the store.** `findings.id` is the primary key globally and every scan numbers from `F-001`, so two apps collide. Needs `(app_id, id)`; the lead owns the migration.
+
+### Dec 5, late — T1 pass test complete
+
+**StudyForge URL scan: 23/100**, finds the secret, the client-side scheduler, the leaked prompt and the sourcemap, plus one honest `console.log`. Nothing invented.
+
+**Tradequote folder scan**: finds the client-side pricing engine and its endpoint map.
+
+**Both providers verified end to end**, not just unit-tested:
+- **Cloud (CommandCode / deepseek-v4.1-flash):** 18 s for a folder scan with triage. One extra finding beyond the rules: a second prompt fragment in `src/lib/prompts.ts`, quoted verbatim.
+- **Ollama (qwen2.5:3b, CPU):** ~100 s for the same scan. Its one extra finding was real code (`resetEverything()` in `db.ts`), so the "invented nothing" rule held.
+
+**Autofix verified on the real app, not just in tests:** the key fix rewrote `src/config.ts` to `process.env.OPENAI_API_KEY`, created `.env.example` with an empty value, and a re-scan dropped that finding. The source was then restored with `git checkout` so the demo's leak stays. Build output (`dist/`) and URL scans never advertise autofix — the next build would restore the leak.
+
+**Ollama setup for whoever repeats this:** `Ollama.app` from ollama.com, `ollama serve`, `ollama pull qwen2.5:3b` (1.9 GB), then start the core with `SENTINEL_AI_PROVIDER=ollama SENTINEL_AI_MODEL=qwen2.5:3b`. Cloud needs `SENTINEL_AI_KEY` in the environment and `{"ai":true,"consent":true}` on the scan request.
+
+### Honest limits
+
+- Triage skips **minified** assets: a bundle is one enormous line, which makes a bad model prompt. On URL scans only the page HTML is triaged today, so an AI finding from StudyForge's URL scan is unlikely; the folder scan is where triage earns its keep. Splitting a minified bundle by statement is the next improvement.
+- The `sourcemap` autofix flips the Vite flag only. The committed `dist/*.js.map` and its `sourceMappingURL` comment are build output, so the finding clears on the next build rather than on apply.
+- Findings are still in memory (see T0 notes): `findings.id` needs to become `(app_id, id)` before they can be stored.
