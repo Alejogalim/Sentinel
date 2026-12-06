@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -71,7 +72,7 @@ function newestFirst(a: WitnessView, b: WitnessView) {
 }
 
 export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const { selectedId: selected } = useAppSelection()
   const [bundles, setBundles] = useState<WitnessView[]>([])
   const [listLoading, setListLoading] = useState(false)
   const [listProblem, setListProblem] = useState<Problem | null>(null)
@@ -89,10 +90,6 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
   /** The app on screen, so an answer for a previous app is never shown as this one's. */
   const selectedRef = useRef<number | null>(selected)
   const listSeq = useRef(0)
-
-  useEffect(() => {
-    if (selected === null && apps.length > 0) setSelected(apps[0].id)
-  }, [apps, selected])
 
   useEffect(() => {
     selectedRef.current = selected
@@ -220,8 +217,7 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-xl">
-          <h1 className="text-xl font-semibold">Witness</h1>
-          <p className="mt-1 text-sm text-ash">
+          <p className="text-[13px] leading-[1.55] text-ash">
             A timestamped record of what your app was and when — enough to prove you had it first,
             without uploading your code.
           </p>
@@ -264,34 +260,6 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
             source folder — and every snapshot you take is kept here in order.
           </CardBody>
         </Card>
-      )}
-
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to witness">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.sideLabel}`}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised font-medium text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
-            >
-              {a.id === selected && (
-                <span aria-hidden className="mr-1.5 text-gold">
-                  ✓
-                </span>
-              )}
-              {a.name}
-              <span className="ml-2 text-ash">{a.sideLabel}</span>
-            </button>
-          ))}
-        </div>
       )}
 
       {snapshotProblem && (
@@ -362,7 +330,7 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
             is only verified when both halves check out.
           </p>
 
-          <ol className="space-y-3 border-l border-seam pl-5">
+          <ol className="space-y-3">
             {bundles.map((b) => {
               const missing = missingHalves(b)
               const result = results[b.id]
@@ -373,22 +341,15 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
               // Recorded halves only earn "Verified" until a verify says otherwise.
               const verified = missing.length === 0 && !failed
               return (
-                <li key={b.id} className="relative">
-                  <span
-                    aria-hidden
-                    className={cn(
-                      'absolute -left-[25px] top-6 size-2 rounded-full',
-                      verified ? 'bg-verdigris' : 'bg-ash/50',
-                    )}
-                  />
+                <li key={b.id}>
                   <Card>
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-ivory">
-                          {b.subjectName || app?.name || 'Snapshot'}
+                        <h3 className="font-mono text-[13px] font-normal text-ivory">
+                          <time dateTime={b.created}>{stamp(b.created)}</time>
                         </h3>
                         <p className="mt-0.5 text-xs text-ash">
-                          <time dateTime={b.created}>{stamp(b.created)}</time>
+                          {b.subjectName || app?.name || 'Snapshot'}
                           <span aria-hidden> · </span>
                           {b.kind === 'url' ? 'live URL' : 'source folder'}
                           <span aria-hidden> · </span>

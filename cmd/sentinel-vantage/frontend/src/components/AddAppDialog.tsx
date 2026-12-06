@@ -81,16 +81,16 @@ export function AddAppDialog({
         </DialogDescription>
 
         <form onSubmit={submit} className="mt-5 space-y-4">
-          <div role="tablist" aria-label="App source" className="flex gap-1 rounded-md border border-seam p-1">
+          <div role="radiogroup" aria-label="App source" className="flex gap-1 rounded-md border border-seam p-1">
             {(['url', 'folder', 'both'] as Kind[]).map((k) => (
               <button
                 key={k}
                 type="button"
-                role="tab"
-                aria-selected={kind === k}
+                role="radio"
+                aria-checked={kind === k}
                 onClick={() => setKind(k)}
                 className={cn(
-                  'flex-1 rounded px-3 py-1.5 text-sm',
+                  'flex-1 px-3 py-2 text-[13px]',
                   kind === k ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
                 )}
               >
@@ -101,7 +101,7 @@ export function AddAppDialog({
 
           {wantsURL && (
             <div>
-              <label htmlFor="target" className="mb-1.5 block text-xs font-medium text-ash">
+              <label htmlFor="target" className="mb-1.5 block text-[12px] font-medium text-ash">
                 App URL
               </label>
               <input
@@ -110,14 +110,14 @@ export function AddAppDialog({
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 placeholder="http://localhost:8000"
-                className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+                className="h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash"
               />
             </div>
           )}
 
           {wantsFolder && (
             <div>
-              <label htmlFor="root" className="mb-1.5 block text-xs font-medium text-ash">
+              <label htmlFor="root" className="mb-1.5 block text-[12px] font-medium text-ash">
                 Source folder
                 {kind === 'both' && <span className="text-ash"> (what the fixes patch)</span>}
               </label>
@@ -128,7 +128,7 @@ export function AddAppDialog({
                   value={root}
                   onChange={(e) => setRoot(e.target.value)}
                   placeholder="/Users/you/code/my-app"
-                  className="h-9 min-w-0 flex-1 rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+                  className="h-9 min-w-0 flex-1 rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash"
                 />
                 {hasNativePicker() && (
                   <Button
@@ -147,7 +147,7 @@ export function AddAppDialog({
                 )}
               </div>
               {!hasNativePicker() && (
-                <p className="mt-1.5 text-[11px] text-ash/70">
+                <p className="mt-1.5 text-[11px] text-ash">
                   Paste the full path. The native picker is in the desktop window.
                 </p>
               )}
@@ -155,14 +155,14 @@ export function AddAppDialog({
           )}
 
           {kind === 'both' && (
-            <p className="text-[11px] leading-snug text-ash/80">
+            <p className="text-[11px] leading-snug text-ash">
               The URL is what Vantage attacks and what Dragnet scans live; the folder is what a fix
               patches. One run can then prove a weakness and close it.
             </p>
           )}
 
           <div>
-            <label htmlFor="name" className="mb-1.5 block text-xs font-medium text-ash">
+            <label htmlFor="name" className="mb-1.5 block text-[12px] font-medium text-ash">
               Name <span className="text-ash">(optional)</span>
             </label>
             <input
@@ -170,11 +170,11 @@ export function AddAppDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={deriveName(target || root, kind)}
-              className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash"
+              className="h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash"
             />
           </div>
 
-          {error && <p className="text-sm text-ember">{error}</p>}
+          {error && <p className="text-[13px] text-ember">{error}</p>}
 
           <div className="flex justify-end gap-2 pt-1">
             <DialogClose asChild>

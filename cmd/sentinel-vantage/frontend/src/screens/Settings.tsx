@@ -1,8 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { Check, Copy } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import type { AIProviderKind, AISettingsUpdate, Settings as SettingsBody } from '../lib/api'
+import { copyText } from '../lib/clipboard'
 import type { CoreStatus } from '../lib/useCore'
 import type { EventsStatus } from '../lib/useEvents'
 import { providerLabel, useAIStatus, type AIAvailability } from '../lib/useAIStatus'
@@ -10,7 +12,7 @@ import { useSettings } from '../lib/useSettings'
 import { cn } from '../lib/utils'
 
 const inputClass =
-  'h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash'
+  'h-9 w-full border border-seam bg-transparent px-3 text-[13px] text-ivory placeholder:text-ash'
 
 const providerOptions: { id: AIProviderKind; name: string; blurb: string }[] = [
   {
@@ -47,61 +49,144 @@ export function Settings({
   mode: Mode
   onRestartSetup?: () => void
 }) {
-  const rows: [string, string][] = [
-    ['Core API', status === 'online' ? `online${version ? ` · ${version}` : ''}` : 'not running'],
-    ['Core endpoint', 'http://localhost:7710'],
-    ['Event stream', events === 'live' ? `live · ${eventCount} received` : events],
-    ['Perimeter proxy', 'http://localhost:8000'],
-    ['Perimeter admin', 'http://localhost:7701'],
-    ['Nucleus', 'http://localhost:7700'],
+  const online = status === 'online'
+  const ai = useAIStatus(status)
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+
+  const diagnostics = [
+    `core: ${online ? `online ${version ?? ''}`.trim() : 'offline'}`,
+    'endpoint: http://localhost:7710',
+    `events: ${events} · ${eventCount} received`,
+    'perimeter proxy: http://localhost:8000',
+    'perimeter admin: http://localhost:7701',
+    'nucleus: http://localhost:7700',
+    `ai: ${
+      ai.state === 'ready'
+        ? `${ai.ai.provider} ${ai.ai.model} (${ai.ai.local ? 'local' : 'cloud'})`
+        : ai.state === 'checking'
+          ? 'checking'
+          : ai.message
+    }`,
+  ].join('\n')
+
+  async function copyDiagnostics() {
+    const ok = await copyText(diagnostics)
+    setCopied(ok)
+    if (timer.current) window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setCopied(false), 1600)
+  }
+
+  const groups: { title: string; note: string; rows: [string, string][] }[] = [
+    {
+      title: 'Core',
+      note: 'The local daemon that owns apps, scans and snapshots. Nothing leaves this machine.',
+      rows: [
+        ['Status', online ? `online${version ? ` · ${version}` : ''}` : 'not running'],
+        ['Endpoint', 'http://localhost:7710'],
+        ['Event stream', events === 'live' ? `live · ${eventCount} received` : events],
+      ],
+    },
+    {
+      title: 'Services',
+      note: 'What the core talks to while it works.',
+      rows: [
+        ['Perimeter proxy', 'http://localhost:8000'],
+        ['Perimeter admin', 'http://localhost:7701'],
+        ['Nucleus', 'http://localhost:7700'],
+      ],
+    },
+  ]
+
+  const tiles: [string, string][] = [
+    ['Events', String(eventCount)],
+    ['Services', String(groups[1].rows.length)],
+    ['Version', version ?? '—'],
   ]
 
   return (
     <>
-      <div className="mb-6">
-        <h1 className="text-xl font-semibold">Settings</h1>
-        <p className="mt-1 text-sm text-ash">Where Vantage talks to the rest of Sentinel.</p>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[13px] leading-[1.55] text-ash">
+          Where Vantage talks to the rest of Sentinel.
+        </p>
+        <Button variant="secondary" size="sm" onClick={() => void copyDiagnostics()}>
+          {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
+          {copied ? 'Copied' : 'Copy diagnostics'}
+        </Button>
       </div>
 
-      <div className="space-y-5">
-        <AISection core={status} mode={mode} />
+      <div className="mb-10 mt-6 grid grid-cols-3 gap-4">
+        {tiles.map(([label, value]) => (
+          <div key={label} className="border-t border-gold/50 p-6">
+            <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{label}</div>
+            <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
+              {value}
+            </div>
+          </div>
+        ))}
+      </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Local services</CardTitle>
-            <Badge tone={status === 'online' ? 'verdigris' : 'ash'}>
-              {status === 'online' ? 'connected' : 'offline'}
-            </Badge>
-          </CardHeader>
-          <CardBody>
-            <dl className="grid gap-y-2 text-sm">
-              {rows.map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-6 border-b border-seam/60 pb-2 last:border-0">
-                  <dt className="text-ash">{k}</dt>
-                  <dd className="font-mono text-xs text-ivory">{v}</dd>
-                </div>
-              ))}
-            </dl>
-          </CardBody>
-        </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {groups.map((group) => (
+          <Card key={group.title}>
+            <CardHeader>
+              <div>
+                <CardTitle>{group.title}</CardTitle>
+                <p className="mt-1 text-[12px] leading-snug text-ash">{group.note}</p>
+              </div>
+              {group.title === 'Core' && (
+                <Badge tone={online ? 'verdigris' : 'ash'}>{online ? 'connected' : 'offline'}</Badge>
+              )}
+            </CardHeader>
+            <CardBody>
+              <dl className="grid gap-y-2">
+                {group.rows.map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-6 pb-2 last:pb-0">
+                    <dt className="text-[13px] text-ash">{k}</dt>
+                    <dd className="font-mono text-[12px] text-ivory">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+            </CardBody>
+          </Card>
+        ))}
+
+        <div className="lg:col-span-2">
+          <AISection core={status} mode={mode} />
+        </div>
 
         {onRestartSetup && (
-          <Card>
+          <Card className="lg:col-span-2">
             <CardHeader>
-              <CardTitle>Setup</CardTitle>
+              <div>
+                <CardTitle>Setup walkthrough</CardTitle>
+                <p className="mt-1 text-[12px] leading-snug text-ash">
+                  New to Sentinel, or showing it to someone? Guided setup walks through one app: add
+                  it, scan it, pick protections.
+                </p>
+              </div>
               <Badge tone="ash">simple mode</Badge>
             </CardHeader>
             <CardBody>
-              <p>
-                New to Sentinel, or showing it to someone? Guided setup walks through one app: add it,
-                scan it, pick protections.
-              </p>
-              <Button variant="secondary" size="sm" className="mt-3" onClick={onRestartSetup}>
+              <Button variant="secondary" size="sm" onClick={onRestartSetup}>
                 Run setup again
               </Button>
             </CardBody>
           </Card>
         )}
+
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle>Diagnostics</CardTitle>
+            <span className="text-[11px] text-ash-dim">what Copy diagnostics copies</span>
+          </CardHeader>
+          <CardBody>
+            <pre className="max-h-32 overflow-auto whitespace-pre-wrap border border-seam/60 p-4 font-mono text-[11px] leading-relaxed text-ash">
+              {diagnostics}
+            </pre>
+          </CardBody>
+        </Card>
       </div>
     </>
   )
@@ -173,24 +258,24 @@ function AISection({ core, mode }: { core: CoreStatus; mode: Mode }) {
 /** What the core's environment gave it, for the screens that cannot edit settings. */
 function EnvStatus({ ai }: { ai: AIAvailability }) {
   if (ai.state === 'checking') {
-    return <p className="mt-3 text-xs text-ash">Checking the core's AI status…</p>
+    return <p className="mt-3 text-[12px] text-ash">Checking the core's AI status…</p>
   }
   if (ai.state === 'unavailable') {
     return (
-      <p className="mt-3 text-xs text-ash">
+      <p className="mt-3 text-[12px] text-ash">
         The core has no AI status to report either ({ai.message.replace(/\.$/, '')}).
       </p>
     )
   }
   if (!ai.ai.configured) {
     return (
-      <p className="mt-3 text-xs text-ash">
+      <p className="mt-3 text-[12px] text-ash">
         Right now the core has no model configured. Dragnet still runs, rule-only.
       </p>
     )
   }
   return (
-    <p className="mt-3 text-xs text-ash">
+    <p className="mt-3 text-[12px] text-ash">
       Right now:{' '}
       <span className="text-ivory">
         {providerLabel(ai.ai.provider)} · {ai.ai.model.trim() || 'no model set'}
@@ -355,7 +440,7 @@ function AIForm({
       <CardHeader>
         <div>
           <CardTitle>AI</CardTitle>
-          <p className="mt-1 text-sm text-ash">
+          <p className="mt-1 text-[13px] text-ash">
             The model Vantage uses for triage and fixes. Scanning works without one.
           </p>
         </div>
@@ -374,11 +459,9 @@ function AIForm({
                 <label
                   key={opt.id}
                   className={cn(
-                    'relative cursor-pointer rounded-lg border p-4 transition-colors',
+                    'relative cursor-pointer border p-5 transition-colors',
                     'has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-gold',
-                    active
-                      ? 'border-gold/70 bg-raised'
-                      : 'border-seam hover:border-seam hover:bg-raised/40',
+                    active ? 'border-gold' : 'border-seam hover:border-ash/60',
                   )}
                 >
                   <input
@@ -390,7 +473,7 @@ function AIForm({
                     className="sr-only"
                   />
                   <div className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-medium text-ivory">{opt.name}</span>
+                    <span className="text-[13px] font-medium text-ivory">{opt.name}</span>
                     <span
                       aria-hidden
                       className={cn(
@@ -401,7 +484,7 @@ function AIForm({
                       {active && <span className="size-2 rounded-full bg-gold" />}
                     </span>
                   </div>
-                  <p className="mt-1 text-xs leading-snug text-ash">{opt.blurb}</p>
+                  <p className="mt-1 text-[12px] leading-snug text-ash">{opt.blurb}</p>
                   {opt.id === 'ollama' && (
                     <p
                       className={cn(
@@ -461,15 +544,15 @@ function AIForm({
         )}
 
         {form.provider === 'byo' && mode === 'simple' && !advancedOpen && (
-          <p className="text-xs text-ash">
+          <p className="text-[12px] text-ash">
             The core picks a model for this key. Open Advanced to name the text and vision models
             yourself.
           </p>
         )}
 
         {form.provider === 'ollama' && (
-          <div className="rounded-md border border-seam bg-void/40 p-4">
-            <p className="text-sm">
+          <div className="border border-seam p-5">
+            <p className="text-[13px]">
               {ollama.detected ? (
                 <>
                   <span className="text-verdigris">Running on this machine.</span>{' '}
@@ -482,12 +565,12 @@ function AIForm({
               )}
             </p>
             {!ollama.detected && (
-              <p className="mt-1 text-xs text-ash">
+              <p className="mt-1 text-[12px] text-ash">
                 Install Ollama and start it, then check again. Dragnet still runs without it.
               </p>
             )}
             {ollama.detected && models.length === 0 && (
-              <p className="mt-1 text-xs text-ash">
+              <p className="mt-1 text-[12px] text-ash">
                 In a terminal run{' '}
                 <code className="font-mono text-ivory">ollama pull qwen2.5:3b</code>, then check
                 again.
@@ -495,7 +578,7 @@ function AIForm({
             )}
 
             <div className="mt-3 max-w-sm">
-              <label htmlFor="ai-ollama-model" className="mb-1.5 block text-xs font-medium text-ash">
+              <label htmlFor="ai-ollama-model" className="mb-1.5 block text-[12px] font-medium text-ash">
                 Model
               </label>
               <select
@@ -517,7 +600,7 @@ function AIForm({
               </select>
             </div>
 
-            <p className="mt-3 flex items-center gap-2 text-xs text-verdigris">
+            <p className="mt-3 flex items-center gap-2 text-[12px] text-verdigris">
               <span aria-hidden className="size-1.5 rounded-full bg-verdigris" />
               Nothing leaves this machine.
             </p>
@@ -533,7 +616,7 @@ function AIForm({
           </div>
         )}
 
-        <div className="rounded-md border border-seam p-4">
+        <div className="border border-seam p-5">
           <label className="flex items-start gap-3">
             <input
               type="checkbox"
@@ -543,10 +626,10 @@ function AIForm({
               className="mt-0.5 size-4 shrink-0 accent-[#D4A93C] disabled:opacity-50"
             />
             <span>
-              <span className={cn('block text-sm', form.provider === 'ollama' ? 'text-ash' : 'text-ivory')}>
+              <span className={cn('block text-[13px]', form.provider === 'ollama' ? 'text-ash' : 'text-ivory')}>
                 Show me the snippets before sending
               </span>
-              <span className="mt-0.5 block text-xs text-ash">
+              <span className="mt-0.5 block text-[12px] text-ash">
                 {form.provider === 'ollama'
                   ? 'Not needed: with Ollama the text never leaves this machine.'
                   : form.consentPreview
@@ -565,7 +648,7 @@ function AIForm({
               type="button"
               aria-expanded={advancedOpen}
               onClick={() => setAdvancedOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs text-gold hover:text-gold-bright"
+              className="inline-flex items-center gap-1.5 text-[12px] text-gold hover:text-gold-bright"
             >
               <span aria-hidden>{advancedOpen ? '▾' : '▸'}</span>
               Advanced — choose models per task
@@ -575,7 +658,7 @@ function AIForm({
         )}
 
         {formError && (
-          <p role="alert" className="text-sm text-ember">
+          <p role="alert" className="text-[13px] text-ember">
             {formError}
           </p>
         )}
@@ -588,7 +671,7 @@ function AIForm({
             role="status"
             aria-live="polite"
             className={cn(
-              'text-xs',
+              'text-[12px]',
               saveError ? 'text-ember' : saved && !dirty ? 'text-verdigris' : 'text-ash',
             )}
           >
@@ -602,7 +685,7 @@ function AIForm({
           </p>
         </div>
 
-        <p className="text-xs text-ash">
+        <p className="text-[12px] text-ash">
           {form.provider === 'ollama'
             ? 'The model runs on this machine. The core only stores the name you picked.'
             : form.provider === 'byo'
@@ -627,7 +710,7 @@ function Field({
 }) {
   return (
     <div>
-      <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-ash">
+      <label htmlFor={id} className="mb-1.5 block text-[12px] font-medium text-ash">
         {label}
       </label>
       {children}

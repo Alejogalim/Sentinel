@@ -47,7 +47,7 @@ export function ConsentDialog({
         </DialogDescription>
 
         {consent && (
-          <div className="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-ash">
+          <div className="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[12px] text-ash">
             <span>
               <span className="text-ivory">{chunks.length}</span> chunk(s) ·{' '}
               <span className="text-ivory">{lines}</span> line(s)
@@ -61,13 +61,13 @@ export function ConsentDialog({
         <div
           role="group"
           aria-labelledby={labelId}
-          className="scroll-thin mt-3 max-h-80 overflow-auto rounded-md border border-seam bg-void"
+          className="scroll-thin mt-3 max-h-80 overflow-auto border border-seam bg-void"
         >
           <span id={labelId} className="sr-only">
             Redacted chunks
           </span>
           {chunks.length === 0 ? (
-            <p className="p-4 text-sm text-ash">
+            <p className="p-4 text-[13px] text-ash">
               Nothing in this app is worth sending: the scan has no body a model would read. Run
               a rule-only scan instead.
             </p>
@@ -86,7 +86,7 @@ export function ConsentDialog({
                       <span className="font-mono">
                         chunk {c.index + 1} · lines {c.line}–{c.endLine}
                       </span>
-                      <span className="text-ash/70">{openChunk ? 'hide' : 'show'}</span>
+                      <span className="text-ash">{openChunk ? 'hide' : 'show'}</span>
                     </button>
                     {openChunk && (
                       <pre className="scroll-thin max-h-56 overflow-auto whitespace-pre-wrap break-words bg-void px-3 pb-3 font-mono text-[11px] leading-relaxed text-ivory/90">

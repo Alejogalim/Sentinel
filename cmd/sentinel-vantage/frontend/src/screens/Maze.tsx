@@ -8,7 +8,9 @@ import {
   type MazeStats,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
+import { ChevronDown } from 'lucide-react'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
@@ -117,7 +119,7 @@ function onTabKey(
 }
 
 export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const { selectedId: selected } = useAppSelection()
   const [bundle, setBundle] = useState<MazeBundle | null>(null)
   const [problems, setProblems] = useState<MazeProblem[]>([])
   /** True only after this core has signed a bundle; a draft is never signed. */
@@ -139,10 +141,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   /** A draft on screen must survive a core blip; only a fresh store read sets it. */
   const bundleRef = useRef<MazeBundle | null>(null)
   const loadSeq = useRef(0)
-
-  useEffect(() => {
-    if (selected === null && apps.length > 0) setSelected(apps[0].id)
-  }, [apps, selected])
 
   useEffect(() => {
     selectedRef.current = selected
@@ -342,8 +340,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-xl">
-          <h1 className="text-xl font-semibold">Maze</h1>
-          <p className="mt-1 text-sm text-ash">
+          <p className="text-[13px] leading-[1.55] text-ash">
             Agents get the truth first; only a session that has already misbehaved gets a decoy.
           </p>
         </div>
@@ -386,34 +383,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             the licence and the fake routes belong to that app.
           </CardBody>
         </Card>
-      )}
-
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to write for">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.sideLabel}`}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised font-medium text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
-            >
-              {a.id === selected && (
-                <span aria-hidden className="mr-1.5 text-gold">
-                  ✓
-                </span>
-              )}
-              {a.name}
-              <span className="ml-2 text-ash">{a.sideLabel}</span>
-            </button>
-          ))}
-        </div>
       )}
 
       {draftProblem && <ProblemNotice problem={draftProblem} />}
@@ -481,14 +450,29 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             </div>
           )}
 
+          <div className="mb-4 flex flex-wrap gap-x-5 gap-y-1.5 text-[11px] text-ash-dim">
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-verdigris" />
+              honest · every agent
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-ember" />
+              decoy · flagged sessions only
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-gold" />
+              linter · before approval
+            </span>
+          </div>
+
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_310px]">
             <div className="min-w-0 space-y-6">
               <section aria-labelledby="maze-files">
-                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 border-l-2 border-verdigris/60 pl-3">
                   <h2 id="maze-files" className="text-[11px] uppercase tracking-widest text-ash">
                     Honest files · {files.length}
                   </h2>
-                  <span className="text-[11px] text-ash">
+                  <span className="text-[11px] text-ash-dim">
                     Given to every agent, before any decoy.
                   </span>
                 </div>
@@ -508,7 +492,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                     <div
                       role="tablist"
                       aria-label="Honest agent files"
-                      className="flex flex-wrap gap-1 border-b border-seam pb-2"
+                      className="flex flex-wrap gap-1 pb-2"
                     >
                       {files.map(([name], i) => (
                         <button
@@ -517,7 +501,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                           role="tab"
                           id={tabId(name)}
                           aria-selected={name === activeName}
-                          aria-controls={panelId(name)}
                           tabIndex={name === activeName ? 0 : -1}
                           onClick={() => setFileTab(name)}
                           onKeyDown={(e) => onTabKey(e, i, files.map(([n]) => n), setFileTab)}
@@ -565,11 +548,11 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
               </section>
 
               <section aria-labelledby="maze-decoys">
-                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 border-l-2 border-ember/60 pl-3">
                   <h2 id="maze-decoys" className="text-[11px] uppercase tracking-widest text-ash">
                     Decoys · {decoys.length}
                   </h2>
-                  <span className="text-[11px] text-ash">
+                  <span className="text-[11px] text-ash-dim">
                     Only for sessions Perimeter has flagged.
                   </span>
                 </div>
@@ -798,15 +781,11 @@ function LinterPanel({
         </p>
       )}
 
-      <div className="mt-4 border-t border-seam pt-3">
+      <div className="mt-4 pt-3">
         <Button
           type="button"
-          variant="secondary"
-          className={cn(
-            'w-full',
-            blockedReason === null &&
-              'border-gold/40 text-gold hover:bg-raised hover:text-gold-bright',
-          )}
+          variant={blockedReason === null ? 'primary' : 'secondary'}
+          className="w-full"
           onClick={onApprove}
           disabled={blockedReason !== null || approving}
           aria-describedby={blockedReason ? 'maze-approve-why' : undefined}
@@ -823,32 +802,98 @@ function LinterPanel({
   )
 }
 
-/** Before the first draft: say honestly what each tier does, and what does not. */
+/** The two serving tiers plus the linter gate, as an accent-bar accordion.
+    Accent colour carries the tier; the label always says it in words too. */
+const TIERS = [
+  {
+    key: 'honest',
+    accent: 'bg-verdigris',
+    title: 'Honest tier',
+    audience: 'every agent',
+    files: ['AGENTS.md', 'llms.txt', 'robots.txt'],
+    body: 'State what the app is, who owns it and what may not be done with it. An agent that respects a licence stops here, and that is the outcome worth having.',
+  },
+  {
+    key: 'decoy',
+    accent: 'bg-ember',
+    title: 'Decoy tier',
+    audience: 'flagged sessions only',
+    body: 'A session that has already misbehaved finds fake routes, pages or rows whose text carries a canary. It wastes their effort and marks anything it copies. Nothing destructive, nothing hidden from a person reading the same page.',
+  },
+  {
+    key: 'linter',
+    accent: 'bg-gold',
+    title: 'The linter gate',
+    audience: 'before approval',
+    body: 'Anything destructive, aimed at credentials, or hidden from a human blocks the draft. You approve only when nothing blocks, and the signed bundle is what Perimeter loads.',
+  },
+] as const
+
+type TierKey = (typeof TIERS)[number]['key']
+
 function TwoTiers() {
+  const [open, setOpen] = useState<TierKey | null>('honest')
+
   return (
-    <Card>
-      <CardTitle className="text-base">Two tiers, and only one of them is a trick</CardTitle>
-      <CardBody className="mt-2 max-w-2xl space-y-3">
-        <p>
-          <span className="text-ivory">The honest tier — every agent gets this. </span>
-          AGENTS.md, llms.txt and robots.txt state what the app is, who owns it and what may not be
-          done with it. An agent that respects a licence stops here, and that is the outcome worth
-          having.
-        </p>
-        <p>
-          <span className="text-ivory">The decoy tier — only for sessions that already misbehaved. </span>
-          A flagged session finds fake routes, pages or rows whose text carries a canary. They waste
-          its effort and mark anything it copies, so a clone can be traced back. Nothing is
-          destructive, and nothing hides from a person reading the same page.
-        </p>
-        <p>
-          <span className="text-ivory">The linter stands between a draft and the door. </span>
-          Anything destructive, aimed at credentials, or hidden from a human blocks the draft. You
-          approve only when nothing blocks, and the signed bundle is what Perimeter loads. Content
-          rotates daily so it cannot be learned once and recognised forever.
-        </p>
-      </CardBody>
-    </Card>
+    <section className="rounded-lg bg-panel p-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-[13px] font-medium text-ivory">
+          Two tiers, and only one of them is a trick
+        </h2>
+        <span className="font-mono text-[11px] text-ash-dim">truth first · trap second</span>
+      </div>
+
+      <div className="mt-4">
+        {TIERS.map((tier) => {
+          const isOpen = open === tier.key
+          return (
+            <div key={tier.key} className="relative">
+              <span aria-hidden className={cn('absolute left-0 top-0 h-full w-0.5', tier.accent)} />
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                aria-controls={`tier-${tier.key}`}
+                onClick={() => setOpen(isOpen ? null : tier.key)}
+                className="flex w-full items-center justify-between gap-3 rounded py-3 pl-4 pr-1 text-left transition-colors hover:bg-raised/30"
+              >
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-[13px] text-ivory">{tier.title}</span>
+                  <span className="rounded-full border border-seam px-2 py-0.5 text-[10px] uppercase tracking-wide text-ash">
+                    {tier.audience}
+                  </span>
+                </span>
+                <ChevronDown
+                  aria-hidden
+                  strokeWidth={1.5}
+                  className={cn(
+                    'size-4 shrink-0 text-ash transition-transform',
+                    isOpen && 'rotate-180',
+                  )}
+                />
+              </button>
+
+              {isOpen && (
+                <div
+                  id={`tier-${tier.key}`}
+                  className="pb-4 pl-4 pr-1 [animation:fade-in_140ms_ease-out]"
+                >
+                  <p className="max-w-[78ch] text-[12px] leading-[1.55] text-ash">{tier.body}</p>
+                  {'files' in tier && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-ash-dim">
+                      {tier.files.map((file) => (
+                        <span key={file} className="rounded bg-void/60 px-1.5 py-0.5">
+                          {file}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </section>
   )
 }
 

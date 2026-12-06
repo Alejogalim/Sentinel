@@ -6,6 +6,7 @@
 @theme {
   --color-void: #000000;
   --color-basalt: #12100c;
+  --color-panel: #18150f;
   --color-raised: #1c1913;
   --color-seam: #3a3122;
   --color-gold: #d4a93c;
@@ -13,10 +14,13 @@
   --color-gold-deep: #8c6a1e;
   --color-ivory: #efe8d8;
   --color-ash: #a39a86;
+  --color-ash-dim: #8b8374;
   --color-ember: #e0563b;
+  --color-amber: #e8a33d;
   --color-verdigris: #5fb39a;
 
   --font-display: "Unbounded", ui-sans-serif, system-ui, sans-serif;
+  --font-lockup: "Chakra Petch", "Michroma", "Unbounded", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -66,7 +70,135 @@
   background-image: linear-gradient(180deg, var(--color-gold-bright), var(--color-gold) 45%, var(--color-gold-deep));
 }
 
-.scroll-thin {
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-seam) transparent;
+/* Every button lights up from the bottom edge on hover. The fill colour and
+   the hover label colour are set per variant with --btn-fill / --btn-hover-color. */
+.btn-fill {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  transition:
+    color 70ms ease 140ms,
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.btn-fill:active {
+  transform: scale(0.98);
+}
+
+.btn-fill::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--btn-fill, var(--color-gold));
+  transform: scaleY(0);
+  transform-origin: bottom;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-fill:hover::before {
+  transform: scaleY(1);
+}
+
+.btn-fill:hover {
+  color: var(--btn-hover-color, var(--color-void));
+  transition:
+    color 56ms ease 70ms,
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+/* Keyboard focus must not look pressed: ring only, no fill. */
+.btn-fill:focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+
+/* Dialog entry. CSS keyframes, not the `animate-in` class (not installed). */
+@keyframes dialog-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dialog-panel-in {
+  from { opacity: 0; scale: 0.96; transform: translateY(6px); }
+  to { opacity: 1; scale: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-dialog-motion] {
+    animation: none !important;
+  }
+}
+
+/* Perimeter's watch ring: the only place the metallic accent sweeps. */
+@keyframes watch-sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.watch-sweep {
+  transform-box: view-box;
+  transform-origin: center;
+  animation: watch-sweep 6s linear infinite;
+}
+
+@keyframes watch-pulse {
+  0% { transform: scale(1); opacity: 0.65; }
+  45% { transform: scale(1.05); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.watch-ring-alert {
+  animation: watch-pulse 900ms ease-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .watch-sweep,
+  .watch-ring-alert {
+    animation: none !important;
+  }
+}
+
+/* Shared entrance for content that replaces something else. */
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes fade-rise {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-fill,
+  .btn-fill::before {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [class*='toast-in'] {
+    animation: none !important;
+  }
+}
+
+/* A finding's detail row grows from zero height instead of popping open.
+   grid-template-rows animates, so the panel slides down. */
+@keyframes detail-open {
+  from { grid-template-rows: 0fr; opacity: 0; }
+  to { grid-template-rows: 1fr; opacity: 1; }
+}
+
+@keyframes detail-close {
+  from { grid-template-rows: 1fr; opacity: 1; }
+  to { grid-template-rows: 0fr; opacity: 0; }
 }

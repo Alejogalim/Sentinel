@@ -10,7 +10,9 @@
 // Use 127.0.0.1, not localhost: the core binds IPv4 only, and WKWebView resolves
 // localhost to ::1 first, where nothing is listening.
 
-export const CORE = 'http://127.0.0.1:7710'
+export const CORE = import.meta.env.DEV
+  ? ''
+  : (import.meta.env.VITE_SENTINEL_API ?? 'http://127.0.0.1:7710')
 
 /** Shape of an app as internal/store returns it. */
 export type CoreApp = {
