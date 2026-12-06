@@ -190,3 +190,10 @@
     animation: none !important;
   }
 }
+
+/* A finding's detail row grows from zero height instead of popping open.
+   grid-template-rows animates, so the panel slides down. */
+@keyframes detail-open {
+  from { grid-template-rows: 0fr; opacity: 0; }
+  to { grid-template-rows: 1fr; opacity: 1; }
+}

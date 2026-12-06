@@ -632,11 +632,10 @@ export function Dragnet({
                                         </td>
                                       </tr>
                                       {isOpen && (
-                                        <tr
-                                          id={`finding-${f.id}`}
-                                          className="bg-void/40 [animation:fade-rise_140ms_cubic-bezier(0.23,1,0.32,1)]"
-                                        >
-                                          <td colSpan={4} className="px-4 py-4">
+                                        <tr id={`finding-${f.id}`} className="bg-void/40">
+                                          <td colSpan={4} className="p-0">
+                                            <div className="grid grid-rows-[1fr] overflow-hidden [animation:detail-open_180ms_cubic-bezier(0.23,1,0.32,1)]">
+                                              <div className="min-h-0 px-4 py-4">
                                             <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
                                               {f.evidence}
                                             </p>
@@ -696,6 +695,8 @@ export function Dragnet({
                                                 </div>
                                               )
                                             )}
+                                              </div>
+                                            </div>
                                           </td>
                                         </tr>
                                       )}
