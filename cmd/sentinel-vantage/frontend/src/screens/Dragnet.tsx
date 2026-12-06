@@ -644,9 +644,9 @@ export function Dragnet({
                                               <div className="relative pl-4">
                                                 <span
                                                   aria-hidden
-                                                  className="absolute left-0 top-0 h-full w-0.5 rounded-full bg-ember/70"
+                                                  className="absolute left-0 top-0 h-full w-0.5 rounded-full bg-amber/80"
                                                 />
-                                                <div className="text-[10px] uppercase tracking-[0.08em] text-ember">
+                                                <div className="text-[10px] uppercase tracking-[0.08em] text-amber">
                                                   Why it matters
                                                 </div>
                                                 <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
