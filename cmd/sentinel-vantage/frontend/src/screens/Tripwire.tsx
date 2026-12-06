@@ -458,7 +458,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
               key={a.id}
               type="button"
               aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
+              aria-label={`${a.name}, ${a.sideLabel}`}
               onClick={() => setSelected(a.id)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs',
@@ -473,7 +473,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
                 </span>
               )}
               {a.name}
-              <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
+              <span className="ml-2 text-ash">{a.sideLabel}</span>
             </button>
           ))}
         </div>
@@ -561,7 +561,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
                 <CardTitle>Inject into source</CardTitle>
                 <p className="mt-1 text-xs text-ash">
                   A reviewable patch, never a silent write. Preview it, then apply it to the
-                  folder{app && !app.isURL ? ` ${app.name}` : ''}.
+                  folder{app && app.hasFolder ? ` ${app.name}` : ''}.
                 </p>
               </div>
               <Button
@@ -572,14 +572,14 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
                   status !== 'online' ||
                   selected === null ||
                   !hasCanaries ||
-                  Boolean(app?.isURL) ||
+                  !Boolean(app?.hasFolder) ||
                   previewing ||
                   applying !== null
                 }
                 title={
                   !hasCanaries
                     ? 'Generate canaries first'
-                    : app?.isURL
+                    : !app?.hasFolder
                       ? 'A link has no files to patch'
                       : 'Build the patch without writing it'
                 }
@@ -592,7 +592,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
               <CardBody>Generate canaries first; there is nothing to patch yet.</CardBody>
             )}
 
-            {app?.isURL && hasCanaries && (
+            {!app?.hasFolder && hasCanaries && (
               <CardBody>
                 A link has no files to patch. Decode what it hands out below, or point Tripwire at
                 the app’s source folder.
@@ -666,7 +666,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
 
             {preview && !result && (
               <div className="mt-4 flex flex-wrap justify-end gap-2">
-                {app && !app.isURL && (
+                {app && app.hasFolder && (
                   <Button
                     type="button"
                     variant="secondary"

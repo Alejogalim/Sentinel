@@ -279,7 +279,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
               key={a.id}
               type="button"
               aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
+              aria-label={`${a.name}, ${a.root ? 'folder' : 'link'}`}
               onClick={() => setSelected(a.id)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs',
@@ -294,7 +294,9 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                 </span>
               )}
               {a.name}
-              <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
+              <span className="ml-2 text-ash">
+                {a.url && a.root ? 'link + folder' : a.url ? 'link' : 'folder'}
+              </span>
             </button>
           ))}
         </div>
@@ -509,8 +511,9 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
           }}
           appId={selected}
           finding={fixFor}
-          // A URL app has no files to patch, so it never offers the branch path.
-          canBranch={app ? !app.isURL : false}
+          // A patch needs files: any app with a source folder has them, whether
+          // or not it also has a live address.
+          canBranch={Boolean(app?.root)}
           onApplied={noteApplied}
           onScanAgain={() => {
             setFixFor(null)

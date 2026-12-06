@@ -395,7 +395,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
               key={a.id}
               type="button"
               aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
+              aria-label={`${a.name}, ${a.sideLabel}`}
               onClick={() => setSelected(a.id)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs',
@@ -410,7 +410,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                 </span>
               )}
               {a.name}
-              <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
+              <span className="ml-2 text-ash">{a.sideLabel}</span>
             </button>
           ))}
         </div>

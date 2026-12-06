@@ -58,6 +58,11 @@ type Options struct {
 	Consent bool
 	// MaxAIChunks caps how many chunks reach the model per scan.
 	MaxAIChunks int
+	// HTTP, when set, is the client every URL fetch uses. It lets a caller
+	// (Vantage's simulation) supply a client that re-checks the destination
+	// and counts the requests against its own budget. Nil means the package
+	// default.
+	HTTP *http.Client
 	// Collect, when set, receives the redacted preview of every body triage
 	// prepares, once per body and before any model call. The Vantage core uses
 	// it for POST /api/dragnet/consent: a scan run with AI nil reports what a
@@ -74,7 +79,7 @@ func ScanURL(ctx context.Context, target string) (Report, error) {
 // ScanURLWith is ScanURL plus optional AI triage.
 func ScanURLWith(ctx context.Context, target string, opts Options) (Report, error) {
 	started := time.Now()
-	in, err := readURL(ctx, target)
+	in, err := readURL(ctx, target, opts)
 	if err != nil {
 		return Report{Target: in.target, Kind: "url", ScannedAt: started.UTC()}, err
 	}
@@ -96,7 +101,7 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 	}
 
 	for _, u := range in.assets {
-		body, err := fetch(ctx, u, maxAssetBytes)
+		body, err := fetch(ctx, opts, u, maxAssetBytes)
 		if err != nil {
 			rep.Notes = append(rep.Notes, "could not fetch "+u+": "+err.Error())
 			continue
@@ -108,7 +113,7 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 		})...)
 
 		if mapURL := findSourcemapURL(body, u); mapURL != "" && !hasSourcemapFor(rep.Findings, u) {
-			if _, err := fetch(ctx, mapURL, maxAssetBytes); err == nil {
+			if _, err := fetch(ctx, opts, mapURL, maxAssetBytes); err == nil {
 				rep.Findings = append(rep.Findings, Finding{
 					Severity: High,
 					Category: CatSourcemap,
@@ -124,7 +129,7 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 
 	// Stylesheets map a product's routes the way scripts do: url(/api/…) in a
 	// rule is a surface worth reporting.
-	collectCSSFrom(ctx, in.base, in.css, &rep)
+	collectCSSFrom(ctx, opts, in.base, in.css, &rep)
 
 	if f, note := triageText(ctx, opts, pageText, in.target, "", rep.Findings); len(f) > 0 || note != "" {
 		rep.Findings = append(rep.Findings, f...)
@@ -156,7 +161,7 @@ type urlAssets struct {
 }
 
 // readURL fetches the page and resolves the script URLs it references.
-func readURL(ctx context.Context, target string) (urlAssets, error) {
+func readURL(ctx context.Context, target string, opts Options) (urlAssets, error) {
 	in := urlAssets{target: target}
 	if !strings.Contains(target, "://") {
 		target = "http://" + target
@@ -167,7 +172,7 @@ func readURL(ctx context.Context, target string) (urlAssets, error) {
 		return in, fmt.Errorf("invalid url: %w", err)
 	}
 	in.base = base
-	page, err := fetch(ctx, target, maxPageBytes)
+	page, err := fetch(ctx, opts, target, maxPageBytes)
 	if err != nil {
 		return in, fmt.Errorf("fetch page: %w", err)
 	}
@@ -262,7 +267,7 @@ func resolve(base *url.URL, ref string) string {
 // in a rule is exactly the kind of surface Dragnet reports for scripts. The
 // breadth-first walk keeps a page with a hundred sheets, or a sheet that imports
 // twelve others, inside the same caps as the scripts.
-func collectCSSFrom(ctx context.Context, base *url.URL, links []string, rep *Report) {
+func collectCSSFrom(ctx context.Context, opts Options, base *url.URL, links []string, rep *Report) {
 	type sheet struct {
 		href  string
 		depth int // 0 = linked from the page, 1 = @import inside such a sheet
@@ -300,7 +305,7 @@ func collectCSSFrom(ctx context.Context, base *url.URL, links []string, rep *Rep
 			}
 			continue
 		}
-		body, err := fetch(ctx, sh.href, maxAssetBytes)
+		body, err := fetch(ctx, opts, sh.href, maxAssetBytes)
 		if err != nil {
 			rep.Notes = append(rep.Notes, "could not fetch "+sh.href+": "+err.Error())
 			continue
@@ -417,14 +422,18 @@ func cssEndpointSource(text string) string {
 	return strings.Join(lines, "\n")
 }
 
-func fetch(ctx context.Context, target string, limit int64) ([]byte, error) {
+func fetch(ctx context.Context, opts Options, target string, limit int64) ([]byte, error) {
+	client := httpClient
+	if opts.HTTP != nil {
+		client = opts.HTTP
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Sentinel-Dragnet/0.1 (exposure scan)")
 	req.Header.Set("Accept", "*/*")
-	res, err := httpClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

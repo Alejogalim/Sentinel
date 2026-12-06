@@ -400,6 +400,11 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		return app, true
 	}
 
+	// ---- Vantage ----
+	// The attack simulation is its own section: it shares the app list, the
+	// store and the AI settings, and none of the routes above.
+	newVantageAPI(st, bus, loadAISettings).register(mux, appByID)
+
 	// ---- Witness ----
 	// A snapshot is hashes + a digest + two external proofs. Nothing about the
 	// user's code leaves the machine.
@@ -437,7 +442,10 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	takeWitness := func(ctx context.Context, app store.App) (witness.Bundle, []string, error) {
 		var subj witness.Subject
 		var err error
-		if app.Kind == "web" {
+		// A folder is the stronger subject: it is the code itself, and it is
+		// what a claim of authorship is about. A URL-only app is snapshotted
+		// from its live bundle instead.
+		if strings.TrimSpace(app.Root) == "" {
 			if strings.TrimSpace(app.URL) == "" {
 				return witness.Bundle{}, nil, errAppNoURL
 			}
@@ -688,8 +696,10 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			if a.ID != body.AppID {
 				continue
 			}
-			if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
-				return a, dragnet.Finding{}, body.Branch, errors.New("only folder apps can be patched")
+			// A web app may also keep its source folder; what matters for a patch
+			// is the folder, not the kind.
+			if strings.TrimSpace(a.Root) == "" {
+				return a, dragnet.Finding{}, body.Branch, errors.New("this app has no source folder, so there is nothing to patch")
 			}
 			rep, ok, err := st.LoadReport(r.Context(), a.ID)
 			if err != nil {
@@ -697,6 +707,11 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			}
 			if !ok {
 				return a, dragnet.Finding{}, body.Branch, errors.New("scan the app before fixing it")
+			}
+			// A scan of the live URL names assets on someone else's server, so
+			// it has no files to patch. Say that, instead of "no automatic fix".
+			if rep.Kind != "folder" {
+				return a, dragnet.Finding{}, body.Branch, errors.New("this app's last Dragnet scan read its live URL, so there are no files to patch; scan its source folder to get patches (Vantage's own fixes use the folder already)")
 			}
 			for _, f := range rep.Findings {
 				if f.ID == body.FindingID {

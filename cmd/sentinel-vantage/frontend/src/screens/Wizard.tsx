@@ -112,7 +112,12 @@ export function Wizard({
 }: {
   apps: AppView[]
   status: CoreStatus
-  onAdd: (input: { name: string; kind: 'url' | 'folder'; target: string }) => Promise<CoreApp>
+  onAdd: (input: {
+    name: string
+    kind: 'url' | 'folder' | 'both'
+    target: string
+    root?: string
+  }) => Promise<CoreApp>
   onFinish: () => void
   onSwitchToAdvanced: () => void
   onOpenReport: () => void
@@ -202,7 +207,12 @@ export function Wizard({
     setAnnouncement(`Next: scan ${nextName}.`)
   }
 
-  async function addFromDialog(input: { name: string; kind: 'url' | 'folder'; target: string }) {
+  async function addFromDialog(input: {
+    name: string
+    kind: 'url' | 'folder' | 'both'
+    target: string
+    root?: string
+  }) {
     const created = await onAdd(input)
     setPendingApp(created)
     return created

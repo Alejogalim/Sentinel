@@ -4,7 +4,14 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } fr
 import { hasNativePicker, pickFolder } from '../lib/pickFolder'
 import { cn } from '../lib/utils'
 
-type Kind = 'url' | 'folder'
+/**
+ * What the dialog collects. One app may carry a live address, a source folder,
+ * or both: the address is what an attack can reach, the folder is what a patch
+ * can change. "both" is the pairing that lets one run prove and fix.
+ */
+type Kind = 'url' | 'folder' | 'both'
+
+type AddInput = { name: string; kind: Kind; target: string; root?: string }
 
 export function AddAppDialog({
   open,
@@ -13,10 +20,12 @@ export function AddAppDialog({
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
-  onAdd: (input: { name: string; kind: Kind; target: string }) => Promise<unknown>
+  onAdd: (input: AddInput) => Promise<unknown>
 }) {
   const [kind, setKind] = useState<Kind>('url')
+  // One address field and one folder field, so "both" needs no second form.
   const [target, setTarget] = useState('')
+  const [root, setRoot] = useState('')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -27,7 +36,10 @@ export function AddAppDialog({
     if (open) opener.current = document.activeElement as HTMLElement | null
   }, [open])
 
-  const valid = target.trim().length > 0
+  const wantsURL = kind === 'url' || kind === 'both'
+  const wantsFolder = kind === 'folder' || kind === 'both'
+  const valid =
+    (wantsURL ? target.trim().length > 0 : true) && (wantsFolder ? root.trim().length > 0 : true)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
@@ -35,12 +47,15 @@ export function AddAppDialog({
     setBusy(true)
     setError(null)
     try {
+      const nameOr = name.trim() || deriveName(target.trim() || root.trim(), kind)
       await onAdd({
         kind,
-        target: target.trim(),
-        name: name.trim() || deriveName(target.trim(), kind),
+        target: wantsURL ? target.trim() : '',
+        root: wantsFolder ? root.trim() : undefined,
+        name: nameOr,
       })
       setTarget('')
+      setRoot('')
       setName('')
       onOpenChange(false)
     } catch (e) {
@@ -61,13 +76,13 @@ export function AddAppDialog({
       >
         <DialogTitle>Add an app</DialogTitle>
         <DialogDescription id="add-app-desc">
-          Point Sentinel at a live URL or a source folder. Nothing is uploaded: scans read from this
-          machine unless you turn on cloud features.
+          Point Sentinel at a live URL, a source folder, or both. Nothing is uploaded: scans read from
+          this machine unless you turn on cloud features.
         </DialogDescription>
 
         <form onSubmit={submit} className="mt-5 space-y-4">
           <div role="tablist" aria-label="App source" className="flex gap-1 rounded-md border border-seam p-1">
-            {(['url', 'folder'] as Kind[]).map((k) => (
+            {(['url', 'folder', 'both'] as Kind[]).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -79,46 +94,72 @@ export function AddAppDialog({
                   kind === k ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
                 )}
               >
-                {k === 'url' ? 'Paste a URL' : 'Choose a folder'}
+                {k === 'url' ? 'Paste a URL' : k === 'folder' ? 'Choose a folder' : 'Both'}
               </button>
             ))}
           </div>
 
-          <div>
-            <label htmlFor="target" className="mb-1.5 block text-xs font-medium text-ash">
-              {kind === 'url' ? 'App URL' : 'Folder path'}
-            </label>
-            <div className="flex gap-2">
+          {wantsURL && (
+            <div>
+              <label htmlFor="target" className="mb-1.5 block text-xs font-medium text-ash">
+                App URL
+              </label>
               <input
                 id="target"
                 autoFocus
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
-                placeholder={kind === 'url' ? 'http://localhost:8000' : '/Users/you/code/my-app'}
-                className="h-9 min-w-0 flex-1 rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+                placeholder="http://localhost:8000"
+                className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
               />
-              {kind === 'folder' && hasNativePicker() && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={async () => {
-                    const dir = await pickFolder()
-                    if (dir) {
-                      setTarget(dir)
-                      if (!name.trim()) setName(deriveName(dir, 'folder'))
-                    }
-                  }}
-                >
-                  Browse…
-                </Button>
+            </div>
+          )}
+
+          {wantsFolder && (
+            <div>
+              <label htmlFor="root" className="mb-1.5 block text-xs font-medium text-ash">
+                Source folder
+                {kind === 'both' && <span className="text-ash"> (what the fixes patch)</span>}
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="root"
+                  autoFocus={!wantsURL}
+                  value={root}
+                  onChange={(e) => setRoot(e.target.value)}
+                  placeholder="/Users/you/code/my-app"
+                  className="h-9 min-w-0 flex-1 rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+                />
+                {hasNativePicker() && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={async () => {
+                      const dir = await pickFolder()
+                      if (dir) {
+                        setRoot(dir)
+                        if (!name.trim()) setName(deriveName(dir, 'folder'))
+                      }
+                    }}
+                  >
+                    Browse…
+                  </Button>
+                )}
+              </div>
+              {!hasNativePicker() && (
+                <p className="mt-1.5 text-[11px] text-ash/70">
+                  Paste the full path. The native picker is in the desktop window.
+                </p>
               )}
             </div>
-            {kind === 'folder' && !hasNativePicker() && (
-              <p className="mt-1.5 text-[11px] text-ash/70">
-                Paste the full path. The native picker is in the desktop window.
-              </p>
-            )}
-          </div>
+          )}
+
+          {kind === 'both' && (
+            <p className="text-[11px] leading-snug text-ash/80">
+              The URL is what Vantage attacks and what Dragnet scans live; the folder is what a fix
+              patches. One run can then prove a weakness and close it.
+            </p>
+          )}
 
           <div>
             <label htmlFor="name" className="mb-1.5 block text-xs font-medium text-ash">
@@ -128,7 +169,7 @@ export function AddAppDialog({
               id="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={deriveName(target, kind)}
+              placeholder={deriveName(target || root, kind)}
               className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash"
             />
           </div>
@@ -152,8 +193,9 @@ export function AddAppDialog({
 }
 
 function deriveName(target: string, kind: Kind) {
-  if (!target) return kind === 'url' ? 'my-app' : 'my-app'
-  if (kind === 'url') {
+  if (!target) return 'my-app'
+  const looksLikeURL = /^[a-z][a-z0-9+.-]*:\/\//i.test(target) || /^[\w.-]+:\d+$/.test(target)
+  if (kind === 'url' || (kind === 'both' && looksLikeURL)) {
     try {
       return new URL(target).hostname.replace(/^www\./, '')
     } catch {

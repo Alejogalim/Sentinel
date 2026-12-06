@@ -25,6 +25,11 @@ Sentinel is a **desktop app** anyone can use to protect a web or desktop app: po
 | **Vouch** | Opt-in verified client tier | Protect it (trusted users) |
 | **Nucleus** | Backend server (licenses, Nightscope scheduler, hosted Perimeter) | — |
 
+**Two features, one bundle.** The screens are grouped: **Sentinel** is the defense suite below;
+**Vantage** is a single attack-simulation screen — the attacker's vantage point on the same app.
+It maps and probes the target read-only, proves what it can, and patches what a source folder can
+take. Same rule as everything else here: our demo apps and the user's own app, never a third party.
+
 ### Hard limits (stated in the pitch)
 | Limit | Basis | Consequence |
 |---|---|---|

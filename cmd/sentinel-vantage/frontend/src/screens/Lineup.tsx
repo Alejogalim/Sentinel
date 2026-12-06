@@ -478,7 +478,7 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
   const unavailable = listProblem?.unavailable ?? false
   // Capture walks the original in a browser, so a folder app must be told where
   // it is served; a suspect folder likewise. Without it the core answers 400.
-  const needsOriginalUrl = Boolean(app && !app.isURL && originalUrl.trim() === '')
+  const needsOriginalUrl = Boolean(app && !app.url && originalUrl.trim() === '')
   const needsSuspectUrl = kind === 'folder' && suspectUrl.trim() === ''
   const blockedReason =
     status !== 'online'
@@ -544,7 +544,7 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
                   key={a.id}
                   type="button"
                   aria-pressed={a.id === selected}
-                  aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
+                  aria-label={`${a.name}, ${a.sideLabel}`}
                   onClick={() => setSelected(a.id)}
                   className={cn(
                     'rounded-md border px-3 py-1.5 text-xs',
@@ -559,13 +559,13 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
                     </span>
                   )}
                   {a.name}
-                  <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
+                  <span className="ml-2 text-ash">{a.sideLabel}</span>
                 </button>
               ))}
             </div>
           </div>
 
-          {app && !app.isURL && (
+          {app && app.hasFolder && (
             <div className="mb-4">
               <label
                 htmlFor="lineup-original-url"
