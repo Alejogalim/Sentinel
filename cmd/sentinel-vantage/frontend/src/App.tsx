@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useState } from 'react'
 import { AddAppDialog } from './components/AddAppDialog'
+import { AsciiRain } from './components/AsciiRain'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Apps } from './screens/Apps'
@@ -55,8 +56,9 @@ export default function App() {
   )
 
   return (
-    <div className="flex h-full min-h-screen bg-void text-ivory">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-seam bg-basalt/40">
+    <div className="relative flex h-full min-h-screen text-ivory">
+      <AsciiRain />
+      <aside className="relative z-10 flex w-60 shrink-0 flex-col border-r border-seam bg-basalt/40">
         <div className="flex items-center gap-3 px-5 py-5">
           <span
             aria-hidden
@@ -126,7 +128,7 @@ export default function App() {
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between gap-4 border-b border-seam px-8 py-3">
           <div className="text-xs text-ash">
             {apps.length === 0
