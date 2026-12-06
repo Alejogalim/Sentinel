@@ -33,14 +33,12 @@ import { Settings } from './screens/Settings'
 import { Tripwire } from './screens/Tripwire'
 import { Vantage } from './screens/Vantage'
 import { Witness } from './screens/Witness'
-import { Wizard, markWizardCompleted, resetWizard, wizardCompleted } from './screens/Wizard'
 import { useApps } from './lib/useApps'
 import { AppSelectionProvider, useAppSelection } from './lib/appSelection'
 import { useCore, type CoreStatus } from './lib/useCore'
 import { useEvents } from './lib/useEvents'
 import { cn } from './lib/utils'
 
-type Mode = 'simple' | 'advanced'
 /** Two products, one window: Sentinel defends (gold), Vantage attacks (red). */
 type Brand = 'sentinel' | 'vantage'
 type ScreenId =
@@ -75,18 +73,6 @@ const nav: NavItem[] = [
   { id: 'nightscope', label: 'Nightscope', icon: Moon },
   { id: 'carbon', label: 'Carbon', icon: Gauge },
   { id: 'overclock', label: 'Overclock', icon: KeyRound },
-]
-
-// Simple mode keeps every demo beat; advanced adds the long-tail screens.
-const simpleScreens: ScreenId[] = [
-  'apps',
-  'vantage',
-  'dragnet',
-  'perimeter',
-  'tripwire',
-  'maze',
-  'witness',
-  'overclock',
 ]
 
 /** Vantage is the attack product: the app list and the simulator. */
@@ -127,14 +113,6 @@ function Shell({
   events: ReturnType<typeof useEvents>
 }) {
   const { selectedId, setSelectedId } = useAppSelection()
-  const [mode, setMode] = useState<Mode>(() => {
-    // Remember the mode: a reload used to drop an Advanced user back into setup.
-    try {
-      return localStorage.getItem('sentinel.mode.v1') === 'advanced' ? 'advanced' : 'simple'
-    } catch {
-      return 'simple'
-    }
-  })
   const [brand, setBrand] = useState<Brand>(() => {
     try {
       return localStorage.getItem('sentinel.brand.v1') === 'vantage' ? 'vantage' : 'sentinel'
@@ -144,8 +122,6 @@ function Shell({
   })
   const [screen, setScreen] = useState<ScreenId>('apps')
   const [addOpen, setAddOpen] = useState(false)
-  /** Simple mode opens on the three-step setup until it has been finished or skipped. */
-  const [wizardDone, setWizardDone] = useState(wizardCompleted)
   const headingRef = useRef<HTMLHeadingElement>(null)
 
   // Moving between features should not leave focus and scroll behind.
@@ -155,31 +131,11 @@ function Shell({
   }, [screen])
 
   const visible = useMemo(
-    () =>
-      nav.filter(
-        (n) =>
-          (mode === 'advanced' || simpleScreens.includes(n.id)) &&
-          (brand === 'vantage' ? vantageNav.includes(n.id) : n.id !== 'vantage'),
-      ),
-    [mode, brand],
+    () => nav.filter((n) => (brand === 'vantage' ? vantageNav.includes(n.id) : n.id !== 'vantage')),
+    [brand],
   )
   const title = screen === 'settings' ? 'Settings' : nav.find((n) => n.id === screen)?.label ?? 'Settings'
   const showApps = screen !== 'apps' && screen !== 'settings'
-  const inSetup = mode === 'simple' && !wizardDone && screen === 'apps'
-
-  function changeMode(next: Mode) {
-    setMode(next)
-    try {
-      localStorage.setItem('sentinel.mode.v1', next)
-    } catch {
-      /* storage disabled: the session keeps the mode in memory */
-    }
-    if (next === 'advanced') {
-      // Choosing Advanced is leaving setup on purpose, however you got there.
-      markWizardCompleted()
-      setWizardDone(true)
-    }
-  }
 
   function changeBrand(next: Brand) {
     setBrand(next)
@@ -197,25 +153,6 @@ function Shell({
     window.dispatchEvent(new Event('sentinel:brand'))
   }, [brand])
 
-  function finishSetup() {
-    markWizardCompleted()
-    setWizardDone(true)
-    setScreen('apps')
-  }
-
-  function switchToAdvanced() {
-    markWizardCompleted()
-    setWizardDone(true)
-    setMode('advanced')
-  }
-
-  function restartSetup() {
-    resetWizard()
-    setWizardDone(false)
-    setMode('simple')
-    setScreen('apps')
-  }
-
   return (
     <div className="relative min-h-screen text-ivory" data-brand={brand}>
       <AsciiRain />
@@ -227,15 +164,26 @@ function Shell({
       </a>
 
       <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
-        <header className="sticky top-0 z-30 flex flex-wrap items-center gap-x-7 gap-y-4 bg-void py-5">
-          <img
-            src={brand === 'vantage' ? vantageLockup : lockup}
-            alt={brand === 'vantage' ? 'Vantage' : 'Sentinel'}
-            className="h-8 w-auto shrink-0"
-          />
+        <header className="sticky top-0 z-30 bg-void pb-3 pt-5">
+          <div className="flex items-center justify-between gap-4">
+            <img
+              src={brand === 'vantage' ? vantageLockup : lockup}
+              alt={brand === 'vantage' ? 'Vantage' : 'Sentinel'}
+              className="h-8 w-auto shrink-0"
+            />
+            <div className="flex items-center gap-3">
+              {core.status !== 'online' && (
+                <span className="flex items-center gap-2 text-[11px] text-ash-dim">
+                  <span aria-hidden className="size-1.5 rounded-full bg-ash/40" />
+                  offline
+                </span>
+              )}
+              <BrandToggle brand={brand} onChange={changeBrand} />
+            </div>
+          </div>
 
           <nav
-            className="flex flex-1 flex-wrap items-center justify-center gap-0.5"
+            className="mt-3 flex flex-wrap items-center justify-center gap-0.5"
             aria-label="Features"
           >
             {visible.map((item) => (
@@ -252,28 +200,6 @@ function Shell({
               onClick={() => setScreen('settings')}
             />
           </nav>
-
-          <div className="flex shrink-0 items-center gap-3">
-            {core.status !== 'online' && (
-              <span className="flex items-center gap-2 text-[11px] text-ash-dim">
-                <span aria-hidden className="size-1.5 rounded-full bg-ash/40" />
-                offline
-              </span>
-            )}
-            <BrandToggle brand={brand} onChange={changeBrand} />
-            <ModeToggle mode={mode} onChange={changeMode} />
-            {!inSetup && (
-              <Button
-                variant="primary"
-                size="icon"
-                aria-label="Add app"
-                title="Add app"
-                onClick={() => setAddOpen(true)}
-              >
-                <Plus />
-              </Button>
-            )}
-          </div>
         </header>
 
         <main id="main" tabIndex={-1} className="scroll-thin flex-1 pb-10 outline-none">
@@ -286,48 +212,46 @@ function Shell({
               {title}
             </h1>
 
-            {showApps && apps.length > 1 && (
-              <label className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-ash-dim">
-                App
-                <select
-                  value={selectedId ?? ''}
-                  onChange={(e) => setSelectedId(Number(e.target.value))}
-                  className="h-8 rounded-md border border-seam/60 bg-panel px-2 text-[12px] normal-case tracking-normal text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                >
-                  {apps.map((app) => (
-                    <option key={app.id} value={app.id}>
-                      {app.name} · {app.sideLabel}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            <div className="flex items-center gap-3">
+              {showApps && apps.length > 1 && (
+                <label className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-ash-dim">
+                  App
+                  <select
+                    value={selectedId ?? ''}
+                    onChange={(e) => setSelectedId(Number(e.target.value))}
+                    className="h-8 rounded-md border border-seam/60 bg-panel px-2 text-[12px] normal-case tracking-normal text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                  >
+                    {apps.map((app) => (
+                      <option key={app.id} value={app.id}>
+                        {app.name} · {app.sideLabel}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <Button
+                variant="primary"
+                size="icon"
+                aria-label="Add app"
+                title="Add app"
+                onClick={() => setAddOpen(true)}
+              >
+                <Plus />
+              </Button>
+            </div>
           </div>
 
           <div className="mt-5">
             <AnimatePresence mode="wait">
               <motion.div
-                key={screen + mode + (inSetup ? '-setup' : '')}
+                key={screen}
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4, transition: { duration: 0.08 } }}
                 transition={{ duration: 0.16, ease: 'easeOut' }}
                 className="w-full"
               >
-                {inSetup && (
-                  <Wizard
-                    apps={apps}
-                    status={core.status}
-                    onAdd={addApp}
-                    onFinish={finishSetup}
-                    onOpenReport={() => {
-                      finishSetup()
-                      setScreen('dragnet')
-                    }}
-                    onSwitchToAdvanced={switchToAdvanced}
-                  />
-                )}
-                {!inSetup && screen === 'apps' && (
+                {screen === 'apps' && (
                   <Apps
                     apps={apps}
                     status={core.status}
@@ -372,8 +296,7 @@ function Shell({
                     version={core.version}
                     events={events.state}
                     eventCount={events.count}
-                    mode={mode}
-                    onRestartSetup={mode === 'simple' ? restartSetup : undefined}
+                    mode="advanced"
                   />
                 )}
               </motion.div>
@@ -407,27 +330,6 @@ function BrandToggle({ brand, onChange }: { brand: Brand; onChange: (b: Brand) =
             className={cn('size-1.5 rounded-full', brand === b ? 'bg-gold' : 'bg-ash/40')}
           />
           {b}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
-  return (
-    <div className="flex border border-seam p-0.5" role="tablist" aria-label="Mode">
-      {(['simple', 'advanced'] as Mode[]).map((m) => (
-        <button
-          key={m}
-          role="tab"
-          aria-selected={mode === m}
-          onClick={() => onChange(m)}
-          className={cn(
-            'px-2.5 py-1 text-xs capitalize',
-            mode === m ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
-          )}
-        >
-          {m}
         </button>
       ))}
     </div>
