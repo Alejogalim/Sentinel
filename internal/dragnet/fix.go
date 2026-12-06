@@ -803,6 +803,27 @@ type fileEdit struct {
 	create bool
 }
 
+// Edit is one file's change in a patch built by BuildPatch: the current text
+// and the text it becomes, or a file to create.
+type Edit struct {
+	Path   string // root-relative, forward slashes
+	Before string // "" when Create
+	After  string
+	Create bool
+}
+
+// BuildPatch renders edits as the same git-style unified diff Suggest produces,
+// and reports the files it touches in patch order. Apply and ApplyOnBranch read
+// it back, so a caller that plants its own content (Tripwire) can show the
+// reviewer exactly the bytes that will be written.
+func BuildPatch(edits []Edit) (diff string, files []string) {
+	fes := make([]fileEdit, len(edits))
+	for i, e := range edits {
+		fes[i] = fileEdit{path: e.Path, before: e.Before, after: e.After, create: e.Create}
+	}
+	return buildPatch(fes)
+}
+
 // buildPatch renders the edits as a git-style unified diff and reports the
 // files it touches, in patch order.
 func buildPatch(edits []fileEdit) (string, []string) {

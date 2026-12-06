@@ -78,6 +78,10 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
   /** findingId -> where the patch went, so a card can say what already happened. */
   const [applied, setApplied] = useState<Record<string, string>>({})
   const [aiOn, setAiOn] = useState(false)
+  /** Offers the rules-only scan after a 409 or after the user declines consent. */
+  const [rulesOnly, setRulesOnly] = useState(false)
+  /** True while acceptConsent runs, so closing the dialog is not read as a decline. */
+  const consentAccepted = useRef(false)
   /** One sentence for screen readers per scan; the visual screen says the rest. */
   const [announcement, setAnnouncement] = useState('')
 
@@ -102,6 +106,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setConsent(null)
     setReport(null)
     setConsentOpen(false)
+    setRulesOnly(false)
   }, [selected])
 
   // A previous report for this app survives a screen switch.
@@ -123,6 +128,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
     const name = apps.find((a) => a.id === appId)?.name ?? 'the app'
     setScanning(true)
     setError(null)
+    setRulesOnly(false)
     setAnnouncement(`Scanning ${name}${opts?.ai ? ' with AI triage' : ''}…`)
     try {
       const next = await api.scan(appId, opts)
@@ -162,6 +168,8 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
    */
   async function startScan() {
     if (selected === null || scanning) return
+    setRulesOnly(false)
+    consentAccepted.current = false
     if (!aiOn || ai.state !== 'ready' || !ai.ai.configured) {
       await runScan()
       return
@@ -180,6 +188,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
       // 409 is the core saying there is no provider to preview for: the scan
       // would be rules-only, so say that instead of opening a hollow dialog.
       const err = e as { status?: number; message?: string }
+      setRulesOnly(err.status === 409)
       setError(
         err.status === 409
           ? `${err.message ?? 'No AI provider configured'} — set SENTINEL_AI_PROVIDER=ollama or SENTINEL_AI_KEY, or scan without AI triage.`
@@ -193,8 +202,17 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
   }
 
   async function acceptConsent() {
+    consentAccepted.current = true
     setConsentOpen(false)
     await runScan({ ai: true, consent: true })
+  }
+
+  /** Not now / Esc / overlay close: the user declined, so offer the rules-only scan. */
+  function changeConsentOpen(open: boolean) {
+    setConsentOpen(open)
+    if (open) return
+    if (!consentAccepted.current) setRulesOnly(true)
+    consentAccepted.current = false
   }
 
   function noteApplied(result: ApplyResult, finding: Finding) {
@@ -293,6 +311,24 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
             Nothing was uploaded. Check that the core is running, that the app still exists, then
             scan again.
           </p>
+        </div>
+      )}
+
+      {rulesOnly && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-md border border-seam bg-basalt px-4 py-3">
+          <p className="text-sm text-ash">
+            The rules-only scan finds every leak Dragnet can see without a model. Nothing leaves
+            this machine.
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => void runScan()}
+            disabled={scanning}
+          >
+            Scan without AI
+          </Button>
         </div>
       )}
 
@@ -485,7 +521,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
       <ConsentDialog
         open={consentOpen}
-        onOpenChange={setConsentOpen}
+        onOpenChange={changeConsentOpen}
         consent={consent}
         appName={app?.name ?? 'this app'}
         onAccept={() => void acceptConsent()}

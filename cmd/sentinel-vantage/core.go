@@ -28,6 +28,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
+	"github.com/Alejogalim/sentinel/internal/tripwire"
 	"github.com/Alejogalim/sentinel/internal/witness"
 )
 
@@ -445,9 +446,13 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return witness.Bundle{}, nil, err
 		}
 
-		// Canaries come from Tripwire (L2). Until it lands the list is empty,
-		// which is honest: we have no marks to include yet.
-		b, err := witness.New(subj, nil, time.Now())
+		// The canary list is what makes a witness bundle searchable evidence: an
+		// app that has none gets a set now, so the digest names marks that exist.
+		cans, err := tripwire.Ensure(ctx, st, app, 1)
+		if err != nil {
+			return witness.Bundle{}, nil, err
+		}
+		b, err := witness.New(subj, tripwire.Values(cans), time.Now())
 		if err != nil {
 			return witness.Bundle{}, nil, err
 		}
@@ -970,7 +975,15 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		defer cancel()
 
 		routes := mazeRoutes(rep)
-		canaries := maze.PlaceholderCanaries(target.Name, 6)
+		// Decoys carry Tripwire's marks, never invented ones: a value served
+		// here has to be one Witness recorded and Nightscope can search for.
+		// Maze needs at least three (an endpoint, a page, a row).
+		cans, err := tripwire.Ensure(r.Context(), st, target, 3)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		canaries := tripwire.ForMaze(cans)
 
 		// Draft produces decoys; Build assembles the whole bundle (honest files,
 		// rotation, version). Keeping them separate is the package's design, so
@@ -1126,6 +1139,206 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			"agentRequests": agents,
 			"humanRequests": len(snap.Sessions) - agents,
 		})
+	})
+
+	// ---- Tripwire ----
+	// Canaries, the source patch that plants them, and the decoder that reads
+	// them back out of a clone. Everything here works on the app's own folder:
+	// a URL app has no source, so its marks only travel on the wire.
+
+	// tripwireApp resolves the app a Tripwire request names, with the folder a
+	// patch needs. A URL app is refused here rather than confused with one. An
+	// unknown id is its own 404 message, so the screen can tell a missing app
+	// from a core build without the routes.
+	tripwireApp := func(w http.ResponseWriter, r *http.Request, id int64, needRoot bool) (store.App, bool) {
+		app, err := st.GetApp(r.Context(), id)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, errors.New("app not found"))
+				return store.App{}, false
+			}
+			writeError(w, appErrorStatus(err), err)
+			return store.App{}, false
+		}
+		if needRoot && strings.TrimSpace(app.Root) == "" {
+			writeError(w, http.StatusConflict, tripwire.ErrNoSource)
+			return store.App{}, false
+		}
+		return app, true
+	}
+
+	mux.HandleFunc("GET /api/tripwire/canaries", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		app, ok := tripwireApp(w, r, id, false)
+		if !ok {
+			return
+		}
+		cans, err := tripwire.List(r.Context(), st, app.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, cans)
+	})
+
+	mux.HandleFunc("POST /api/tripwire/generate", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID      int64 `json:"appId"`
+			Regenerate bool  `json:"regenerate"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, ok := tripwireApp(w, r, body.AppID, false)
+		if !ok {
+			return
+		}
+		if !body.Regenerate {
+			// Generating again would invalidate every patch and witness bundle
+			// that named the old marks, so a plain generate is a no-op when the
+			// app already has a set.
+			cans, err := tripwire.Ensure(r.Context(), st, app, 1)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, cans)
+			return
+		}
+		cans := tripwire.Generate(app, tripwire.DefaultCount)
+		if err := tripwire.SaveCanaries(r.Context(), st, app.ID, cans); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, cans)
+	})
+
+	mux.HandleFunc("POST /api/tripwire/patch/preview", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, ok := tripwireApp(w, r, body.AppID, true)
+		if !ok {
+			return
+		}
+		cans, err := tripwire.Ensure(r.Context(), st, app, 1)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		patch, err := tripwire.Preview(app, cans)
+		if err != nil {
+			writeTripwireError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"diff": patch.Diff, "files": patch.Files, "hash": tripwire.DiffHash(patch.Diff),
+		})
+	})
+
+	mux.HandleFunc("POST /api/tripwire/patch/apply", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID    int64  `json:"appId"`
+			Branch   bool   `json:"branch"`
+			DiffHash string `json:"diffHash"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, ok := tripwireApp(w, r, body.AppID, true)
+		if !ok {
+			return
+		}
+		cans, err := tripwire.Ensure(r.Context(), st, app, 1)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		// Apply writes only the diff the reviewer was shown. Rebuilding the patch
+		// from the current folder and store must produce that same diff; if the
+		// files moved or the canaries changed, refuse instead of writing a patch
+		// nobody read.
+		rebuilt, err := tripwire.Preview(app, cans)
+		if err != nil {
+			writeTripwireError(w, err)
+			return
+		}
+		if body.DiffHash == "" || body.DiffHash != tripwire.DiffHash(rebuilt.Diff) {
+			writeError(w, http.StatusConflict, tripwire.ErrStale)
+			return
+		}
+		if body.Branch {
+			patch, branch, from, err := tripwire.ApplyOnBranch(app, cans)
+			if err != nil {
+				writeTripwireError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"applied": true, "path": patch.Files[0], "branch": branch, "from": from,
+			})
+			return
+		}
+		patch, err := tripwire.Apply(app, cans)
+		if err != nil {
+			writeTripwireError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"applied": true, "path": patch.Files[0]})
+	})
+
+	mux.HandleFunc("POST /api/tripwire/decode", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64  `json:"appId"`
+			Text  string `json:"text"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(body.Text) == "" {
+			writeError(w, http.StatusBadRequest, errors.New("text is required"))
+			return
+		}
+		// A path input is CLI-only: the UI pastes text, and a route that reads
+		// the filesystem on a caller's say-so would be a different feature.
+		var canaries []string
+		if body.AppID != 0 {
+			app, ok := tripwireApp(w, r, body.AppID, false)
+			if !ok {
+				return
+			}
+			// Retired marks still decode: a copy of an earlier capture must name
+			// its session even after the app generated a new set.
+			cans, err := tripwire.ListForDecode(r.Context(), st, app.ID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			canaries = tripwire.Values(cans)
+		} else {
+			all, err := st.AllCanaryValues(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			canaries = all
+		}
+		decoded, err := tripwire.Decode(strings.NewReader(body.Text), canaries, tripwire.LedgerPath())
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, decoded)
 	})
 
 	mux.Handle("/", uiHandler{ui: ui})
@@ -1572,6 +1785,21 @@ func fixErrorStatus(err error) int {
 		return http.StatusNotFound
 	default:
 		return http.StatusInternalServerError
+	}
+}
+
+// writeTripwireError maps a Tripwire failure to its status. A patch refused on
+// its own terms — a URL app, an already-planted mark, a stale preview — is a
+// 409: the request was fine, the app's state was not. A missing app or a broken
+// patch is handled by the caller.
+func writeTripwireError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, tripwire.ErrNoSource), errors.Is(err, tripwire.ErrPlanted), errors.Is(err, tripwire.ErrStale):
+		writeError(w, http.StatusConflict, err)
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, err)
+	default:
+		writeError(w, http.StatusBadRequest, err)
 	}
 }
 

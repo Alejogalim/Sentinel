@@ -56,6 +56,7 @@ func testConfig(upstream string) Config {
 	cfg := DefaultConfig()
 	cfg.Upstream = upstream
 	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 1000, RecordsPerIPDay: 1000}
+	cfg.Tripwire.Ledger = "" // watermark tests opt in with their own temp ledger
 	return cfg
 }
 

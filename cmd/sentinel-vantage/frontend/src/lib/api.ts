@@ -237,6 +237,60 @@ export type MazeStats = {
   humanRequests: number
 }
 
+/** One decoy generated in the app's own naming style and planted by the patch. */
+export type Canary = {
+  value: string
+  kind: 'function' | 'field' | 'endpoint' | 'sku'
+  /** The file or route the patch puts it in. */
+  where: string
+  created: string
+}
+
+/** A canary found in decoded text, and the mark that travelled with it. */
+export type TripwireHit = {
+  canary: string
+  kind: string
+  /** The per-session suffix on a decoy row, absent for plain source canaries. */
+  mark?: string
+  /** file:line for source hits, "input" for pasted text. */
+  where: string
+}
+
+/** A session the ledger ties to what was decoded. */
+export type TripwireSession = {
+  session: string
+  /** "mark BM-7741-Q-K3PZ7QXR", "key order of {..} records". */
+  evidence: string[]
+}
+
+/** What POST /api/tripwire/decode returns: canaries found plus the sessions behind them. */
+export type Decoded = {
+  hits: TripwireHit[]
+  sessions: TripwireSession[]
+  /** Sessions the watermark only suggests: an ambiguous mark or key order. */
+  candidates?: TripwireSession[]
+  /** Files a folder walk skipped as too large to decode. */
+  skipped?: string[]
+}
+
+/** The source patch that plants the canaries, before it is written. */
+export type TripwirePatch = {
+  diff: string
+  files: string[]
+  /** SHA-256 of diff; apply sends it back and the core refuses another patch. */
+  hash?: string
+}
+
+/** What POST /api/tripwire/patch/apply reports after writing the patch. */
+export type TripwireApply = {
+  applied: boolean
+  path?: string
+  /** Present only when the patch was committed on a branch of its own. */
+  branch?: string
+  /** The branch the user was on; the review diff is `from..branch`. */
+  from?: string
+}
+
 /**
  * What GET /api/license reports. A licence is a signed token, checked with a
  * key embedded in the build: `active` is an offline answer, not a round trip to
@@ -482,6 +536,34 @@ export const api = {
   // 404 here is the normal state before the first approval, not an error.
   mazeBundle: (appId: number) => request<MazeBundle>(`/api/maze/bundle?appId=${appId}`),
   mazeStats: (appId: number) => request<MazeStats>(`/api/maze/stats?appId=${appId}`),
+  // Tripwire routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Tripwire.tsx says so inline instead of
+  // failing the screen.
+  tripwireCanaries: (appId: number) =>
+    request<Canary[]>(`/api/tripwire/canaries?appId=${appId}`),
+  // Without regenerate the core keeps what an app already has; with it the old
+  // canaries are replaced.
+  tripwireGenerate: (appId: number, opts?: { regenerate?: boolean }) =>
+    request<Canary[]>('/api/tripwire/generate', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  tripwirePreview: (appId: number) =>
+    request<TripwirePatch>('/api/tripwire/patch/preview', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  tripwireApply: (appId: number, opts?: { branch?: boolean; diffHash?: string }) =>
+    request<TripwireApply>('/api/tripwire/patch/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  // Path input (a file or folder) is CLI-only; the UI decodes pasted text.
+  tripwireDecode: (text: string) =>
+    request<Decoded>('/api/tripwire/decode', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
   // The licence routes are newer than the shell: a core built before them
   // answers 404 (and an unfinished one 501). Overclock.tsx keeps the plans up
   // and says the route is missing, rather than hiding the screen.

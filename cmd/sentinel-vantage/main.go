@@ -26,6 +26,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "maze" {
 		os.Exit(runMazeCLI(os.Args[2:]))
 	}
+	// `sentinel-vantage tripwire decode <file|dir|->` reads a clone on disk,
+	// which is the input a saved HAR or a checked-out copy needs and a pasted
+	// box cannot give.
+	if len(os.Args) > 1 && os.Args[1] == "tripwire" {
+		os.Exit(runTripwireCLI(os.Args[2:]))
+	}
 	// `sentinel-vantage core` serves the same API and the same built UI as the
 	// window, with no window: the screens are designed to work in a Chromium tab
 	// too, and the e2e harness needs the core without a desktop session.

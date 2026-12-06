@@ -158,6 +158,7 @@ type session struct {
 	lowSince   time.Time           // start of the current below-L1 stretch (zero = high risk)
 	hard       bool                // a hard signal holds this session's level up
 	tarpits    int                 // concurrent tarpits held
+	canaries   map[string]bool     // decoy-row canaries this session was served
 }
 
 // addSignal records a signal name once.
@@ -222,6 +223,7 @@ type Gateway struct {
 	bus    *events.Bus
 	bundle Bundle
 	rec    *Recorder
+	ledger *markLedger // tripwire watermark ledger; nil when no ledger is configured
 	shield *Shield
 	vouch  *vouchGate // nil when the verified-client tier is off
 
@@ -263,6 +265,7 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		bus:         bus,
 		bundle:      bundle,
 		rec:         rec,
+		ledger:      newMarkLedger(cfg.Tripwire.Ledger),
 		shield:      NewShield(cfg.Shield),
 		target:      target,
 		trusted:     trusted,
@@ -1302,7 +1305,33 @@ func (g *Gateway) modify(resp *http.Response) error {
 		return nil
 	}
 	g.noteRecords(info.id, info.ip, hashes, now)
+	// The records were counted in canonical form, so reordering their keys changes no count;
+	// a flagged session's decoy rows are appended after the count for the same reason.
+	if out, ok := g.watermarkJSON(media, body, info, cfg); ok {
+		resp.Body = io.NopCloser(bytes.NewReader(out))
+		resp.ContentLength = int64(len(out))
+		resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
+		// The body is now per-session: a shared cache must key it on the cookie, must not
+		// revalidate it against the upstream's entity tag or digest, and must not share it.
+		resp.Header.Set("Cache-Control", "private")
+		addVary(resp.Header, "Cookie")
+		resp.Header.Del("ETag")
+		resp.Header.Del("Content-MD5")
+		resp.Header.Del("Digest")
+	}
 	return nil
+}
+
+// addVary adds token to the response's Vary header unless an equivalent value is present.
+func addVary(h http.Header, token string) {
+	for _, v := range h.Values("Vary") {
+		for _, part := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", token)
 }
 
 // injectHTML adds the beacon script, and at level ≥2 the decoy link, to an upstream HTML page.

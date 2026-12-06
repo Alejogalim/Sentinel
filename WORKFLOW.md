@@ -151,11 +151,48 @@ POST   /api/maze/approve { appId }        -> { bundle, problems[], approved } (s
 GET    /api/maze/bundle?appId=            -> signed bundle (404 before approval)
 GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests } (relayed from
                                              Perimeter's /sessions absorbed; 502 when Perimeter is down)
+GET    /api/tripwire/canaries?appId=      -> [ canary ]
+POST   /api/tripwire/generate { appId, regenerate? } -> [ canary ]  (a plain call keeps an app's
+                                             existing active set; {regenerate:true} retires it and
+                                             stores a new one - retired marks stay decodable)
+POST   /api/tripwire/patch/preview { appId } -> { diff, files, hash }  (409: app has no folder)
+POST   /api/tripwire/patch/apply { appId, branch?, diffHash } -> { applied, path, branch?, from? }
+                                             (409: no folder, already planted, or diffHash no longer
+                                             matches the rebuilt patch; branch: committed on
+                                             sentinel/fix-tripwire, from: the branch left behind)
+POST   /api/tripwire/decode { appId?, text } -> { hits:[{canary,kind,mark?,where}],
+                                             sessions:[{session,evidence[]}], candidates?:[...],
+                                             skipped?:[...] }  (appId omitted: every stored canary;
+                                             sessions assert only a unique, non-sorted watermark;
+                                             candidates are ambiguous; a file or folder is CLI-only)
 GET    /api/license                      -> { plan, email?, expires?, active, unlocked[], locked[] }
 POST   /api/license { token }             -> same; 422 on expired/tampered/malformed
 DELETE /api/license                      -> same, Free
 // app = { id, name, kind:"web|desktop", root?, url?, created }
+// canary = { value, kind:"function|field|endpoint|sku", where, created }
+//   value is shaped like the app's own naming (resolveTenantLedgerAliasV7, BM-7741-Q); where is the
+//   file or route the patch plants it in. Canaries live only in SQLite, never in a committed file.
 // report = { target, kind:"url|folder", score, findings[], scannedAt, files, bytes, duration, notes? }
+```
+
+```go
+// internal/tripwire — canaries, the source patch that plants them, and the decoder
+type Canary struct{ Value, Kind, Where string; Created time.Time }
+func Generate(app store.App, n int) []Canary                      // shaped from the app's own naming
+func List(ctx, st *store.Store, appID int64) ([]Canary, error)    // what Witness and Maze take
+func Preview(app store.App, cans []Canary) (Patch, error)          // reviewable diff, writes nothing
+func Apply(app store.App, cans []Canary) (Patch, error)            // writes it; 409 when already planted
+func ApplyOnBranch(app store.App, cans []Canary) (Patch, string, string, error)
+func DiffHash(diff string) string                                  // SHA-256 of a previewed diff
+func ListForDecode(ctx, st, appID) ([]Canary, error)               // active + retired marks
+func Decode(in io.Reader, canaries []string, ledger string) (Decoded, error)   // text, JSON or HAR
+func DecodePath(p string, canaries []string, ledger string) (Decoded, error)   // file or folder walk
+// Decoded = { hits:[Hit], sessions:[SessionMatch], candidates?:[SessionMatch], skipped?:[string] }
+// Hit = { canary, kind, mark?, where }  // where is "input" or "file:line"; mark is 8 chars [A-Z2-7]
+// SessionMatch = { session, evidence[] }  // "mark BM-7741-Q-K3PZ8XYW", "key order of {..} records"
+// Key-order evidence needs >= 6 keys, exactly one ledger session and a non-sorted order; anything
+// else is a candidate. A replaced canary set stays in the store retired, so old marks still decode.
+// CLI: sentinel-vantage tripwire decode <file|dir|-> prints Decoded JSON; warns on a skipped file
 ```
 
 ```go
@@ -237,6 +274,14 @@ budget:
   records_per_ip_day: 800        # distinct records across an IP's sessions per rolling 24 h;
                                  #   the page that would cross it is withheld and the address is
                                  #   pinned L3 for data ("ip_budget") until the window clears
+
+# Tripwire's watermark ledger. Every session's JSON record key order (record objects of >= 6
+# keys only), and every decoy row's 8-character [A-Z2-7] mark, is appended to this JSONL file
+# once per session; `tripwire decode` reads it to tie pasted text, a HAR or a folder back to the
+# session that received it. The core does not read this file, so a YAML-only override must also
+# be exported as PERIMETER_TRIPWIRE_LEDGER or the core keeps decoding the default path.
+tripwire:
+  ledger: ~/.local/share/sentinel/tripwire-ledger.jsonl   # PERIMETER_TRIPWIRE_LEDGER overrides it
 
 # A record is one element of a proxied data response's record array: the largest array among the
 # value's fields, descended through nested objects up to three levels (Tradequote's

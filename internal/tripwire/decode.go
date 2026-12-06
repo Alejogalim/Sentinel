@@ -1,0 +1,459 @@
+package tripwire
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// Hit is one canary found in decoded input. Mark is the per-session suffix when
+// the value was served with one (a decoy row's "<canary>-<mark>"), and Where is
+// the file:line for a folder walk or "input" for pasted text.
+type Hit struct {
+	Canary string `json:"canary"`
+	Kind   string `json:"kind"`
+	Mark   string `json:"mark,omitempty"`
+	Where  string `json:"where"`
+}
+
+// SessionMatch is a session the input can be tied to, with the evidence that
+// does it: a mark served on a decoy row, or the key order of a record shape.
+type SessionMatch struct {
+	Session  string   `json:"session"`
+	Evidence []string `json:"evidence"`
+}
+
+// Decoded is what Decode returns: what was found, and which session it came
+// from. A hit with no session is still evidence of copying; the session is what
+// makes it provable. Candidates are sessions the watermark only suggests - an
+// ambiguous mark or key order - and are never asserted as fact.
+type Decoded struct {
+	Hits       []Hit          `json:"hits"`
+	Sessions   []SessionMatch `json:"sessions"`
+	Candidates []SessionMatch `json:"candidates,omitempty"`
+	Skipped    []string       `json:"skipped,omitempty"`
+}
+
+// maxDecodeBytes bounds one file the folder walk reads. A clone's bundle or a
+// saved HAR is small; a larger file is reported rather than silently truncated.
+const maxDecodeBytes = 8 << 20
+
+// markLen is the length of the per-session suffix Perimeter appends to a decoy
+// row's canary: base32 of HMAC(secret, "mark|session"), so [A-Z2-7].
+const markLen = 8
+
+// minOrderKeys is the smallest record object whose key order the ledger records.
+// Below it the factorial is small enough that a coincidental order says nothing.
+const minOrderKeys = 6
+
+// Decode scans input - pasted text, a JSON body, a HAR archive, or a folder -
+// for canary values and for the watermarks that name a session.
+//
+// canaries are the values to look for. ledger is the Perimeter watermark ledger
+// (JSONL); without one, marks and key orders cannot be attributed, and the hits
+// stand alone.
+func Decode(input io.Reader, canaries []string, ledger string) (Decoded, error) {
+	if input == nil {
+		return Decoded{}, errors.New("tripwire: no input to decode")
+	}
+	body, err := readCapped(input, "input")
+	if err != nil {
+		return Decoded{}, err
+	}
+	led, err := readLedger(ledger)
+	if err != nil {
+		return Decoded{}, err
+	}
+	return decodeBody(body, "input", canaries, led), nil
+}
+
+// readCapped reads one body, refusing rather than truncating it when it is
+// larger than maxDecodeBytes. A silently short read would turn a large HAR into
+// a clean "no hits", which is the one answer a decoder must never invent.
+func readCapped(input io.Reader, where string) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(input, maxDecodeBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("tripwire: read %s: %w", where, err)
+	}
+	if len(body) > maxDecodeBytes {
+		return nil, fmt.Errorf("tripwire: %s is larger than %d MiB; save the response bodies or split the input", where, maxDecodeBytes>>20)
+	}
+	return body, nil
+}
+
+// DecodePath decodes a file or a directory. A directory is walked for text and
+// JSON files, skipping build output and dependencies: a clone's dist/ is where
+// the marks ended up, so it is included, while node_modules is not ours to
+// proof-read.
+func DecodePath(p string, canaries []string, ledger string) (Decoded, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return Decoded{}, fmt.Errorf("tripwire: %s: %w", p, err)
+	}
+	if !st.IsDir() {
+		f, err := os.Open(p)
+		if err != nil {
+			return Decoded{}, fmt.Errorf("tripwire: %s: %w", p, err)
+		}
+		defer f.Close()
+		body, err := readCapped(f, p)
+		if err != nil {
+			return Decoded{}, err
+		}
+		led, err := readLedger(ledger)
+		if err != nil {
+			return Decoded{}, err
+		}
+		return decodeBody(body, p, canaries, led), nil
+	}
+
+	led, err := readLedger(ledger)
+	if err != nil {
+		return Decoded{}, err
+	}
+	var out Decoded
+	err = filepath.WalkDir(p, func(fp string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if fp != p && skipDecodeDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(p, fp)
+		rel = filepath.ToSlash(rel)
+		if relErr != nil {
+			rel = fp
+		}
+		if info.Size() > maxDecodeBytes {
+			// A huge file is named, not silently treated as clean: a clone's
+			// bundle that is skipped would otherwise decode to "no hits".
+			out.Skipped = append(out.Skipped, rel)
+			return nil
+		}
+		body, err := os.ReadFile(fp)
+		if err != nil || isBinary(body) {
+			return nil
+		}
+		got := decodeBody(body, rel, canaries, led)
+		out.Hits = append(out.Hits, got.Hits...)
+		out.Sessions = mergeSessions(out.Sessions, got.Sessions)
+		out.Candidates = mergeSessions(out.Candidates, got.Candidates)
+		return nil
+	})
+	if err != nil {
+		return Decoded{}, fmt.Errorf("tripwire: walk %s: %w", p, err)
+	}
+	return finish(out), nil
+}
+
+// skipDecodeDir names folders a folder walk does not read. Build output is
+// included on purpose - a clone's dist/ is where the marks ended up - while
+// dependencies and VCS metadata are not ours to proof-read.
+func skipDecodeDir(name string) bool {
+	switch name {
+	case "node_modules", ".git", "vendor":
+		return true
+	}
+	return false
+}
+
+// isBinary reports a file with a NUL byte in its first block, which no JSON,
+// HAR or text body we care about has.
+func isBinary(b []byte) bool {
+	if len(b) > 512 {
+		b = b[:512]
+	}
+	return bytes.IndexByte(b, 0) >= 0
+}
+
+// decodeBody is the per-body scan: canary strings first, then session evidence.
+func decodeBody(body []byte, where string, canaries []string, orders ledgerView) Decoded {
+	want := normaliseCanaries(canaries)
+	out := Decoded{}
+	text := string(body)
+
+	for _, c := range want {
+		for _, at := range findHits(text, c.value) {
+			hit := Hit{Canary: c.value, Kind: c.kind, Where: where}
+			if at.mark != "" {
+				hit.Mark = at.mark
+				label := "mark " + c.value + "-" + at.mark
+				sessions := orders.byMark[at.mark]
+				switch {
+				case len(sessions) == 1:
+					out.Sessions = mergeSessions(out.Sessions, []SessionMatch{{
+						Session: sessions[0], Evidence: []string{label},
+					}})
+				case len(sessions) > 1: // ambiguous: report candidates, never a guessed session
+					label += " (ambiguous: " + strings.Join(sessions, ", ") + ")"
+					for _, s := range sessions {
+						out.Candidates = mergeSessions(out.Candidates, []SessionMatch{{
+							Session: s, Evidence: []string{label},
+						}})
+					}
+				}
+			}
+			if where != "input" && at.line > 0 {
+				hit.Where = fmt.Sprintf("%s:%d", where, at.line)
+			}
+			out.Hits = append(out.Hits, hit)
+		}
+	}
+
+	// Key order evidence: every JSON object with a shape the ledger knows.
+	if len(orders.byShape) > 0 {
+		observeKeyOrder(body, orders, &out)
+	}
+	return finish(out)
+}
+
+// wanted is one canary prepared for matching.
+type wanted struct {
+	value string
+	kind  string
+}
+
+// normaliseCanaries drops blanks and de-duplicates, keeping the first kind seen
+// for a value.
+func normaliseCanaries(canaries []string) []wanted {
+	seen := map[string]bool{}
+	out := make([]wanted, 0, len(canaries))
+	for _, raw := range canaries {
+		c := strings.TrimSpace(raw)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		out = append(out, wanted{value: c, kind: kindOf(c)})
+	}
+	return out
+}
+
+// kindOf infers a canary's shape from the value itself, so a decoder given bare
+// strings still labels its hits.
+func kindOf(v string) string {
+	switch {
+	case strings.HasPrefix(v, "SKU "):
+		return "sku"
+	case strings.HasPrefix(v, "/"):
+		return "endpoint"
+	case strings.ContainsAny(v, "-0123456789") && !strings.ContainsAny(v, "/.") && looksLikeSKU(v):
+		return "sku"
+	case v != "" && v[0] >= 'a' && v[0] <= 'z':
+		return "function"
+	default:
+		return "field"
+	}
+}
+
+// looksLikeSKU matches the "<PFX>-<digits>-<letter>" shape Generate emits.
+func looksLikeSKU(v string) bool {
+	parts := strings.Split(v, "-")
+	if len(parts) != 3 {
+		return false
+	}
+	if len(parts[0]) < 2 || len(parts[2]) != 1 {
+		return false
+	}
+	for _, r := range parts[1] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// hitMark is where one canary occurred and what suffix travelled with it.
+type hitMark struct {
+	line int
+	mark string
+}
+
+// findHits locates every occurrence of value in text. An occurrence directly
+// followed by "-MARK8" (the decoy row suffix) reports the mark too.
+func findHits(text, value string) []hitMark {
+	var out []hitMark
+	at := 0
+	for {
+		i := strings.Index(text[at:], value)
+		if i < 0 {
+			return out
+		}
+		pos := at + i
+		at = pos + len(value)
+		// A longer identifier that merely contains this one is not a hit: the
+		// mark has to stand alone.
+		if pos > 0 && isIdentRune(rune(text[pos-1])) {
+			continue
+		}
+		rest := text[at:]
+		if len(rest) > 0 && isIdentRune(rune(rest[0])) {
+			continue
+		}
+		out = append(out, hitMark{line: 1 + strings.Count(text[:pos], "\n"), mark: markAfter(rest)})
+	}
+}
+
+// markAfter reads a "-MARK" suffix, where MARK is the 8-character base32 tail
+// Perimeter appends to a decoy row's canary: "<canary>-<MARK8>".
+func markAfter(rest string) string {
+	if len(rest) < markLen+1 || rest[0] != '-' {
+		return ""
+	}
+	for i := 1; i <= markLen; i++ {
+		c := rest[i]
+		if !(c >= 'A' && c <= 'Z') && !(c >= '2' && c <= '7') {
+			return ""
+		}
+	}
+	if len(rest) > markLen+1 && isIdentRune(rune(rest[markLen+1])) {
+		return ""
+	}
+	return rest[1 : markLen+1]
+}
+
+func isIdentRune(r rune) bool {
+	return r == '_' || (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
+}
+
+// mergeSessions unions two session lists, merging evidence for the same id.
+func mergeSessions(a, b []SessionMatch) []SessionMatch {
+	index := map[string]int{}
+	for i, s := range a {
+		index[s.Session] = i
+	}
+	for _, s := range b {
+		if i, ok := index[s.Session]; ok {
+			for _, e := range s.Evidence {
+				a[i].Evidence = appendUnique(a[i].Evidence, e)
+			}
+			continue
+		}
+		index[s.Session] = len(a)
+		a = append(a, s)
+	}
+	return a
+}
+
+// finish de-duplicates hits and sorts everything, so two runs over the same
+// input print the same report. A session named by a mark is asserted, so it is
+// not also left among the candidates.
+func finish(d Decoded) Decoded {
+	seen := map[string]bool{}
+	hits := make([]Hit, 0, len(d.Hits))
+	for _, h := range d.Hits {
+		key := h.Canary + "\x00" + h.Mark + "\x00" + h.Where
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		hits = append(hits, h)
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].Where != hits[j].Where {
+			return hits[i].Where < hits[j].Where
+		}
+		return hits[i].Canary < hits[j].Canary
+	})
+	sort.SliceStable(d.Sessions, func(i, j int) bool { return d.Sessions[i].Session < d.Sessions[j].Session })
+
+	asserted := make(map[string]bool, len(d.Sessions))
+	for _, s := range d.Sessions {
+		asserted[s.Session] = true
+	}
+	candidates := d.Candidates[:0]
+	for _, s := range d.Candidates {
+		if !asserted[s.Session] {
+			candidates = append(candidates, s)
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].Session < candidates[j].Session })
+	sort.Strings(d.Skipped)
+
+	if hits == nil {
+		hits = []Hit{}
+	}
+	if d.Sessions == nil {
+		d.Sessions = []SessionMatch{}
+	}
+	return Decoded{Hits: hits, Sessions: d.Sessions, Candidates: candidates, Skipped: d.Skipped}
+}
+
+// ledgerView is the parsed watermark ledger: the sessions each mark names, and
+// the key order each session used for a record shape.
+type ledgerView struct {
+	byMark  map[string][]string // mark -> sessions that served it
+	byShape map[string][]ledgerOrder
+}
+
+// ledgerOrder is one "order" line: which session emitted which order.
+type ledgerOrder struct {
+	session string
+	order   []string
+}
+
+// readLedger parses the JSONL ledger. A missing file is not an error: a machine
+// that never served a flagged session has no watermarks to attribute.
+func readLedger(path string) (ledgerView, error) {
+	out := ledgerView{byMark: map[string][]string{}, byShape: map[string][]ledgerOrder{}}
+	if strings.TrimSpace(path) == "" {
+		return out, nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		return out, fmt.Errorf("tripwire: ledger: %w", err)
+	}
+	for _, raw := range bytes.Split(body, []byte("\n")) {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		var line struct {
+			Session string   `json:"session"`
+			Type    string   `json:"type"`
+			Shape   string   `json:"shape"`
+			Order   []string `json:"order"`
+			Mark    string   `json:"mark"`
+		}
+		if json.Unmarshal(raw, &line) != nil || line.Session == "" {
+			continue
+		}
+		switch line.Type {
+		case "mark":
+			if line.Mark != "" {
+				out.byMark[line.Mark] = appendUnique(out.byMark[line.Mark], line.Session)
+			}
+		case "order":
+			if line.Shape != "" && len(line.Order) >= minOrderKeys {
+				out.byShape[line.Shape] = appendUniqueOrder(out.byShape[line.Shape], ledgerOrder{session: line.Session, order: line.Order})
+			}
+		}
+	}
+	return out, nil
+}
+
+// appendUniqueOrder keeps one order per session per shape, since the ledger
+// writes each once but a hand-edited or appended file may repeat it.
+func appendUniqueOrder(xs []ledgerOrder, o ledgerOrder) []ledgerOrder {
+	for _, x := range xs {
+		if x.session == o.session {
+			return xs
+		}
+	}
+	return append(xs, o)
+}

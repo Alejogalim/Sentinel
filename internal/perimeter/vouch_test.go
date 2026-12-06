@@ -332,6 +332,7 @@ func TestVerifiedClientBypassesRecordBudget(t *testing.T) {
 	cfg.Upstream = upstream.URL
 	cfg.VouchPub = path
 	cfg.Budget.RecordsPerIPDay = 10 // the export is far past this on its own
+	cfg.Tripwire.Ledger = ""        // keep the shared test run off the developer's ledger
 	gw, err := NewGateway(cfg, DefaultModel(), NewKeyer([]byte("test-secret")), events.NewBus(), StubBundle(), nil)
 	if err != nil {
 		t.Fatalf("gateway: %v", err)

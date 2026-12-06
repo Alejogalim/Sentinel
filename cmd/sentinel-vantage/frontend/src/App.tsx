@@ -8,6 +8,7 @@ import { FeatureScreen } from './screens/features'
 import { Dragnet } from './screens/Dragnet'
 import { Maze } from './screens/Maze'
 import { Overclock } from './screens/Overclock'
+import { Tripwire } from './screens/Tripwire'
 import { Witness } from './screens/Witness'
 import Monitor from './screens/Monitor'
 import { Settings } from './screens/Settings'
@@ -226,6 +227,7 @@ export default function App() {
               {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
               {screen === 'maze' && <Maze apps={apps} status={core.status} />}
               {screen === 'witness' && <Witness apps={apps} status={core.status} />}
+              {screen === 'tripwire' && <Tripwire apps={apps} status={core.status} />}
               {screen === 'perimeter' && <Monitor status={core.status} />}
               {screen === 'overclock' && <Overclock status={core.status} />}
               {screen === 'settings' && (
@@ -243,6 +245,7 @@ export default function App() {
                 screen !== 'dragnet' &&
                 screen !== 'maze' &&
                 screen !== 'witness' &&
+                screen !== 'tripwire' &&
                 screen !== 'perimeter' &&
                 screen !== 'overclock' && <FeatureScreen screenKey={screen} />}
             </motion.div>
