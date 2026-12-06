@@ -89,6 +89,18 @@ func (g *vouchGate) allow(r *http.Request) bool {
 	if pub == nil {
 		return true
 	}
+	return g.verified(r)
+}
+
+// verified reports whether r carries a valid verified-client token. The gate
+// uses it to tell "a known customer asked" from "a stranger asked": the
+// anti-copy budgets exist to stop a copier, so a verified client must not then
+// be refused the very data the tier grants it.
+func (g *vouchGate) verified(r *http.Request) bool {
+	pub := g.publicKey(time.Now())
+	if pub == nil {
+		return false
+	}
 	c, err := r.Cookie(VouchCookie)
 	if err != nil {
 		return false

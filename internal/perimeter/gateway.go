@@ -123,6 +123,7 @@ type reqInfo struct {
 	path       string // normalized request path
 	asset      bool   // static asset by extension
 	cookieless bool   // the request carried no valid session cookie
+	verified   bool   // the request carried a valid verified-client token
 }
 
 // session is one tracked client session.
@@ -308,10 +309,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Vouch: one endpoint needs a verified-client token. The gate answers before
 	// scoring and before the upstream, so a refused request touches neither.
+	// A verified client is a known customer rather than a suspected copier, so
+	// the budgets below must not then refuse it the data the tier just granted
+	// (the bulk export is by design far past the per-address record budget).
 	if g.vouch != nil && g.vouch.guards(r.URL.Path) && !g.vouch.allow(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": vouchDenied})
 		return
 	}
+	verified := g.vouch != nil && g.vouch.verified(r)
 
 	// Honest files reach everyone at every level, unscored.
 	if r.Method == http.MethodGet {
@@ -381,7 +386,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// A client that never returns its cookie is a fresh session every request; once an IP
 	// floods that way, every new session it opens starts up the ladder.
 	flood := 0
-	if cookieless && !asset {
+	if cookieless && !asset && !verified {
 		flood = g.noteCookieless(ip, now)
 	}
 
@@ -389,7 +394,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// so a client claiming a document on a JSON fetch is counted like any other. A claimed
 	// data request past the cap is refused here; a claimed document is proxied and refused at
 	// response time if the upstream answers with anything but HTML.
-	if cookieless && !asset && !isDocumentNavigation(r) && !isHealthPath(norm) && cfg.Budget.CookielessDataPer10m > 0 {
+	if cookieless && !asset && !verified && !isDocumentNavigation(r) && !isHealthPath(norm) && cfg.Budget.CookielessDataPer10m > 0 {
 		if n := g.cookielessDataCount(ip, now); n >= cfg.Budget.CookielessDataPer10m {
 			g.blockedAdd(1)
 			reason := fmt.Sprintf("%s: %d cookie-less data responses to this address in 10m", signalCookielessFlood, n)
@@ -415,7 +420,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ua:         r.UserAgent(),
 		cookieless: flood,
 	}
-	if limit := cfg.Budget.RecordsPerIPDay; limit > 0 && g.ipPinned(ip, now) {
+	if limit := cfg.Budget.RecordsPerIPDay; limit > 0 && !verified && g.ipPinned(ip, now) {
 		facts.ipPinned = true
 		// One ladder event per pin, not one per refused request: the feed would drown.
 		if g.announcePin(ip) {
@@ -458,7 +463,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// At level 3 a data request is held, then refused: no upstream bytes ever reach it.
 	// Documents, assets, the beacon and health paths still work; a document claim that
 	// turns out to be JSON is withheld by modify (the headers are not trusted).
-	if obs.level >= 3 && cfg.Ladder.Tarpit && isDataRequest(r, asset, norm) {
+	if obs.level >= 3 && cfg.Ladder.Tarpit && !verified && isDataRequest(r, asset, norm) {
 		g.tarpit(w, r, id, obs.risk, obs.level)
 		return
 	}
@@ -470,6 +475,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path:       norm,
 		asset:      asset,
 		cookieless: cookieless,
+		verified:   verified,
 	})
 	g.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
@@ -1234,7 +1240,9 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// The level, the pin and the cookie-less cap are decided before anything else in the body
 	// path: every non-HTML, non-asset 200 is withheld, and a body over maxInspectBody must
 	// not slip past the decision.
-	if (info.level >= 3 && cfg.Ladder.Tarpit) || (cfg.Budget.RecordsPerIPDay > 0 && g.ipPinned(info.ip, now)) {
+	// A verified client's data is what the tier buys, so it is counted but never
+	// withheld; every other caller is held to the level and address budgets.
+	if !info.verified && ((info.level >= 3 && cfg.Ladder.Tarpit) || (cfg.Budget.RecordsPerIPDay > 0 && g.ipPinned(info.ip, now))) {
 		reason := "level 3: data response withheld"
 		if info.level < 3 {
 			reason = fmt.Sprintf("ip_budget: %d distinct records to this address in 24h", g.ipRecordCount(info.ip, now))
@@ -1247,7 +1255,7 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// A cookie-less response that is not HTML is a data response, whatever the request
 	// claimed: past the cap it is withheld here, and the next request from the address is
 	// refused before any upstream call.
-	if info.cookieless {
+	if info.cookieless && !info.verified {
 		if limit := cfg.Budget.CookielessDataPer10m; limit > 0 {
 			if n := g.cookielessDataCount(info.ip, now); n >= limit {
 				g.blockedAdd(1)
@@ -1284,7 +1292,7 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// The address budget withholds a response that would take it past its rolling day: the
 	// copier never receives the page that crosses 800 records, and every later data request
 	// from the address is refused until the window clears.
-	if limit := cfg.Budget.RecordsPerIPDay; g.ipWouldExceed(info.ip, hashes, limit, now) {
+	if limit := cfg.Budget.RecordsPerIPDay; !info.verified && g.ipWouldExceed(info.ip, hashes, limit, now) {
 		g.pinIPData(info.ip, now)
 		g.blockedAdd(1)
 		g.publish(events.Event{TS: now, Session: info.id, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: 3,

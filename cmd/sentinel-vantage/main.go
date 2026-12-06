@@ -26,6 +26,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "maze" {
 		os.Exit(runMazeCLI(os.Args[2:]))
 	}
+	// `sentinel-vantage core` serves the same API and the same built UI as the
+	// window, with no window: the screens are designed to work in a Chromium tab
+	// too, and the e2e harness needs the core without a desktop session.
+	if len(os.Args) > 1 && os.Args[1] == "core" {
+		os.Exit(runCore())
+	}
 
 	st, err := store.Open(store.DefaultPath())
 	if err != nil {

@@ -289,3 +289,64 @@ The services were running builds older than the source (Tradequote from Dec 5, P
 - The script's "Tradequote serves export upstream" check was wrong (it treated the honest 403 as "endpoint missing"); it now distinguishes 404 from 403 and mints a real token to check the 200.
 
 **Result: 33 PASS · 0 FAIL · 1 SKIP** (only "witness bundle on disk", which is by design: bundles live in SQLite).
+
+---
+
+## Re-run on `lead/integrate` after the integration fixes (2026-12-06, 11:32 UTC)
+
+The merge's run reported **15 PASS · 6 FAIL · 12 SKIP** and attributed every
+failure to the environment. Checked one by one, only part of that was true: the
+environment was missing (no vault, no core, no licence key), but two of the
+failures were real code regressions and one was a real integration bug.
+
+### What was actually wrong
+
+| Failure | Root cause | Fix |
+|---|---|---|
+| T1 StudyForge URL scan: 10 findings, score 0 | Not a bug in the URL scan (it gave 23/5 on `main` and `teammate/vouch` too). The 10 was the **folder** scan, which the merge had left counting `dist/` as well as `src/` after `shouldSkipDir` lost its build-dir case and the walk lost `configFindings`. | `internal/dragnet`: restored the build-output skip and the config rule. StudyForge folder scan is back to **17/100, 7 findings**. |
+| T6 verified session gets 200 → 429 | **Real integration bug.** The Vouch gate let a verified client through, then the anti-copy record budget refused the bulk export it had just authorised: 2000 records is far past `records_per_ip_day` (800). | A verified token now exempts the request from the cookie-less and per-address record budgets and from the level-3 tarpit: it is counted, never withheld. `internal/perimeter/vouch.go` gains `verified()`; `TestVerifiedClientBypassesRecordBudget` covers it. |
+| T3/T0 429 "slow down" on later checks | **Real harness bug.** That same export pins 127.0.0.1 at level 3 for a rolling 24 h, so the harness poisoned its own next run. | `scripts/e2e.sh` now calls `POST /sessions/{id}/reset?scope=ip` on every session at start and after the export, using the documented admin route. |
+| T4 SKIP ×4 | The licence signing key was gone (`~/.config/sentinel/license.key`), so Nucleus answered 503. | Generated a new key and rotated the embedded public half in `internal/overclock/pubkey.go` (public by design; no licence had been issued to a real install). |
+| T5 hasKey=false | The core was started without the `.env` variables. | Core now started with `SENTINEL_AI_*` exported; `hasKey=true provider=cloud model=deepseek/deepseek-v4.1-flash`. |
+| T5 Vantage SPA on :34115 | `wails dev` needs a desktop window. | The built UI is served on :34115 by `vite preview`; the check is real (200, `<title>Sentinel Vantage</title>`) but it is not the wails dev window. |
+| No core on :7710 at all | The core only started inside the Wails window. | New `sentinel-vantage core` subcommand: same router, same UI, no window (the L0 design already promises the screens work in a Chromium tab). |
+
+### Per-check result, before → after
+
+| Check | Merge run | After fixes |
+|---|---|---|
+| T0 core health | PASS | PASS |
+| T0 apps listed | PASS | PASS |
+| T0 Tradequote SPA via :8000 | FAIL (429) | PASS |
+| T0 quote created through Perimeter | FAIL | PASS |
+| T0 StudyForge on :5174 | PASS | PASS |
+| T1 StudyForge URL scan | FAIL (10 findings) | PASS (23/100, 5) |
+| T1 Tradequote folder scan | FAIL | PASS (60/100, 4) |
+| T1 fix preview returns a diff | SKIP | PASS |
+| T2 snapshot exists / verify / parses | FAIL, SKIP, SKIP | PASS, PASS, PASS |
+| T2 bundle on disk | SKIP | SKIP (by design: bundles live in SQLite) |
+| T3 bundle signed / loaded / linter | FAIL, SKIP, PASS | PASS, PASS, PASS |
+| T3 session reaches level ≥ 2 | PASS | PASS |
+| T3 decoy + canary at that level | SKIP | PASS |
+| T3 live: new session never sees a canary | FAIL | PASS |
+| T3 fresh build: first ask stays level 1 | PASS | PASS |
+| T4 licence: plan, issue, unlock, status, lock | PASS, SKIP×4 | PASS ×5 |
+| T5 settings AI shape | FAIL | PASS |
+| T5 Vantage SPA on :34115 | FAIL | PASS |
+| T6 running Perimeter gates export | SKIP → (now live) | PASS |
+| T6 Tradequote serves export upstream | SKIP | PASS |
+| T6 verified session gets 200 | SKIP | PASS (200, 2000 materials) |
+| T6 gate: no/bad/expired token → 403 | PASS, PASS, PASS | PASS ×3 |
+| T6 gate: valid token → 200 upstream | FAIL | PASS |
+| T6 gate: /api/materials untouched | FAIL | PASS |
+
+**Result: 33 PASS · 0 FAIL · 1 SKIP** (`bash scripts/e2e.sh`; exit 0). The single
+SKIP is the on-disk witness bundle, which the product does not write by design.
+
+### Environment brought up for the run
+
+core `:7710` (`sentinel-vantage core`, AI env from `.env`), Perimeter `:18000`
+(admin `:18001`, Maze bundle loaded), Nucleus `:7700`, Tradequote `:8080`
+(rebuilt from the merged tree, so `/api/materials/export` exists), StudyForge
+`:5174`, Vantage UI `:34115`. The vault was recreated: four apps, a signed Maze
+bundle, a Vouch key and a witness snapshot with `tsa=true rekor=true`.

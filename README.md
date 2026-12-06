@@ -21,3 +21,7 @@ Linux: gtk3, webkit2gtk-4.1, gcc, pkg-config (Arch: `sudo pacman -S gtk3 webkit2
 
 Commands: `make dev` (Tradequote + Perimeter :8000/:7701 + Nucleus :7700 + Vantage, Ctrl+C stops all),
 `make build` (binaries in `bin/`; on macOS Vantage is `bin/Sentinel Vantage.app`), `make test`.
+
+Headless: `sentinel-vantage core` serves the same API and UI on `:7710` with no
+window (what `scripts/e2e.sh` talks to); `witness verify` and `maze verify` are
+the other headless commands.

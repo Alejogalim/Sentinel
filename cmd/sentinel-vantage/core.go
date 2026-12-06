@@ -1133,12 +1133,17 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	return mux
 }
 
+// coreAddr is the address the core binds: $SENTINEL_CORE_ADDR or the default.
+func coreAddr() string {
+	if addr := os.Getenv("SENTINEL_CORE_ADDR"); addr != "" {
+		return addr
+	}
+	return defaultCoreAddr
+}
+
 // startCore serves the Vantage core API and the built UI on $SENTINEL_CORE_ADDR (default "127.0.0.1:7710"). It returns once listening; serve errors are logged.
 func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error) {
-	addr := os.Getenv("SENTINEL_CORE_ADDR")
-	if addr == "" {
-		addr = defaultCoreAddr
-	}
+	addr := coreAddr()
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("vantage: core: invalid addr %q: %w", addr, err)

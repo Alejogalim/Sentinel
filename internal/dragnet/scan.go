@@ -579,6 +579,12 @@ func shouldSkipDir(name, rel string, ignore func(string) bool) bool {
 	switch name {
 	case ".git", "node_modules", "vendor", ".venv", "venv", "__pycache__", ".idea", ".vscode":
 		return true
+	// Build output is generated from the source we are about to scan. Counting
+	// it twice inflates the score with copies of the same leak and offers fixes
+	// that the next build would simply undo. The URL scan is what reports the
+	// shipped bundle.
+	case "dist", "build", "out", "coverage", ".next", ".nuxt", ".output":
+		return true
 	}
 	return ignore(rel + "/")
 }

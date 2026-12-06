@@ -30,3 +30,21 @@ The protected endpoint returns 403 without a verified passkey session and 200 wi
 **Not built:** the optional desktop slice (Go check for debugger/injected modules/self-hash → signed verdict). It needs a sample desktop app and remote-attestation caveats that do not fit this build; the plan calls it optional.
 
 **Environment notes:** Tradequote keeps credentials **in memory**, so an API restart forgets enrolments (expected for the demo). Credentials are never logged.
+
+### Dec 6 — integration: the tier must survive Perimeter's own budgets
+
+The merge that first ran this end to end found a real bug: a verified client
+passed the gate and was then refused **429 "slow down"** by Perimeter's
+per-address record budget. The bulk export is 2000 records; `records_per_ip_day`
+is 800 at level 3, so the tier could never actually deliver what it gates.
+
+Fixed in `internal/perimeter/gateway.go`: a request carrying a valid
+`snt_vouch` token is exempt from the cookie-less counters, the per-address
+record budget and the level-3 tarpit. Its records are still counted (a verified
+client is not invisible), just never withheld from it. `vouchGate.verified()`
+is the one predicate, and `TestVerifiedClientBypassesRecordBudget` asserts a
+200 with the full body past a budget of 10.
+
+Side effect worth knowing: that 2000-record response pins the address at level 3
+for the next 24 hours, so the e2e harness now resets the address
+(`POST /sessions/{id}/reset?scope=ip`) before and after the check.

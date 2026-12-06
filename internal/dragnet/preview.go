@@ -96,6 +96,9 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 		found := analyzeText(string(body), kindOf(rel), func(line int) Location {
 			return Location{File: filepath.ToSlash(rel), Line: line}
 		})
+		found = append(found, configFindings(rel, string(body), func(line int) Location {
+			return Location{File: filepath.ToSlash(rel), Line: line}
+		})...)
 		// Build output is regenerated, so patching it would be a lie: the next
 		// build restores the leak. The fix belongs in the source that produced it.
 		if isBuildOutput(rel) {

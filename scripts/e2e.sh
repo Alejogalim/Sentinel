@@ -77,6 +77,21 @@ trap cleanup EXIT
 
 app_id() { get "$CORE/api/apps" 5 | jq -r --arg n "$1" '.[] | select(.name == $n) | .id' | head -1; }
 
+# reset_address forgets this machine's address-level copy budgets on Perimeter:
+# its rolling 24-hour record window and the cookie-less counters. Without it the
+# harness poisons itself — T6's verified export legitimately pulls the whole
+# catalogue (2000 records, far past records_per_ip_day), which pins 127.0.0.1 at
+# level 3 for a day and makes every later run fail on 429s. The admin route is
+# the documented one (POST /sessions/{id}/reset?scope=ip).
+reset_address() {
+	[ "$(code "$ADMIN/healthz" 2)" = "200" ] || return
+	local ids
+	ids=$(get "$ADMIN/sessions" 5 | jq -r '.sessions[].id' 2>/dev/null)
+	for id in $ids; do
+		curl -s -m 5 -o /dev/null -X POST "$ADMIN/sessions/$id/reset?scope=ip"
+	done
+}
+
 # start_throwaway builds this tree and runs it on 127.0.0.1:8099 against the
 # running app, the real Maze bundle and a temporary Vouch key. It answers two
 # questions the long-running :8000 process cannot: does the current source still
@@ -142,6 +157,8 @@ printf 'tradequote %s · studyforge %s · vantage ui %s\n' "$TRADEQUOTE" "$STUDY
 
 # ---------------------------------------------------------------- T0
 section "T0 — demo apps + shell"
+
+reset_address  # a previous run's export may have pinned this address
 
 health=$(get "$CORE/api/health" 5)
 if [ "$(printf '%s' "$health" | jq -r '.ok // false' 2>/dev/null)" = "true" ]; then
@@ -513,6 +530,8 @@ if [ -f "$HOME/.local/share/sentinel/vouch.key" ]; then
 		verified_code=$(curl -s -m 10 -A "$UA_HONEST" -o /tmp/e2e-vouch.json -w '%{http_code}' 			-H "Cookie: snt_vouch=$token" "$TRADEQUOTE/api/materials/export")
 		verified_n=$(jq -r '.materials | length' /tmp/e2e-vouch.json 2>/dev/null || echo 0)
 		verdict "T6 verified session gets 200" "200 2000" "$verified_code $verified_n"
+		# That export delivered the whole catalogue; leave the address as we found it.
+		reset_address
 	else
 		skip "T6 verified session gets 200" "could not mint a token with the vouch key"
 	fi

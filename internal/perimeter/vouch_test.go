@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Alejogalim/sentinel/internal/events"
 )
 
 // vouchKeyPair writes a fresh Ed25519 public key as PEM and returns it with its
@@ -305,5 +309,44 @@ func TestVouchConfigToggle(t *testing.T) {
 	}
 	if cfg.VouchPub != DefaultVouchPub() {
 		t.Fatalf("default vouch_pub %q, want %q", cfg.VouchPub, DefaultVouchPub())
+	}
+}
+
+// A verified client must not be refused by the anti-copy budgets it was just
+// exempted from: the bulk export is by design thousands of records, far past
+// the per-address daily budget, and the gate's whole point is that a known
+// customer may have it.
+func TestVerifiedClientBypassesRecordBudget(t *testing.T) {
+	_, priv, path := vouchKeyPair(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		items := make([]string, 200)
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"sku":"SKU-%03d","name":"item"}`, i)
+		}
+		io.WriteString(w, `{"materials":[`+strings.Join(items, ",")+`]}`)
+	}))
+	defer upstream.Close()
+
+	cfg := DefaultConfig()
+	cfg.Upstream = upstream.URL
+	cfg.VouchPub = path
+	cfg.Budget.RecordsPerIPDay = 10 // the export is far past this on its own
+	gw, err := NewGateway(cfg, DefaultModel(), NewKeyer([]byte("test-secret")), events.NewBus(), StubBundle(), nil)
+	if err != nil {
+		t.Fatalf("gateway: %v", err)
+	}
+	gw.vouch.publicKey(time.Now()) // load the key now, not on the first request
+
+	token := vouchToken(t, priv, liveClaims())
+	req := httptest.NewRequest(http.MethodGet, VouchPath, nil)
+	req.AddCookie(&http.Cookie{Name: VouchCookie, Value: token})
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("verified export -> %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "SKU-199") {
+		t.Fatalf("export body truncated: %d bytes", rec.Body.Len())
 	}
 }
