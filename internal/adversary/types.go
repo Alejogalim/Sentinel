@@ -67,6 +67,38 @@ const (
 	CatDebug     Category = "debug_artifact"
 )
 
+// CategoryDepth is the shallowest mode that can observe a category when no
+// stage recorded one: 0 standard, 1 deep, 2 intrusive. A run can only retire a
+// finding it was capable of seeing, so this is what keeps a standard scan from
+// calling a deep finding "fixed".
+//
+// Category is a coarse proxy: the boolean-SQL probe is deep but reports itself
+// as CatInjection, which a standard run can also produce. Every finding
+// therefore carries the depth of the stage that produced it (see sim.depth), and
+// this mapping is the fallback for a finding built outside a stage.
+func CategoryDepth(c Category) int {
+	switch c {
+	case CatAuthz, CatCSRF, CatSSRF, CatJWT, CatHost, CatGraphQL:
+		return 1
+	case CatMassAssign, CatStoredXSS, CatLogin:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// ModeDepth is how deep a mode looks, named the way Options names it.
+func ModeDepth(mode string) int {
+	switch mode {
+	case "intrusive":
+		return 2
+	case "deep":
+		return 1
+	default:
+		return 0
+	}
+}
+
 // Location says where a finding was seen. URL and File are mutually exclusive;
 // Param names the input the probe exercised, when there is one.
 type Location struct {
@@ -94,6 +126,18 @@ type Finding struct {
 	// OriginID is Dragnet's finding id for bridged static findings, so the
 	// patch Dragnet suggests can be traced back to this row.
 	OriginID string `json:"originId,omitempty"`
+	// Fingerprint identifies this weakness across runs: the same category,
+	// title and surface hash to the same string every time. Assigned by
+	// AssignFingerprints; see fingerprint.go for what it normalizes away.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Status is this finding's life across runs, filled from the store after
+	// reconciliation: "new", "open", "fixed" or "reopened". A report read
+	// straight from one run leaves it empty.
+	Status string `json:"status,omitempty"`
+	// Depth is the shallowest run mode that can observe this finding, recorded
+	// by the stage that produced it: 0 standard, 1 deep, 2 intrusive. It is set
+	// at emit time because a category can be reached by more than one mode.
+	Depth int `json:"depth,omitempty"`
 }
 
 // Step is one agent's contribution to the run, streamed to the screen and kept

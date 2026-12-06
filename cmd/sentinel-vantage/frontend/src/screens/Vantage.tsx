@@ -3,11 +3,13 @@ import {
   api,
   type VantageCategory,
   type VantageFinding,
+  type VantageFindingRow,
   type VantageFix,
   type VantageFixResult,
   type VantageReport,
   type VantageRunSummary,
   type VantageSeverity,
+  type VantageStatus,
   type VantageStep,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
@@ -71,6 +73,45 @@ const agentLabel: Record<string, string> = {
   exploit: 'Exploit',
   judge: 'Judge',
   done: 'Done',
+}
+
+/** One clause for the live announcement: "3 new, 1 fixed." */
+function diffSentence(diff: VantageStatus['diff'] | undefined) {
+  if (!diff) return ''
+  const parts: string[] = []
+  if (diff.new) parts.push(`${diff.new} new`)
+  if (diff.fixed) parts.push(`${diff.fixed} fixed`)
+  if (diff.reopened) parts.push(`${diff.reopened} reopened`)
+  return parts.length > 0 ? ` ${parts.join(', ')}.` : ' Nothing changed.'
+}
+
+/** What this run changed, said once, above the summary. */
+function DiffLine({ diff }: { diff: NonNullable<VantageStatus['diff']> }) {
+  const quiet = diff.new === 0 && diff.fixed === 0 && diff.reopened === 0
+  return (
+    <p className="mt-4 flex flex-wrap items-center gap-2 border-t border-seam pt-4 text-xs text-ash">
+      <span className="uppercase tracking-widest">Since the last run</span>
+      {quiet ? (
+        <span>nothing new, nothing closed</span>
+      ) : (
+        <>
+          {diff.new > 0 && <Badge tone="gold">{diff.new} new</Badge>}
+          {diff.reopened > 0 && <Badge tone="ember">{diff.reopened} reopened</Badge>}
+          {diff.fixed > 0 && <Badge tone="verdigris">{diff.fixed} fixed</Badge>}
+          {diff.open > 0 && <span>{diff.open} still open</span>}
+        </>
+      )}
+    </p>
+  )
+}
+
+/** How a row's life reads on the card. Only what this run observed. */
+const statusLabel: Record<string, { text: string; tone: 'gold' | 'verdigris' | 'ember' | 'ash' }> = {
+  new: { text: 'new this run', tone: 'gold' },
+  reopened: { text: 'back again', tone: 'ember' },
+  acknowledged: { text: 'known', tone: 'ash' },
+  false_positive: { text: 'false positive', tone: 'ash' },
+  fixed: { text: 'fixed', tone: 'verdigris' },
 }
 
 function scoreTone(score: number) {
@@ -146,6 +187,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   /** A finished run whose report could not be stored: a warning, not a failure. */
   const [warning, setWarning] = useState<string | null>(null)
   const [history, setHistory] = useState<VantageRunSummary[]>([])
+  /** What this run changed: new, still open, proved gone. */
+  const [diff, setDiff] = useState<VantageStatus['diff'] | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const [consent, setConsent] = useState(true)
   const [aiOn, setAiOn] = useState(false)
@@ -170,6 +213,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setError(null)
     setWarning(null)
     setHistory([])
+    setDiff(null)
   }, [selected])
 
   // A public target starts un-authorized: the box is the operator's word.
@@ -216,13 +260,14 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
         setSteps(st.steps)
         if (st.status !== 'running') {
           setRunning(false)
+          setDiff(st.diff ?? null)
           if (st.report) setReport(st.report)
           // A run whose report exists is complete; a failed save is a warning.
           if (st.error && !st.report) setError(st.error)
           else setWarning(st.warning ?? null)
           setAnnouncement(
             st.report
-              ? `Simulation complete: ${st.report.findings.length} finding(s), score ${st.report.score} out of 100.`
+              ? `Simulation complete: ${st.report.findings.length} finding(s), score ${st.report.score} out of 100.${diffSentence(st.diff)}`
               : 'The simulation stopped.',
           )
           void loadHistory()
@@ -248,6 +293,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setReport(null)
     setSteps([])
     setRunId(null)
+    setDiff(null)
     setAnnouncement('Simulation started. The agents are working.')
     try {
       const st = await api.vantageRun(selected, { ai: aiOn, consent, deep, intrusive })
@@ -255,6 +301,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
       setSteps(st.steps)
       if (st.status !== 'running' && st.report) {
         setReport(st.report)
+        setDiff(st.diff ?? null)
         setRunning(false)
       }
     } catch (e) {
@@ -269,10 +316,12 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setRunId(null)
     setSteps([])
     setReport(null)
+    setDiff(null)
     try {
       const st = await api.vantageStatus(String(id))
       setSteps(st.steps)
       setReport(st.report ?? null)
+      setDiff(st.diff ?? null)
       setRunId(st.id)
     } catch (e) {
       setError(messageOf(e))
@@ -513,8 +562,10 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
           {report && (
             <ReportView
               report={report}
+              appId={selected ?? 0}
               canPatch={canPatch}
               autofixable={autofixable}
+              diff={diff}
               hasRoot={Boolean(app?.root)}
               onFixAll={() => setFixOpen(true)}
             />
@@ -566,14 +617,18 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
 function ReportView({
   report,
+  appId,
   canPatch,
   autofixable,
+  diff,
   hasRoot,
   onFixAll,
 }: {
   report: VantageReport
+  appId: number
   canPatch: boolean
   autofixable: number
+  diff: VantageStatus['diff'] | null
   hasRoot: boolean
   onFixAll: () => void
 }) {
@@ -619,6 +674,8 @@ function ReportView({
           </div>
         </div>
 
+        {diff && <DiffLine diff={diff} />}
+
         <p className="mt-4 border-t border-seam pt-4 text-sm leading-relaxed text-ivory/85">
           {report.summary}
         </p>
@@ -651,6 +708,8 @@ function ReportView({
         <FindingCard key={f.id} finding={f} />
       ))}
 
+      <FindingsHistory appId={appId} reportVersion={report.finished} />
+
       {report.notes && report.notes.length > 0 && (
         <Card>
           <CardHeader>
@@ -666,6 +725,161 @@ function ReportView({
         </Card>
       )}
     </div>
+  )
+}
+
+/** The filters on the lifetime list, in the order an operator triages. */
+const historyFilters = [
+  { key: 'open', label: 'Open' },
+  { key: 'fixed', label: 'Fixed' },
+  { key: 'false_positive', label: 'Set aside' },
+  { key: '', label: 'All' },
+] as const
+
+/**
+ * FindingsHistory is the app's weaknesses over time, not one run's snapshot:
+ * the same row survives a rescan, keeps the operator's decision, and says when
+ * it was first and last proved. This is what a fix is confirmed against.
+ */
+function FindingsHistory({ appId, reportVersion }: { appId: number; reportVersion: string }) {
+  const [filter, setFilter] = useState<string>('open')
+  const [rows, setRows] = useState<VantageFindingRow[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<number | null>(null)
+
+  const load = useCallback(async () => {
+    if (!appId) return
+    setLoading(true)
+    try {
+      setRows(await api.vantageFindings(appId, filter))
+      setError(null)
+    } catch (e) {
+      // A core older than the route has no lifetime list; the report still works.
+      setRows([])
+      setError(messageOf(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [appId, filter])
+
+  useEffect(() => {
+    void load()
+  }, [load, reportVersion])
+
+  async function decide(row: VantageFindingRow, status: 'acknowledged' | 'fixed' | 'false_positive' | 'open') {
+    setBusy(row.id)
+    try {
+      await api.vantageSetFindingStatus(appId, row.id, status)
+      await load()
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Findings on this app</CardTitle>
+        <Badge tone={loading ? 'gold' : 'ash'}>
+          {loading ? 'reading' : `${rows.length} shown`}
+        </Badge>
+      </CardHeader>
+
+      <p className="mt-1 text-xs leading-snug text-ash">
+        One row per weakness, whatever run proved it. A rescan updates it instead of starting
+        over, and a finding a run could not have looked for stays open rather than becoming
+        &ldquo;fixed&rdquo; by accident.
+      </p>
+
+      <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter findings">
+        {historyFilters.map((f) => (
+          <button
+            key={f.key || 'all'}
+            type="button"
+            aria-pressed={filter === f.key}
+            onClick={() => setFilter(f.key)}
+            className={cn(
+              'rounded-md border px-2.5 py-1 text-xs',
+              filter === f.key
+                ? 'border-gold/50 bg-raised font-medium text-ivory'
+                : 'border-seam text-ash hover:text-ivory',
+            )}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {error && <p className="mt-3 text-xs text-ember">{error}</p>}
+      {!error && rows.length === 0 && !loading && (
+        <p className="mt-3 text-xs text-ash">
+          {filter === 'fixed'
+            ? 'Nothing has been proved fixed yet. Run again after a fix and Vantage will close what is gone.'
+            : 'Nothing in this filter.'}
+        </p>
+      )}
+
+      <ul className="mt-3 divide-y divide-seam">
+        {rows.map((r) => (
+          <li key={r.id} className="flex flex-wrap items-start gap-3 py-2.5 text-sm">
+            <span className={cn('mt-0.5 rounded-full border px-2 py-0.5 text-[11px]', severityTone[r.severity])}>
+              {severityLabel[r.severity]}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-ivory">
+                {r.title}
+                {r.reopened && <Badge tone="ember" className="ml-2">back again</Badge>}
+              </p>
+              <p className="mt-0.5 break-words font-mono text-[11px] text-ash">{r.location}</p>
+              <p className="mt-0.5 text-[11px] text-ash">
+                first seen {when(r.firstSeen)} · last {when(r.lastSeen)}
+                {r.resolved
+                  ? ` · was fixed ${when(r.resolved)}${r.reopened ? ', back since' : ''}`
+                  : ''}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-1.5">
+              {r.status !== 'fixed' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void decide(r, 'fixed')}
+                  disabled={busy === r.id}
+                  aria-label={`Mark ${r.title} fixed`}
+                >
+                  Fixed
+                </Button>
+              )}
+              {r.status !== 'false_positive' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void decide(r, 'false_positive')}
+                  disabled={busy === r.id}
+                  aria-label={`Set ${r.title} aside as a false positive`}
+                >
+                  Set aside
+                </Button>
+              )}
+              {r.status !== 'open' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void decide(r, 'open')}
+                  disabled={busy === r.id}
+                  aria-label={`Reopen ${r.title}`}
+                >
+                  Reopen
+                </Button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Card>
   )
 }
 
@@ -701,6 +915,9 @@ function FindingCard({ finding: f }: { finding: VantageFinding }) {
           <p className="mt-0.5 text-ivory/80">{f.fix}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-ash">
+          {f.status && statusLabel[f.status] && (
+            <Badge tone={statusLabel[f.status].tone}>{statusLabel[f.status].text}</Badge>
+          )}
           <Badge tone={f.confidence === 'confirmed' ? 'verdigris' : 'ash'}>{f.confidence}</Badge>
           {f.cwe && <span className="font-mono">{f.cwe}</span>}
           {f.autofix && <Badge tone="gold">one-click fix</Badge>}

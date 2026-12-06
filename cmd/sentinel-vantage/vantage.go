@@ -44,6 +44,7 @@ type vantageRun struct {
 	Warning  string
 	StoredID int64
 	Started  time.Time
+	Diff     *store.DiffCount
 }
 
 // vantageStatus is the polling answer. Report is absent until the run ends.
@@ -56,6 +57,9 @@ type vantageStatus struct {
 	Error    string            `json:"error,omitempty"`
 	Warning  string            `json:"warning,omitempty"`
 	StoredID int64             `json:"storedId,omitempty"`
+	// Diff is what this run changed in the app's finding set. Absent while the
+	// run is going, and absent when the store could not record it.
+	Diff *store.DiffCount `json:"diff,omitempty"`
 }
 
 // maxVantageRuns is how many runs the hub remembers. The store holds every
@@ -188,6 +192,50 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 			return
 		}
 		writeJSON(w, http.StatusOK, runs)
+	})
+
+	// The lifetime view: one row per weakness, not per run. The screen asks for
+	// it after a run, and the operator's decisions live here.
+	mux.HandleFunc("GET /api/vantage/findings", func(w http.ResponseWriter, r *http.Request) {
+		appID, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		if _, ok := appByID(w, r, appID); !ok {
+			return
+		}
+		rows, err := v.st.ListVantageFindings(r.Context(), appID, r.URL.Query().Get("status"))
+		if err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, rows)
+	})
+
+	mux.HandleFunc("PATCH /api/vantage/findings/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID  int64  `json:"appId"`
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<13)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if _, ok := appByID(w, r, body.AppID); !ok {
+			return
+		}
+		fid, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("finding id must be a number"))
+			return
+		}
+		row, err := v.st.SetFindingStatus(r.Context(), body.AppID, fid, strings.TrimSpace(body.Status))
+		if err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, row)
 	})
 
 	mux.HandleFunc("POST /api/vantage/fix/preview", func(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +386,21 @@ func (v *vantageAPI) start(app store.App, opts adversary.Options) (vantageStatus
 			Score: rep.Score, Findings: len(rep.Findings), Body: body,
 		})
 
+		// Reconcile against the app's finding history: what is new, what is still
+		// open, what this run proved gone. Kind says which sides of the app were
+		// actually looked at, and a side that was not looked at can never retire
+		// a finding.
+		var diff store.FindingDiff
+		if err == nil {
+			sawURL := rep.Kind == "url" || rep.Kind == "url+folder"
+			sawFile := rep.Kind == "folder" || rep.Kind == "url+folder"
+			diff, err = v.st.ReconcileFindings(context.Background(), app.ID, storedID, rep.Findings,
+				sawURL, sawFile, adversary.ModeDepth(rep.Mode))
+		}
+		if err == nil {
+			stampStatuses(rep.Findings, diff)
+		}
+
 		v.mu.Lock()
 		run.Report = &rep
 		run.StoredID = storedID
@@ -346,6 +409,10 @@ func (v *vantageAPI) start(app store.App, opts adversary.Options) (vantageStatus
 			// The run succeeded; only persisting it failed. The screen shows the
 			// report, so this is a warning beside it, never "the run failed".
 			run.Warning = "could not save the run: " + err.Error()
+		}
+		if err == nil {
+			count := diff.Count()
+			run.Diff = &count
 		}
 		v.mu.Unlock()
 
@@ -410,6 +477,7 @@ func (v *vantageAPI) snapshotLocked(run *vantageRun) vantageStatus {
 		Error:    run.Error,
 		Warning:  run.Warning,
 		StoredID: run.StoredID,
+		Diff:     run.Diff,
 	}
 	if run.Report != nil {
 		cp := *run.Report
@@ -451,4 +519,39 @@ func runToken() string {
 		return strconv.FormatInt(time.Now().UnixNano(), 36)
 	}
 	return hex.EncodeToString(b)
+}
+
+// stampStatuses writes each report row's life into the row itself, so the
+// screen can mark it without a second request. The status comes from the
+// reconciliation the store just did: new, open, reopened, or the operator's
+// verdict for a row they set aside.
+func stampStatuses(fs []adversary.Finding, diff store.FindingDiff) {
+	type marked struct {
+		status   string
+		reopened bool
+	}
+	byFingerprint := make(map[string]marked, len(diff.New)+len(diff.Open)+len(diff.Reopened)+len(diff.Suppressed))
+	for _, f := range diff.New {
+		byFingerprint[f.Fingerprint] = marked{status: "new"}
+	}
+	for _, f := range diff.Open {
+		byFingerprint[f.Fingerprint] = marked{status: "open"}
+	}
+	for _, f := range diff.Reopened {
+		byFingerprint[f.Fingerprint] = marked{status: "open", reopened: true}
+	}
+	for _, f := range diff.Suppressed {
+		byFingerprint[f.Fingerprint] = marked{status: f.Status}
+	}
+	for i := range fs {
+		m, ok := byFingerprint[fs[i].Fingerprint]
+		if !ok {
+			continue
+		}
+		if m.reopened {
+			fs[i].Status = "reopened"
+			continue
+		}
+		fs[i].Status = m.status
+	}
 }

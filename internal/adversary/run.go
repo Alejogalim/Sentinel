@@ -50,9 +50,11 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 		s.surface(ctx)
 		s.probe(ctx)
 		if opts.Deep || opts.Intrusive {
+			s.depth = 1
 			s.deep(ctx)
 		}
 		if opts.Intrusive {
+			s.depth = 2
 			s.breach(ctx)
 		}
 	} else {
@@ -60,6 +62,10 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 			"No URL was given, so there is no live surface to probe; the static agent reads the folder instead.", 0)
 	}
 
+	// The static stage reads the folder, which every mode does: a deep run's
+	// stage depth must not follow it there, or a standard rescan could never
+	// retire a source finding.
+	s.depth = 0
 	s.static(ctx)
 
 	// Collapse repeats before numbering and before the plan: the summary must
@@ -69,6 +75,11 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	// Number before the judge: the rules-only summary and the model prompt both
 	// cite finding ids, and an id assigned afterwards would be missing from both.
 	number(s.findings)
+
+	// After dedupe and numbering: the fingerprint identity is the deduped row,
+	// so a folded repeat does not become a second identity that then looks
+	// fixed on the next run.
+	AssignFingerprints(s.findings)
 
 	s.judge(ctx)
 

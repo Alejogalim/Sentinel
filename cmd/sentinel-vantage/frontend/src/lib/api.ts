@@ -767,6 +767,10 @@ export type VantageFinding = {
   autofix: boolean
   /** Dragnet's id for a static finding the simulation borrowed. */
   originId?: string
+  /** Stable identity across runs: the same weakness keeps the same string. */
+  fingerprint?: string
+  /** This row's life, as the run that produced it saw it. */
+  status?: VantageFindingStatus
 }
 
 export type VantageReport = {
@@ -798,6 +802,39 @@ export type VantageStatus = {
   /** Set when the run finished but its report could not be stored. */
   warning?: string
   storedId?: number
+  /** What this run changed in the app's finding set. Absent while running. */
+  diff?: { new: number; open: number; fixed: number; reopened: number }
+}
+
+/** A finding's life across runs. "new" and "reopened" are what this run saw. */
+export type VantageFindingStatus =
+  | 'new'
+  | 'open'
+  | 'reopened'
+  | 'acknowledged'
+  | 'fixed'
+  | 'false_positive'
+
+/** One weakness on the app's lifetime list, not one row of one report. */
+export type VantageFindingRow = {
+  id: number
+  appId: number
+  fingerprint: string
+  severity: VantageSeverity
+  category: VantageCategory
+  title: string
+  evidence: string
+  location: string
+  surface?: 'url' | 'file'
+  confidence?: string
+  autofix: boolean
+  status: Exclude<VantageFindingStatus, 'new' | 'reopened'>
+  firstSeen: string
+  lastSeen: string
+  firstRun?: number
+  lastRun?: number
+  resolved?: string
+  reopened?: boolean
 }
 
 export type VantageRunSummary = {
@@ -1060,6 +1097,15 @@ export const api = {
     request<VantageRunSummary[]>(
       `/api/vantage/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
     ),
+  vantageFindings: (appId: number, status?: string) =>
+    request<VantageFindingRow[]>(
+      `/api/vantage/findings?appId=${appId}${status ? `&status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  vantageSetFindingStatus: (appId: number, id: number, status: VantageFindingRow['status'] | 'open') =>
+    request<VantageFindingRow>(`/api/vantage/findings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ appId, status }),
+    }),
   vantageFixPreview: (appId: number, runId: string) =>
     request<{ fixes: VantageFix[] }>('/api/vantage/fix/preview', {
       method: 'POST',

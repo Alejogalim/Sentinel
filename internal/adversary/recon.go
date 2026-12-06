@@ -50,6 +50,10 @@ type sim struct {
 
 	requests int
 
+	// depth is the mode of the stage currently running: 0 standard, 1 deep,
+	// 2 intrusive. add() stamps it on every finding the stage emits.
+	depth int
+
 	rootStatus int
 	rootHeader http.Header
 	rootBody   []byte
@@ -160,7 +164,14 @@ func (s *sim) step(agent, title, detail string, findings int) {
 func (s *sim) note(n string) { s.notes = append(s.notes, n) }
 
 // add appends a finding and returns it so a caller can adjust one field.
-func (s *sim) add(f Finding) { s.findings = append(s.findings, f) }
+func (s *sim) add(f Finding) {
+	// Stamp the stage's depth before the finding leaves the stage: it is how the
+	// store knows a later, shallower run could not have looked for it.
+	if f.Depth == 0 && s.depth > 0 {
+		f.Depth = s.depth
+	}
+	s.findings = append(s.findings, f)
+}
 
 // fetch performs one bounded GET with the given client. Every request the
 // simulation makes goes through send, so the budget is exact.
