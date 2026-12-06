@@ -1,0 +1,36 @@
+{
+  "v": 2,
+  "kind": "js",
+  "target": "tradequote-pricing",
+  "variant": "plain",
+  "n": 3,
+  "started": "2026-12-06T17:34:06.115871798Z",
+  "finished": "2026-12-06T17:34:24.093122267Z",
+  "tool": {
+    "name": "esbuild",
+    "version": "0.28.2",
+    "args": [
+      "bundle=dfd014e6a20a",
+      "quote-entry.ts",
+      "--bundle",
+      "--format=iife",
+      "--global-name=CarbonPricing",
+      "--platform=browser",
+      "--target=es2020",
+      "--minify",
+      "--log-level=warning"
+    ]
+  },
+  "js": {
+    "bundleBytes": 1182,
+    "model": "deepseek/deepseek-v4.1-flash",
+    "vectors": 50,
+    "passed": 50,
+    "success": true,
+    "maxTokens": 32000,
+    "budgetExhausted": false,
+    "tokensIn": 627,
+    "tokensOut": 1834,
+    "seconds": 17.977250469
+  }
+}

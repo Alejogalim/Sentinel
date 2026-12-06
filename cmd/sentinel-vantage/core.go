@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/ai"
+	"github.com/Alejogalim/sentinel/internal/carbon"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/lineup"
@@ -1799,7 +1800,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			}
 			for _, name := range *body.Sources {
 				switch name {
-				case nightscope.SourceGitHub, nightscope.SourceITunes, nightscope.SourceWeb:
+				case nightscope.SourceGitHub, nightscope.SourceGitHubRepos, nightscope.SourceITunes, nightscope.SourceWeb:
 				default:
 					writeError(w, http.StatusBadRequest, fmt.Errorf("unknown source %q", name))
 					return
@@ -1873,7 +1874,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			writeError(w, appErrorStatus(err), err)
 			return
 		}
-		if hit.Source != nightscope.SourceGitHub || strings.TrimSpace(hit.Repo) == "" {
+		if (hit.Source != nightscope.SourceGitHub && hit.Source != nightscope.SourceGitHubRepos) || strings.TrimSpace(hit.Repo) == "" {
 			writeJSON(w, http.StatusOK, map[string]any{"suspect": map[string]string{"url": hit.URL}})
 			return
 		}
@@ -1883,6 +1884,140 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"suspect": map[string]string{"root": root}})
+	})
+
+	// ---- Carbon ----
+	// Hardening only earns its place when it is measured. Every row this screen
+	// shows is aggregated from the JSON run logs on disk, so a rerun adds to the
+	// table instead of replacing it and the numbers survive a restart.
+	carbonResp := func(dir string, logs []carbon.RunLog, loadErr error) map[string]any {
+		rows := carbon.Summarize(logs)
+		if rows == nil {
+			rows = []carbon.Row{}
+		}
+		runs := carbon.Briefs(logs)
+		if len(runs) > 50 {
+			runs = runs[:50]
+		}
+		body := map[string]any{
+			"dir":    dir,
+			"rows":   rows,
+			"runs":   runs,
+			"logs":   len(logs),
+			"errors": carbon.CountErrors(logs),
+		}
+		if loadErr != nil {
+			body["warning"] = loadErr.Error()
+		}
+		return body
+	}
+
+	mux.HandleFunc("GET /api/carbon/results", func(w http.ResponseWriter, r *http.Request) {
+		dir := carbon.ResultsDir(carbonRepoRoot())
+		logs, loadErr := carbon.LoadLogs(dir)
+		writeJSON(w, http.StatusOK, carbonResp(dir, logs, loadErr))
+	})
+
+	// carbonRun builds both variants for one run batch, writes the logs and
+	// answers the table the whole directory now produces. One measurement at a
+	// time: two builds racing over the same out dir and results dir would
+	// interleave their artifacts. A JS batch sends the shipped bundle to a model,
+	// so it goes through the same provider and consent decision as Lineup: a cloud
+	// model needs this request's consent and the install's consentPreview; a local
+	// one needs neither.
+	mux.HandleFunc("POST /api/carbon/run", func(w http.ResponseWriter, r *http.Request) {
+		if !carbonRunMu.TryLock() {
+			writeError(w, http.StatusConflict, errors.New("carbon: a measurement is already running"))
+			return
+		}
+		defer carbonRunMu.Unlock()
+
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<15)
+		var body struct {
+			Kind    string `json:"kind"`
+			Target  string `json:"target"`
+			Pkg     string `json:"pkg"`
+			Runs    int    `json:"runs"`
+			Model   string `json:"model"`
+			Consent bool   `json:"consent"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		root := carbonRepoRoot()
+		dir := carbon.ResultsDir(root)
+		runs := clampCarbonRuns(body.Runs)
+		var (
+			logs []carbon.RunLog
+			err  error
+		)
+		switch strings.TrimSpace(body.Kind) {
+		case "go":
+			opts := carbon.GoOpts{
+				Pkg:    strings.TrimSpace(body.Pkg),
+				Target: strings.TrimSpace(body.Target),
+				Runs:   runs,
+			}
+			// The screen sends one field: a target that is the package path.
+			if opts.Pkg == "" {
+				opts.Pkg, opts.Target = strings.TrimSpace(body.Target), ""
+			}
+			if opts.Pkg == "" {
+				opts.Pkg = defaultCarbonPkg
+			}
+			if !validCarbonPkg(opts.Pkg) {
+				writeError(w, http.StatusBadRequest, errors.New("carbon: pkg must be a package path like ./cmd/sentinel-perimeter"))
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), carbonGoTimeout)
+			defer cancel()
+			logs, err = carbon.RunGo(ctx, root, opts)
+		case "js":
+			set, serr := loadAISettings(r.Context())
+			if serr != nil {
+				writeError(w, http.StatusInternalServerError, serr)
+				return
+			}
+			p, usable := providerFromSettings(set)
+			if !usable {
+				writeError(w, http.StatusConflict, errNoProvider)
+				return
+			}
+			if !p.Local && !(body.Consent && set.ConsentPreview) {
+				writeError(w, http.StatusConflict, errNoConsent)
+				return
+			}
+			model := strings.TrimSpace(body.Model)
+			if model == "" {
+				model = p.Model
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), carbonJSTimeout)
+			defer cancel()
+			logs, err = carbon.RunJS(ctx, root, ai.New(p), model, carbon.JSOpts{Runs: runs, Model: model})
+		default:
+			writeError(w, http.StatusBadRequest, errors.New(`kind must be "go" or "js"`))
+			return
+		}
+		// Keep whatever the batch measured, even when the batch also failed: a
+		// later run must not lose the runs that did complete.
+		writeErr := carbon.WriteLogs(dir, logs)
+		if err != nil {
+			if writeErr != nil {
+				writeError(w, http.StatusInternalServerError, fmt.Errorf("%v (storing the runs also failed: %v)", err, writeErr))
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if writeErr != nil {
+			writeError(w, http.StatusInternalServerError, writeErr)
+			return
+		}
+		all, loadErr := carbon.LoadLogs(dir)
+		resp := carbonResp(dir, all, loadErr)
+		resp["added"] = len(logs)
+		writeJSON(w, http.StatusOK, resp)
 	})
 
 	mux.Handle("/", uiHandler{ui: ui})

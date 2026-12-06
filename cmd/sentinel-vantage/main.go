@@ -10,6 +10,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 
+	"github.com/Alejogalim/sentinel/internal/carbon"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
@@ -18,6 +19,8 @@ import (
 var assets embed.FS
 
 func main() {
+	// Carbon re-execs this binary to score untrusted model output in a sandbox.
+	carbon.MaybeServeScore()
 	// `sentinel-vantage witness verify <file>` runs headless: a proof is only
 	// worth something if a script can check it without opening a window.
 	if len(os.Args) > 1 && os.Args[1] == "witness" {
@@ -42,6 +45,11 @@ func main() {
 	// which is how the pass test can be run from a shell.
 	if len(os.Args) > 1 && os.Args[1] == "nightscope" {
 		os.Exit(runNightscopeCLI(os.Args[2:]))
+	}
+	// `sentinel-vantage carbon go|js|summary` runs the measurement harness with
+	// no window, so the before/after in the UI can be reproduced from a shell.
+	if len(os.Args) > 1 && os.Args[1] == "carbon" {
+		os.Exit(runCarbonCLI(os.Args[2:]))
 	}
 	// `sentinel-vantage core` serves the same API and the same built UI as the
 	// window, with no window: the screens are designed to work in a Chromium tab

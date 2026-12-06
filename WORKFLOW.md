@@ -252,8 +252,13 @@ POST /api/nightscope/open-in-lineup { hitId } -> { suspect:{root?,url?} }
 // Nucleus routes — loopback only
 POST /nightscope/run    { appId }  -> RunResult
 GET  /nightscope/status            -> { sources, apps, intervalHours }
-// hit = { id, appId, source:"github|itunes|web", kind:"canary|lookalike", canary?, url, title?,
+// hit = { id, appId, source:"github|github-repos|itunes|web", kind:"canary|lookalike", canary?, url, title?,
 //         repo?, path?, snippet?, score?, firstSeen, lastSeen }
+// github-repos: GitHub's REST code search does not index every public repo, so this source finds
+//   candidates with repository search (app name in name/description) plus forks of
+//   SENTINEL_NIGHTSCOPE_WATCH_REPOS (owner/repo,...), downloads each default-branch tarball
+//   (max 10 repos, 25 MB, 30 s) and scans text files <= 512 KB in memory for every canary.
+//   Its URLs share the github form https://github.com/<repo>/blob/HEAD/<path>, so both dedupe.
 // run = { id, appId, started, finished, status:"ok|partial|error", error?, newHits, totalHits,
 //         sources:[{name, enabled, reason?, hits, error?}] }
 // RunResult = run + { app, hits:[hit], notified, notifyError? }
@@ -266,6 +271,50 @@ GET  /nightscope/status            -> { sources, apps, intervalHours }
 //      SENTINEL_BRAVE_KEY (web search; absent = source disabled), SENTINEL_NUCLEUS_URL
 //      (default http://127.0.0.1:7700).
 // CLI: sentinel-vantage nightscope run --app <id|name>  prints RunResult JSON
+```
+
+```jsonc
+// Carbon — hardening with a measured before/after (m5). Every number the screen shows is
+// aggregated from the per-run JSON logs under docs/results/carbon/ (SENTINEL_CARBON_RESULTS
+// overrides), so reruns accumulate and the table survives a restart. Only V=2 logs count;
+// v1 files are read past (a v2 harness run must rewrite the directory).
+GET  /api/carbon/results        -> { dir, rows:[row], runs:[run], logs, errors, warning? }
+POST /api/carbon/run { kind:"go"|"js", target?, pkg?, runs?, model?, consent? }
+                                -> the same shape plus `added`, the logs this batch wrote
+                                // One batch at a time: a second request while one is running
+                                // answers 409. runs is clamped to 1..20 (absent = builder default).
+                                // kind "go": `go build -trimpath` and `garble -literals -tiny build`
+                                //   for pkg, which must match ^\./[A-Za-z0-9_./-]+$ and contain no
+                                //   ".." (target is the package path when pkg is absent; both
+                                //   variants run every run). kind "js": rebuilds the Tradequote
+                                //   pricing bundle plain and obfuscated, asks a model to
+                                //   reconstruct computeQuote, and runs the answer against 50
+                                //   vectors. A cloud model needs consent:true AND the install's
+                                //   consentPreview (same predicate as Lineup: 409 errNoConsent); a
+                                //   local one needs neither. Whatever the batch measured is stored
+                                //   even when the batch also errored, then the error is reported.
+// row = { kind:"go"|"js", target, metric, model?, plainTool?, hardenedTool?, plain, hardened,
+//         plainN, hardenedN, n, unit, better:"lower"|"higher", plainMin, plainMax,
+//         hardenedMin, hardenedMax, maxTokens?, plainCapped?, hardenedCapped?, baselineExcluded? }
+//   one row per (kind,target,model,tool versions,metric): the mean over every stored run of the
+//   group; a row exists only when both variants have at least one counted run. Runs measured
+//   with a different model or build-tool version are a separate group, never averaged together.
+//   better is the direction that favours the defender. Go rows: binary size (MB), source names
+//   recovered %, string literals recovered %, build time (s); baselineExcluded is the count of
+//   names+strings a dependencies-only build already contains, shown as a methodology line, not
+//   a recovered count (nm symbols is gone: the plain build is stripped too).
+//   JS rows: reconstruction success %, vectors passed (of 50), tokens in, tokens out, rebuild
+//   time (s). maxTokens is the budget; plainCapped/hardenedCapped count runs that hit it, and
+//   a capped side's tokens out is a LOWER BOUND, rendered "≥" (and summarised as
+//   "k of n runs hit the MaxTokens cap").
+// run = { kind, target, variant:"plain"|"hardened", n, started, finished, seconds, tool, error? }
+//   newest first, capped at 50 in the route; a run with an error measured nothing, is stored,
+//   and is counted in `errors` but never moves a row.
+// Log file name: <started UTC 20060102T150405Z>-<kind>-<target>-<variant>-<n>.json
+// CLI: sentinel-vantage carbon go [--pkg ./cmd/sentinel-perimeter] [--runs N] [--target name]
+//      sentinel-vantage carbon js [--runs 5] [--model name] [--consent]  (same provider and
+//      consent predicate as the route; --consent plus consentPreview for a cloud model)
+//      sentinel-vantage carbon summary [--json]
 ```
 
 ```go

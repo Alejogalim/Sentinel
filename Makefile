@@ -7,7 +7,9 @@ endif
 WAILS_FLAGS := $(if $(WAILS_TAGS),-tags $(WAILS_TAGS))
 -include .env   # local secrets (gitignored); exported to every target
 export
-.PHONY: dev build test demo tradequote studyforge clean hooks
+.PHONY: dev build test demo tradequote studyforge clean hooks release-carbon
+
+comma := ,
 
 test:       # live AI test runs only when SENTINEL_AI_KEY is set in .env
 	go test ./...
@@ -39,6 +41,30 @@ build: hooks
 
 demo:
 	@echo "demo: wired in Checkpoint 2"
+
+# release-carbon: the hardened release Carbon measures. Garble obfuscates
+# Perimeter and Nucleus (literals + size-tuned metadata); Wails obfuscates
+# Vantage's bound methods with garble underneath. This is a cost for a reverse
+# engineer, not a guarantee.
+release-carbon: hooks
+	@command -v garble >/dev/null 2>&1 || { echo "release-carbon: garble not on PATH (go install mvdan.cc/garble@latest)"; exit 1; }
+	mkdir -p bin
+	garble -literals -tiny build -trimpath -o bin/sentinel-perimeter ./cmd/sentinel-perimeter
+	garble -literals -tiny build -trimpath -o bin/sentinel-nucleus ./cmd/sentinel-nucleus
+	@# Wails runs the app once to generate obfuscated bindings, so give it a core
+	@# port other than the dev core (:7710); omitting -seed keeps builds reproducible.
+	@if command -v wails >/dev/null 2>&1 && \
+		(cd cmd/sentinel-vantage && SENTINEL_CORE_ADDR=127.0.0.1:17710 \
+			wails build $(WAILS_FLAGS) -obfuscated -garbleargs "-literals -tiny"); then \
+		rm -rf bin/sentinel-vantage "bin/Sentinel Vantage.app"; \
+		cp -R cmd/sentinel-vantage/build/bin/. bin/; \
+	else \
+		echo "release-carbon: wails obfuscated build unavailable; using garble directly on Vantage"; \
+		cd cmd/sentinel-vantage/frontend && npm run build && cd .. && \
+		garble -literals -tiny build -trimpath \
+			-tags "desktop,production$(if $(WAILS_TAGS),$(comma)$(WAILS_TAGS))" \
+			-o ../../bin/sentinel-vantage .; \
+	fi
 
 clean:
 	rm -rf bin cmd/sentinel-vantage/build/bin

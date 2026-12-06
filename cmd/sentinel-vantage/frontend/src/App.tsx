@@ -4,6 +4,7 @@ import { AddAppDialog } from './components/AddAppDialog'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import { Apps } from './screens/Apps'
+import { Carbon } from './screens/Carbon'
 import { FeatureScreen } from './screens/features'
 import { Dragnet } from './screens/Dragnet'
 import { Lineup } from './screens/Lineup'
@@ -35,6 +36,7 @@ type Screen =
   | { id: 'witness' }
   | { id: 'lineup' }
   | { id: 'nightscope' }
+  | { id: 'carbon' }
   | { id: 'overclock' }
   | { id: 'settings' }
 
@@ -51,6 +53,7 @@ const nav: {
   { id: 'witness', label: 'Witness', section: 'protect' },
   { id: 'lineup', label: 'Lineup', section: 'protect' },
   { id: 'nightscope', label: 'Nightscope', section: 'protect' },
+  { id: 'carbon', label: 'Carbon', section: 'protect' },
   { id: 'overclock', label: 'Overclock', section: 'account' },
 ]
 
@@ -238,6 +241,7 @@ export default function App() {
                   onOpenLineup={() => setScreen('lineup')}
                 />
               )}
+              {screen === 'carbon' && <Carbon status={core.status} />}
               {screen === 'perimeter' && <Monitor status={core.status} />}
               {screen === 'overclock' && <Overclock status={core.status} />}
               {screen === 'settings' && (
@@ -258,6 +262,7 @@ export default function App() {
                 screen !== 'tripwire' &&
                 screen !== 'lineup' &&
                 screen !== 'nightscope' &&
+                screen !== 'carbon' &&
                 screen !== 'perimeter' &&
                 screen !== 'overclock' && <FeatureScreen screenKey={screen} />}
             </motion.div>
