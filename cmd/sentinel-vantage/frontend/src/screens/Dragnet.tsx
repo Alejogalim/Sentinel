@@ -6,6 +6,13 @@ import { AiTriageToggle } from '../components/AiTriageToggle'
 import { ConsentDialog } from '../components/ConsentDialog'
 import { FixDialog } from '../components/FixDialog'
 import { Badge } from '../components/ui/badge'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '../components/ui/dialog'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { useAIStatus } from '../lib/useAIStatus'
@@ -945,9 +952,17 @@ function Pips({ counts }: { counts: FindingCounts }) {
  * URL findings have nothing to patch, so the fix text is guidance. Copy it with
  * its location and confirm briefly, without implying any file changed.
  */
+/**
+ * URL findings have nothing to patch, so the fix is guidance. Opening it shows
+ * the code Dragnet read and the exact text that goes to the clipboard; copying
+ * happens only from inside the panel, so nobody copies blind.
+ */
 function CopyFixButton({ finding }: { finding: Finding }) {
+  const [open, setOpen] = useState(false)
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<number | undefined>(undefined)
+  const where = shortLocation(finding)
+  const copied = `${finding.fix}\n\n${where}`
 
   useEffect(
     () => () => {
@@ -957,35 +972,119 @@ function CopyFixButton({ finding }: { finding: Finding }) {
   )
 
   async function copy() {
-    const ok = await copyText(`${finding.fix}\n\n${shortLocation(finding)}`)
+    const ok = await copyText(copied)
     if (timer.current) window.clearTimeout(timer.current)
     setState(ok ? 'copied' : 'failed')
-    timer.current = window.setTimeout(() => setState('idle'), 3000)
+    timer.current = window.setTimeout(() => setState('idle'), 4000)
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <>
       <Button
         type="button"
         variant="secondary"
         size="sm"
         className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
-        onClick={() => void copy()}
+        onClick={() => {
+          setState('idle')
+          setOpen(true)
+        }}
       >
         Copy fix
         <span className="sr-only"> — {categoryLabel[finding.category]}</span>
       </Button>
-      <span
-        role="status"
-        aria-live="polite"
-        className={cn('text-[11px]', state === 'failed' ? 'text-ember' : 'text-verdigris')}
-      >
-        {state === 'copied'
-          ? 'Copied'
-          : state === 'failed'
-            ? 'Copy failed — select the fix text and copy it yourself.'
-            : ''}
-      </span>
-    </div>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent
+          aria-describedby={`copy-fix-${finding.id}`}
+          className="max-h-[min(680px,calc(100vh-3rem))] w-[min(680px,calc(100vw-2rem))] overflow-y-auto"
+        >
+          <DialogTitle>What this fix changes</DialogTitle>
+          <DialogDescription id={`copy-fix-${finding.id}`}>
+            A live page has no file to patch, so nothing is edited here. Below is the code Dragnet
+            read, why it matters, and the exact guidance that goes to your clipboard.
+          </DialogDescription>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <span
+              className={cn(
+                'border px-2 py-0.5 text-[10px] uppercase tracking-[0.08em]',
+                severityTone[finding.severity],
+              )}
+            >
+              {finding.severity}
+            </span>
+            <span className="text-[13px] text-ivory">{categoryLabel[finding.category]}</span>
+            <span className="ml-auto break-all font-mono text-[11px] text-ash">{where}</span>
+          </div>
+
+          <section className="mt-4 border" aria-label="Code Dragnet read">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
+              <span className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                Code Dragnet read
+              </span>
+              <span className="font-mono text-[10px] text-ash-dim">{where}</span>
+            </div>
+            <pre
+              tabIndex={0}
+              className="scroll-thin max-h-48 overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[11px] leading-[1.7] text-ivory"
+            >
+              {finding.evidence}
+            </pre>
+          </section>
+
+          <div className="mt-4 grid gap-4 border p-4 md:grid-cols-2">
+            <div className="relative pl-4">
+              <span aria-hidden className="absolute left-0 top-0 h-full w-0.5 bg-amber/80" />
+              <div className="text-[10px] uppercase tracking-[0.08em] text-amber">
+                Why it matters
+              </div>
+              <p className="mt-1 text-[13px] leading-[1.55] text-ivory">{finding.why}</p>
+            </div>
+            <div className="relative pl-4">
+              <span aria-hidden className="absolute left-0 top-0 h-full w-0.5 bg-verdigris" />
+              <div className="text-[10px] uppercase tracking-[0.08em] text-verdigris">
+                How to fix it
+              </div>
+              <p className="mt-1 text-[13px] leading-[1.55] text-ivory">{finding.fix}</p>
+            </div>
+          </div>
+
+          <section className="mt-4 border" aria-label="What gets copied">
+            <div className="border-b px-4 py-2 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+              What gets copied
+            </div>
+            <pre className="scroll-thin max-h-40 overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[11px] leading-[1.7] text-ash">
+              {copied}
+            </pre>
+          </section>
+
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+            <span
+              role="status"
+              aria-live="polite"
+              className={cn(
+                'mr-auto text-[11px]',
+                state === 'failed' ? 'text-ember' : 'text-verdigris',
+              )}
+            >
+              {state === 'copied'
+                ? 'Copied — take it to your code.'
+                : state === 'failed'
+                  ? 'Copy failed — select the text above and copy it yourself.'
+                  : ''}
+            </span>
+            <DialogClose asChild>
+              <Button type="button" variant="ghost">
+                Close
+              </Button>
+            </DialogClose>
+            <Button type="button" variant="primary" onClick={() => void copy()}>
+              {state === 'copied' ? 'Copied' : 'Copy to clipboard'}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
