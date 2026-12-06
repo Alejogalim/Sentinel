@@ -708,6 +708,11 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			if !ok {
 				return a, dragnet.Finding{}, body.Branch, errors.New("scan the app before fixing it")
 			}
+			// A scan of the live URL names assets on someone else's server, so
+			// it has no files to patch. Say that, instead of "no automatic fix".
+			if rep.Kind != "folder" {
+				return a, dragnet.Finding{}, body.Branch, errors.New("this app's last Dragnet scan read its live URL, so there are no files to patch; scan its source folder to get patches (Vantage's own fixes use the folder already)")
+			}
 			for _, f := range rep.Findings {
 				if f.ID == body.FindingID {
 					if !f.Autofix {

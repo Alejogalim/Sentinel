@@ -736,6 +736,13 @@ function FixAllDialog({
   // for one that is not fails the whole batch. The operator opts in.
   const [branch, setBranch] = useState(false)
   const seq = useRef(0)
+  // Radix has no trigger to restore focus to on a controlled dialog, so the
+  // opener is remembered and focused on close: a keyboard user lands back on
+  // "Fix all" instead of <body>.
+  const opener = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (open) opener.current = document.activeElement as HTMLElement | null
+  }, [open])
 
   useEffect(() => {
     if (!open) {
@@ -783,6 +790,10 @@ function FixAllDialog({
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent
         aria-describedby="vantage-fix-desc"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          opener.current?.focus?.()
+        }}
         className="w-[min(820px,calc(100vw-2rem))] max-h-[85vh] overflow-y-auto scroll-thin"
       >
         <DialogTitle>

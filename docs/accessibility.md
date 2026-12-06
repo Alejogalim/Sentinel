@@ -155,10 +155,12 @@ reported 1:1 on every line for exactly that reason). **0 failing text runs**: ev
 node on the screen meets 4.5:1 (or 3:1 for large text), including the ember severity chips and the
 gold "one-click fix" badge.
 
-**Keyboard.** Tab order reaches the sidebar, the mode toggle, both consent checkboxes and the run
-button. A finding card is a `<details>`: `Enter` on the summary expands it and the evidence is in
+**Keyboard.** Tab order reaches the sidebar, the mode toggle, the authorization checkbox
+("I own this target and authorize read-only attack probes"), the Deep attack and Controlled writes
+toggles, and the run button. A finding card is a `<details>`: `Enter` on the summary expands it and the evidence is in
 the DOM. The fix dialog moves focus inside on open, `Escape` closes it, and focus returns to the
-button that opened it.
+button that opened it (`onCloseAutoFocus` restores the remembered opener, the same guard
+`AddAppDialog` uses).
 
 **Motion.** The only animation is the pulsing dot beside "working…", which stops when the run ends
 and is suppressed under `prefers-reduced-motion` (the shell's existing reduced-motion rule).

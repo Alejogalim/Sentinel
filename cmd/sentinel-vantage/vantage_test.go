@@ -466,3 +466,28 @@ func TestDragnetFixGatingUsesTheFolder(t *testing.T) {
 		t.Errorf("refusal does not name the missing folder: %s", payload)
 	}
 }
+
+// A folder-only app reaches the core with its path: the dialog sends it as
+// `target`, and the view must carry that into `root`.
+func TestFolderAppKeepsItsPath(t *testing.T) {
+	core, _ := newCore(t)
+	root := t.TempDir()
+	res, payload := call(t, core, http.MethodPost, "/api/apps", map[string]string{
+		"name": "folder only", "kind": "desktop", "root": root,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create = %d (%s)", res.StatusCode, payload)
+	}
+	var app store.App
+	if err := json.Unmarshal(payload, &app); err != nil {
+		t.Fatal(err)
+	}
+	if app.Root != root || app.Kind != "desktop" {
+		t.Fatalf("app = %+v, want desktop with root %q", app, root)
+	}
+	// And a scan of it finds the folder, rather than answering "no root".
+	res, payload = call(t, core, http.MethodPost, "/api/dragnet/scan", map[string]any{"appId": app.ID})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("scan = %d, want 200 (%s)", res.StatusCode, payload)
+	}
+}

@@ -6,12 +6,13 @@ Reproduce with `make vantage-lab` in one shell and `sentinel-vantage core` in an
 
 | Run | Mode | Requests | Findings | Score | What it proves |
 |---|---|---|---|---|---|
-| standard | read the surface | 37 | 5 | 52/100 | cookie flags, missing headers, banner, endpoint map, no rate limit |
+| standard | read the surface | 37 | 5 | 60/100 | cookie flags, missing headers, banner, endpoint map, no rate limit |
 | deep | + active exploitation | 93 | 14 | 0/100 | adds guessable JWT, forced-browsable `/admin`, open `/api/users`, IDOR, SSRF, boolean SQLi, GraphQL, Host header, CSRF |
 | intrusive | + controlled writes | 107 | 17 | 0/100 | adds mass assignment and stored XSS; **the seeded note survives**, both marked records deleted |
 
 Counts are post-`dedupe` (two forms with one missing CSRF token is one row, "and 1 more like it").
-Before dedupe the same runs reported 5 / 16 / 19 — the difference is repeats, not lost findings.
+Before dedupe the same runs reported 6 / 16 / 19. A finding that carries a patch is never folded:
+two debug leftovers in two files are two fixes, so they stay two rows.
 
 The lab seeds exactly one note. After every intrusive run `GET /api/notes` returns only that
 seed, which is the check that "controlled writes" leaves the app as it found it.

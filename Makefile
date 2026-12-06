@@ -32,7 +32,7 @@ tradequote: # starts once demo/tradequote exists (T0)
 studyforge: # builds StudyForge and serves dist on :5174 (the Dragnet demo target)
 	@$(MAKE) --no-print-directory -C demo/studyforge serve
 
-vantage-lab:  # deliberately vulnerable local target for the Vantage demo (:8090)
+vantage-lab:  # deliberately vulnerable local target for the Vantage demo (:8091)
 	go run ./demo/vantage-lab
 
 build: hooks

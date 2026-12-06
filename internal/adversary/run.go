@@ -119,6 +119,12 @@ func dedupe(fs []Finding) []Finding {
 		seenExact[exact] = true
 
 		key := string(f.Category) + "\x00" + f.Title
+		if f.Autofix {
+			// A patch is per file: two debug leftovers in two files are two
+			// fixes, and folding them would drop one before the fixer sees it.
+			// An advisory finding has no patch to lose, so it folds by title.
+			key += "\x00" + locKey(f.Location)
+		}
 		if i, ok := byTitle[key]; ok {
 			counts[key]++
 			// The first row keeps the first location; the count is appended

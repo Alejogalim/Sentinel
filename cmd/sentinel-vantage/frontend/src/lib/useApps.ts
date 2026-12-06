@@ -10,6 +10,10 @@ export type AppView = {
   kindLabel: 'live URL' | 'source folder' | 'live URL + folder'
   target: string
   isURL: boolean
+  /** "link", "folder" or "link + folder": what the chip and aria labels say. */
+  sideLabel: 'link' | 'folder' | 'link + folder'
+  /** True when there are files a patch can touch. */
+  hasFolder: boolean
   /** The live address, when the app has one (a web app may also have a root). */
   url?: string
   /** The source folder, when the app has one: the only apps Vantage can patch. */
@@ -24,6 +28,8 @@ function toView(a: CoreApp): AppView {
     kindLabel: a.url && a.root ? 'live URL + folder' : a.url ? 'live URL' : 'source folder',
     target: a.url || a.root || '',
     isURL: a.kind === 'web',
+    sideLabel: a.url && a.root ? 'link + folder' : a.url ? 'link' : 'folder',
+    hasFolder: Boolean(a.root),
     url: a.url,
     root: a.root,
     created: a.created,
@@ -64,8 +70,14 @@ export function useApps(status: CoreStatus) {
       // Both sides may be sent: the core derives "web" from a URL and keeps the
       // folder, which is what makes one run able to prove and patch.
       const url = input.kind === 'url' || input.kind === 'both' ? input.target : undefined
+      // A folder-only app carries its path in target; a both-app carries the
+      // folder in root. Reading the wrong field created an app with no target.
       const root =
-        input.kind === 'folder' ? input.target : input.kind === 'both' ? input.root : undefined
+        input.kind === 'folder'
+          ? input.root || input.target
+          : input.kind === 'both'
+            ? input.root
+            : undefined
       const created = await api.addApp({
         name: input.name,
         kind: url ? 'web' : 'desktop',
