@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import {
+  Activity,
   Crosshair,
   Gauge,
   KeyRound,
@@ -33,6 +34,7 @@ import { Nightscope } from './screens/Nightscope'
 import { Overclock } from './screens/Overclock'
 import { Settings } from './screens/Settings'
 import { Tripwire } from './screens/Tripwire'
+import { Posture } from './screens/Posture'
 import { Vantage } from './screens/Vantage'
 import { Witness } from './screens/Witness'
 import { useApps } from './lib/useApps'
@@ -45,6 +47,7 @@ import { cn } from './lib/utils'
 type Brand = 'sentinel' | 'vantage'
 type ScreenId =
   | 'apps'
+  | 'posture'
   | 'vantage'
   | 'dragnet'
   | 'perimeter'
@@ -65,6 +68,7 @@ type NavItem = {
 
 const nav: NavItem[] = [
   { id: 'apps', label: 'Apps', icon: LayoutGrid },
+  { id: 'posture', label: 'Posture', icon: Activity },
   { id: 'vantage', label: 'Red Team', icon: Crosshair },
   { id: 'dragnet', label: 'Dragnet', icon: ScanSearch },
   { id: 'perimeter', label: 'Perimeter', icon: Radar },
@@ -90,7 +94,7 @@ const sections: { key: string; ids: ScreenId[] }[] = [
 ]
 
 /** Vantage is the attack product: the app list and the simulator. */
-const vantageNav: ScreenId[] = ['apps', 'vantage', 'settings']
+const vantageNav: ScreenId[] = ['apps', 'posture', 'vantage', 'settings']
 
 export default function App() {
   const core = useCore()
@@ -337,6 +341,9 @@ function Shell({
                 transition={{ duration: 0.16, ease: 'easeOut' }}
                 className="w-full"
               >
+                {screen === 'posture' && (
+                  <Posture apps={apps} status={core.status} onGoTo={(id) => setScreen(id as ScreenId)} />
+                )}
                 {screen === 'apps' && (
                   <Apps
                     apps={apps}

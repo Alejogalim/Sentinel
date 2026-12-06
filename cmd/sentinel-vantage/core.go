@@ -33,6 +33,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/nightscope"
 	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
+	"github.com/Alejogalim/sentinel/internal/posture"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 	"github.com/Alejogalim/sentinel/internal/vault"
@@ -413,6 +414,17 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		}
 		return app, true
 	}
+
+	// ---- Posture ----
+	// One answer from what every feature already recorded: the exposure a Red
+	// Team run proved, the leaks Dragnet found, the defenses that fired. It reads
+	// the store and never probes, so it is safe on page load.
+	posture.Handler{
+		Store:      st,
+		AppByID:    appByID,
+		WriteJSON:  writeJSON,
+		WriteError: writeError,
+	}.Register(mux)
 
 	// ---- Vantage ----
 	// The attack simulation is its own section: it shares the app list, the

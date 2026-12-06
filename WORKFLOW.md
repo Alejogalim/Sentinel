@@ -418,6 +418,22 @@ PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> van
                                                 (400: slot/header mismatch, unknown slot, bad id;
                                                  503: no vault on this machine; empty value = delete)
 DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// Posture — the one answer, built from what the features already recorded. It
+// reads the store and never probes, so it is safe on page load.
+GET /api/posture                    -> [ postSnapshot ]   (every app)
+GET /api/posture/{appId}            -> postSnapshot
+GET /api/posture/{appId}/timeline?limit= -> [ postEvent ]  (limit default 30, max 200)
+// postSnapshot = { appId, appName, exposure, defense, inputs, pressure?, taken }
+//   exposure: the last Red Team run's own score, less the source leaks Dragnet
+//     found (critical 18, high 10, medium 4, low 1). nil when nothing measured:
+//     "not measured" and "perfect" are different answers.
+//   defense: 100 less what a gateway let through unchecked (1 point per 10, capped
+//     at 30). nil when no gateway traffic, canary hit or clone exists yet.
+//   One number would have to weigh exposure against defense, and the weight would
+//   be a guess; two numbers, each citing its inputs, is the answer a person acts on.
+//   inputs is the arithmetic: attack, openFindings, leaks, canaries, canariesSeen,
+//   clones, gatewayEvents, gatewayBlocked.
+// postEvent = { at, kind:"attack|leak|clone|canary|gateway|witness", detail, bad?, good? }
 // Browser discovery (opt-in): POST /api/vantage/run gains browser:true, and the
 // CLI gains --browser. The target is loaded in headless Chromium, the same-origin
 // requests its own code makes are added to the endpoint map the probe and deep

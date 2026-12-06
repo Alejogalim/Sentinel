@@ -846,6 +846,48 @@ export type VantageFindingRow = {
   verifiedAt?: string
 }
 
+/** One app's posture. A nil score means "not measured", not "perfect". */
+export type PostureSnapshot = {
+  appId: number
+  appName: string
+  exposure: number | null
+  defense: number | null
+  inputs: PostureInputs
+  pressure?: string
+  taken: string
+}
+
+export type PostureInputs = {
+  attack?: { runId: number; score: number; mode: string; findings: number; at: string }
+  openFindings: PostureCounts
+  leaks: PostureCounts
+  canaries: number
+  canariesSeen: number
+  clones: number
+  gatewayEvents: number
+  gatewayBlocked: number
+  witnessed: boolean
+  lastRun?: string
+  lastLeak?: string
+}
+
+export type PostureCounts = {
+  critical: number
+  high: number
+  medium: number
+  low: number
+  total: number
+}
+
+/** One thing that happened to the app, from any feature. */
+export type PostureTimelineEntry = {
+  at: string
+  kind: 'attack' | 'leak' | 'clone' | 'canary' | 'gateway' | 'witness'
+  detail: string
+  bad?: boolean
+  good?: boolean
+}
+
 /** How a public target proves the operator may test it. */
 export type VantageOwnership = {
   appId: number
@@ -1167,6 +1209,12 @@ export const api = {
     }),
   vantageClearAuth: (appId: number, slot?: 'cookie' | 'bearer') =>
     request<void>(`/api/vantage/auth/${appId}${slot ? `?slot=${slot}` : ''}`, { method: 'DELETE' }),
+  /** One app's posture: what it gives away, what defended it, what to do next. */
+  posture: (appId: number) => request<PostureSnapshot>(`/api/posture/${appId}`),
+  postureTimeline: (appId: number, limit?: number) =>
+    request<PostureTimelineEntry[]>(
+      `/api/posture/${appId}/timeline${limit ? `?limit=${limit}` : ''}`,
+    ),
   /** The token an app publishes, and whether its proof was found. */
   vantageOwnership: (appId: number) =>
     request<VantageOwnership>(`/api/vantage/ownership/${appId}`),
