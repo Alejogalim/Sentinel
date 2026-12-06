@@ -684,7 +684,9 @@ function FixAllDialog({
   const [error, setError] = useState<string | null>(null)
   const [applying, setApplying] = useState(false)
   const [result, setResult] = useState<VantageFixResult | null>(null)
-  const [branch, setBranch] = useState(canBranch)
+  // Off by default: a folder need not be a git work tree, and choosing a branch
+  // for one that is not fails the whole batch. The operator opts in.
+  const [branch, setBranch] = useState(false)
   const seq = useRef(0)
 
   useEffect(() => {

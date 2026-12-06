@@ -283,8 +283,15 @@ func (v *vantageAPI) start(app store.App, opts adversary.Options) vantageStatus 
 	v.mu.Lock()
 	v.runs[id] = run
 	v.order = append(v.order, id)
+	// Evict the oldest finished run, never one that is still going: its goroutine
+	// still writes through this pointer, and dropping it would lose the report
+	// and leave a poller waiting for a run that no longer exists.
 	for len(v.order) > maxVantageRuns {
-		delete(v.runs, v.order[0])
+		oldest := v.order[0]
+		if r, ok := v.runs[oldest]; ok && r.Status == "running" {
+			break
+		}
+		delete(v.runs, oldest)
 		v.order = v.order[1:]
 	}
 	v.mu.Unlock()

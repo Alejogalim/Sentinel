@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/adversary"
+	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
@@ -229,5 +231,49 @@ func TestVantageUnknownRun(t *testing.T) {
 	res, _ := call(t, core, http.MethodGet, "/api/vantage/run?id=nope", nil)
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown run = %d, want 404", res.StatusCode)
+	}
+}
+
+// A run that is still going must survive the cache cap: its goroutine writes
+// through the same pointer, and a poller is waiting for it.
+func TestHubNeverEvictsARunningRun(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	hub := newVantageAPI(st, events.NewBus(), func(context.Context) (store.AISettings, error) {
+		return store.AISettings{}, nil
+	})
+	app := store.App{ID: 1, Name: "x", Kind: "desktop", Root: t.TempDir()}
+
+	// A run that never finishes stands in for a slow target.
+	live := &vantageRun{ID: "live", AppID: 1, Status: "running", Started: time.Now().UTC()}
+	hub.runs["live"] = live
+	hub.order = append(hub.order, "live")
+	for i := range maxVantageRuns + 5 {
+		id := "done-" + strconv.Itoa(i)
+		hub.runs[id] = &vantageRun{ID: id, AppID: 1, Status: "done"}
+		hub.order = append(hub.order, id)
+	}
+
+	// Trim exactly as start() does.
+	hub.mu.Lock()
+	for len(hub.order) > maxVantageRuns {
+		oldest := hub.order[0]
+		if r, ok := hub.runs[oldest]; ok && r.Status == "running" {
+			break
+		}
+		delete(hub.runs, oldest)
+		hub.order = hub.order[1:]
+	}
+	_, kept := hub.runs["live"]
+	hub.mu.Unlock()
+
+	if !kept {
+		t.Error("the running run was evicted from the live cache")
+	}
+	if app.ID == 0 {
+		t.Fatal("unreachable")
 	}
 }

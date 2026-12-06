@@ -365,7 +365,9 @@ func ApplyAll(root string, fixes []Fix, branch bool) (FixResult, error) {
 	if branch {
 		b, from, err := dragnet.ApplyOnBranch(abs, combined)
 		if err != nil {
-			return FixResult{}, err
+			// A branch needs a git work tree. Say that once, in the operator's
+			// words, instead of relaying git's own discovery output.
+			return FixResult{}, fmt.Errorf("%w: a branch needs this folder to be a git work tree with the files committed; uncheck the branch option to write in place", err)
 		}
 		res.Branch, res.From = b, from
 		return res, nil
