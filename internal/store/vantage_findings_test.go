@@ -572,3 +572,54 @@ func TestSetFindingVerdict(t *testing.T) {
 		t.Errorf("unknown fingerprint = %v, want ErrNotFound", err)
 	}
 }
+
+// The ownership token is a normal app field: it survives an update that does not
+// touch it, and it is written when it is the thing being set.
+func TestAppOwnershipToken(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	app, err := st.CreateApp(ctx, App{Name: "own", Kind: "web", URL: "http://127.0.0.1:8091"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.OwnershipToken != "" {
+		t.Errorf("a new app has a token: %q", app.OwnershipToken)
+	}
+
+	token := "sv-0123456789abcdef0123456789abcdef"
+	updated, err := st.UpdateApp(ctx, app.ID, AppPatch{OwnershipToken: &token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.OwnershipToken != token {
+		t.Errorf("token = %q", updated.OwnershipToken)
+	}
+
+	// A rename must not drop it.
+	name := "renamed"
+	renamed, err := st.UpdateApp(ctx, app.ID, AppPatch{Name: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renamed.OwnershipToken != token {
+		t.Errorf("a rename dropped the token: %q", renamed.OwnershipToken)
+	}
+
+	// And it comes back through the list the same way.
+	apps, err := st.ListApps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range apps {
+		if a.ID == app.ID {
+			found = true
+			if a.OwnershipToken != token {
+				t.Errorf("ListApps token = %q", a.OwnershipToken)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the app is missing from ListApps")
+	}
+}

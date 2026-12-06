@@ -418,6 +418,18 @@ PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> van
                                                 (400: slot/header mismatch, unknown slot, bad id;
                                                  503: no vault on this machine; empty value = delete)
 DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// Ownership (migration 0013). A public address must prove it is the operator's
+// before a run touches it: SENTINEL_VANTAGE_ALLOW_REMOTE=1 says this install may
+// test remote targets at all, and the token says this operator owns this one.
+// Loopback and private addresses need no proof: reaching them already means
+// being on that machine or network.
+POST /api/vantage/ownership/{appId}          -> ownershipView  (mints the token if none; idempotent)
+GET  /api/vantage/ownership/{appId}          -> ownershipView  (verifies; never mints)
+// ownershipView = { appId, token?, filePath, fileBody?, dnsName?, dnsValue?, verified, reason?, needsProof }
+// The proof is read at GET /.well-known/sentinel-vantage.txt (the token on a line
+// of its own) or a TXT record at _sentinel-vantage.<host>. A redirect or a
+// substring of a longer word is not a proof. A run against a public app with no
+// proof is a 403 that names the token and both places to publish it.
 // The report is a file the operator can send: one self-contained HTML document,
 // no script, no external asset, so it survives a mail attachment and opens on a
 // machine that has never heard of Sentinel. Everything from the target is

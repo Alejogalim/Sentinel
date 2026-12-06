@@ -5,6 +5,7 @@ import {
   type VantageFinding,
   type VantageAuthMeta,
   type VantageFindingRow,
+  type VantageOwnership,
   type VantageFix,
   type VantageFixResult,
   type VantageReport,
@@ -417,6 +418,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
         <>
           <SessionPanel app={app ?? null} status={status} onRunWithSession={running} />
 
+          <OwnershipPanel app={app ?? null} status={status} />
+
           <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="App to test">
             {apps.map((a) => (
               <button
@@ -788,6 +791,132 @@ function SessionPanel({
       {error && <p className="mt-2 text-xs text-ember">{error}</p>}
       {note && <p className="mt-2 text-xs text-verdigris">{note}</p>}
       {!available && reason && <p className="mt-2 text-xs text-ash">{reason}</p>}
+    </Card>
+  )
+}
+
+/**
+ * OwnershipPanel is the proof that a public target is the operator's.
+ *
+ * A loopback or private address needs nothing: reaching it already means being
+ * on that machine. A public one needs a token published where only its owner
+ * can write, and until the proof is found a run is refused — which is the whole
+ * point, because "I promise it's mine" is what a stranger would say too.
+ */
+function OwnershipPanel({ app, status }: { app: AppView | null; status: CoreStatus }) {
+  const [view, setView] = useState<VantageOwnership | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState('')
+
+  const load = useCallback(async () => {
+    if (!app || status !== 'online') {
+      setView(null)
+      return
+    }
+    try {
+      setView(await api.vantageOwnership(app.id))
+      setError(null)
+    } catch (e) {
+      setView(null)
+      setError(messageOf(e))
+    }
+  }, [app, status])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function mint() {
+    if (!app || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      setView(await api.vantageMintOwnership(app.id))
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function copy(text: string, what: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(what)
+      window.setTimeout(() => setCopied(''), 1500)
+    } catch {
+      setError('the clipboard is not available; select the text and copy it')
+    }
+  }
+
+  // A private target needs no proof, so there is nothing to show and nothing to
+  // explain: the panel stays out of the way.
+  if (!view || view.needsProof === false) return null
+
+  return (
+    <Card className="mb-4">
+      <CardHeader>
+        <CardTitle>Ownership</CardTitle>
+        <Badge tone={view.verified ? 'verdigris' : 'ember'}>
+          {view.verified ? 'proved' : 'not proved'}
+        </Badge>
+      </CardHeader>
+
+      <p className="mt-1 text-xs leading-snug text-ash">
+        {view.verified
+          ? view.reason
+          : 'A public address has to prove it is yours before a run will touch it. Publish the token below, then check again — the same proof Google Search Console asks for.'}
+      </p>
+
+      {!view.verified && view.token && (
+        <>
+          <div className="mt-3 space-y-2 text-xs">
+            <div className="rounded border border-seam bg-basalt px-3 py-2">
+              <p className="text-[10px] uppercase tracking-widest text-ash">Token</p>
+              <p className="mt-0.5 flex items-center gap-2 font-mono text-ivory">
+                <span className="break-all">{view.token}</span>
+                <button
+                  type="button"
+                  className="shrink-0 text-[11px] text-gold underline-offset-2 hover:underline"
+                  onClick={() => void copy(view.token!, 'token')}
+                >
+                  {copied === 'token' ? 'copied' : 'copy'}
+                </button>
+              </p>
+            </div>
+            <div className="rounded border border-seam bg-basalt px-3 py-2">
+              <p className="text-[10px] uppercase tracking-widest text-ash">
+                File · {view.filePath}
+              </p>
+              <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-ivory/85">{view.fileBody}</pre>
+            </div>
+            <div className="rounded border border-seam bg-basalt px-3 py-2">
+              <p className="text-[10px] uppercase tracking-widest text-ash">
+                or DNS · TXT {view.dnsName}
+              </p>
+              <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-ivory/85">{view.dnsValue}</pre>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => void load()} disabled={busy}>
+              Check the proof
+            </Button>
+            {view.reason && !view.verified && <p className="text-xs text-ash">{view.reason}</p>}
+          </div>
+        </>
+      )}
+
+      {!view.verified && !view.token && (
+        <div className="mt-3">
+          <Button variant="secondary" size="sm" onClick={() => void mint()} loading={busy}>
+            Create the token
+          </Button>
+        </div>
+      )}
+
+      {error && <p className="mt-2 text-xs text-ember">{error}</p>}
     </Card>
   )
 }

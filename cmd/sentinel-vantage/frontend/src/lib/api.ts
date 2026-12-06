@@ -846,6 +846,19 @@ export type VantageFindingRow = {
   verifiedAt?: string
 }
 
+/** How a public target proves the operator may test it. */
+export type VantageOwnership = {
+  appId: number
+  token?: string
+  filePath: string
+  fileBody?: string
+  dnsName?: string
+  dnsValue?: string
+  verified: boolean
+  reason?: string
+  needsProof: boolean
+}
+
 /** One verification's answer for one finding. */
 export type VantageVerifyVerdict = {
   fingerprint: string
@@ -1151,6 +1164,15 @@ export const api = {
     }),
   vantageClearAuth: (appId: number, slot?: 'cookie' | 'bearer') =>
     request<void>(`/api/vantage/auth/${appId}${slot ? `?slot=${slot}` : ''}`, { method: 'DELETE' }),
+  /** The token an app publishes, and whether its proof was found. */
+  vantageOwnership: (appId: number) =>
+    request<VantageOwnership>(`/api/vantage/ownership/${appId}`),
+  /** Mint the token if there is none, and answer the instructions. */
+  vantageMintOwnership: (appId: number) =>
+    request<VantageOwnership>(`/api/vantage/ownership/${appId}`, {
+      method: 'POST',
+      body: '{}',
+    }),
   /** The download URL for a run's self-contained HTML report. */
   vantageReportUrl: (appId: number, runId: string) =>
     `${CORE}/api/vantage/report?appId=${appId}&runId=${encodeURIComponent(runId)}`,

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,9 +110,19 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 			return
 		}
 		if strings.TrimSpace(app.URL) != "" {
-			if _, err := adversary.CheckURL(r.Context(), app.URL, body.Consent); err != nil {
+			u, err := adversary.CheckURL(r.Context(), app.URL, body.Consent)
+			if err != nil {
 				writeError(w, http.StatusBadRequest, err)
 				return
+			}
+			// A public address has to prove itself. The env var says this install
+			// may test remote targets at all; the token says this operator owns
+			// this one. Both, or the run does not start.
+			if body.Consent && adversary.NeedsOwnership(u.Hostname()) {
+				if err := adversary.VerifyOwnership(r.Context(), app.URL, app.OwnershipToken, nil); err != nil {
+					writeError(w, http.StatusForbidden, err)
+					return
+				}
 			}
 		}
 
@@ -289,6 +300,70 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		_, _ = w.Write(body)
+	})
+
+	// Minting the token an app publishes. It is not a secret, so it is returned:
+	// the operator has to copy it into a file or a DNS record.
+	mux.HandleFunc("POST /api/vantage/ownership/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := appByIDPath(w, r, appByID)
+		if !ok {
+			return
+		}
+		token := strings.TrimSpace(app.OwnershipToken)
+		if token == "" {
+			minted, err := adversary.NewOwnershipToken()
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			token = minted
+			if _, err := v.st.UpdateApp(r.Context(), app.ID, store.AppPatch{OwnershipToken: &token}); err != nil {
+				writeError(w, appErrorStatus(err), err)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, ownershipInstructions(app, token))
+	})
+
+	// Checking a proof without starting a run: the operator publishes, clicks
+	// verify, and only then sends the red team.
+	mux.HandleFunc("GET /api/vantage/ownership/{appId}", func(w http.ResponseWriter, r *http.Request) {
+		app, ok := appByIDPath(w, r, appByID)
+		if !ok {
+			return
+		}
+		status := ownershipInstructions(app, app.OwnershipToken)
+		if strings.TrimSpace(app.URL) == "" {
+			status.Verified = false
+			status.Reason = "this app has no address, so there is nothing to prove"
+			writeJSON(w, http.StatusOK, status)
+			return
+		}
+		u, err := adversary.CheckURL(r.Context(), app.URL, true)
+		if err != nil {
+			status.Reason = err.Error()
+			writeJSON(w, http.StatusOK, status)
+			return
+		}
+		if !adversary.NeedsOwnership(u.Hostname()) {
+			status.Verified = true
+			status.Reason = "a loopback or private address needs no proof: reaching it already means you are on that machine or network"
+			writeJSON(w, http.StatusOK, status)
+			return
+		}
+		if strings.TrimSpace(app.OwnershipToken) == "" {
+			status.Reason = "no token has been minted for this app yet"
+			writeJSON(w, http.StatusOK, status)
+			return
+		}
+		if err := adversary.VerifyOwnership(r.Context(), app.URL, app.OwnershipToken, nil); err != nil {
+			status.Reason = err.Error()
+			writeJSON(w, http.StatusOK, status)
+			return
+		}
+		status.Verified = true
+		status.Reason = "the proof was found at " + app.URL
+		writeJSON(w, http.StatusOK, status)
 	})
 
 	mux.HandleFunc("POST /api/vantage/fix/preview", func(w http.ResponseWriter, r *http.Request) {
@@ -634,4 +709,43 @@ func reportFilename(appName string, rep adversary.Report) string {
 		when = time.Now().UTC()
 	}
 	return "vantage-" + base + "-" + when.UTC().Format("20060102-1504") + ".html"
+}
+
+// ownershipView is what the screen needs to walk an operator through proving a
+// target: the token to publish, where to put it, and whether it was found.
+type ownershipView struct {
+	AppID      int64  `json:"appId"`
+	Token      string `json:"token,omitempty"`
+	FilePath   string `json:"filePath"`
+	FileBody   string `json:"fileBody,omitempty"`
+	DNSName    string `json:"dnsName,omitempty"`
+	DNSValue   string `json:"dnsValue,omitempty"`
+	Verified   bool   `json:"verified"`
+	Reason     string `json:"reason,omitempty"`
+	NeedsProof bool   `json:"needsProof"`
+}
+
+// ownershipInstructions builds the view for an app and its token.
+func ownershipInstructions(app store.App, token string) ownershipView {
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(app.URL)); err == nil {
+		host = u.Hostname()
+	}
+	v := ownershipView{AppID: app.ID, Token: token, FilePath: adversary.WellKnownPath}
+	v.NeedsProof = host != "" && adversary.NeedsOwnership(host)
+	if token != "" {
+		v.FileBody = "sentinel-vantage ownership proof\n" + token + "\n"
+		v.DNSName = adversary.TXTRecordPrefix + host
+		v.DNSValue = token
+	}
+	return v
+}
+
+// appByIDPath is appByID for a route that carries the id in the path.
+func appByIDPath(w http.ResponseWriter, r *http.Request, appByID func(http.ResponseWriter, *http.Request, int64) (store.App, bool)) (store.App, bool) {
+	id, ok := pathAppID(w, r, appByID)
+	if !ok {
+		return store.App{}, false
+	}
+	return appByID(w, r, id)
 }
