@@ -251,6 +251,28 @@ Two defects the live runs caught, both fixed with tests:
 Not started (they are tomorrow onward, per §5–6): vault + session (F2), verify-after-fix,
 browser discovery, benchmark, domain ownership.
 
+## 12c. Status, 2026-12-07
+
+Landed on `lead/vantage-f1`, each with tests and a live check:
+
+| Item | State |
+|---|---|
+| F1 fingerprints + finding state | done (12/06) |
+| Red Team rename (display only) | done |
+| CI mode: fail-on, baseline, SARIF, exit 0/1/2 | done |
+| `internal/vault` + session (keyring, 0600 fallback) | done |
+| Verify after fix (`POST /api/vantage/verify`) | done |
+| Benchmark against a hand-written manifest | done — 17/17, precision 100%, and 94% with one entry removed |
+| Parallel force-browsing + exact budget under concurrency | done (also fixed an RE2 panic) |
+| Self-contained HTML report | done |
+| Domain ownership (well-known file or DNS TXT) | done |
+| Browser discovery (opt-in, bounded) | done — found 3 endpoints an HTML crawl could not |
+| Unified posture + timeline | done |
+
+Still open from §6: scheduled runs (needs Nucleus), Nitro/Express and FastAPI autofix, new vuln
+classes (time-based SQLi, dependency CVEs), fleet view, desktop binary pass. Those are cut in the
+order §7 names.
+
 ## 13. How this shows up in the submission
 
 Three of these items are worth more than code in the write-up, because they are checkable:
