@@ -305,6 +305,16 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, appIds])
 
+  const autoOpened = useRef(false)
+  useEffect(() => {
+    if (autoOpened.current || bundle || loadingStored) return
+    if (status !== 'online' || bundleApps.length === 0) return
+    if (bundleApps.some((a) => a.id === selected)) return
+    autoOpened.current = true
+    setSelected(bundleApps[0].id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bundle, loadingStored, status, bundleApps, selected])
+
   const app = apps.find((a) => a.id === selected)
   const files = filesOf(bundle)
   const decoys = decoysOf(bundle)
@@ -687,13 +697,21 @@ function BundleStatus({
         <div className="flex flex-wrap items-center gap-4 text-[11px] text-ash">
           <span>{files} honest</span>
           <span>{decoys} decoys</span>
-          {stats && Number.isFinite(stats.decoyHits) && (
-            <span>{stats.decoyHits} decoy hits</span>
-          )}
+
           {blocks > 0 && <span className="text-ember">{blocks} blocking</span>}
           {warns > 0 && <span className="text-amber">{warns} warnings</span>}
         </div>
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+        {stats && Number.isFinite(stats.decoyHits) && (
+          <div className="ml-auto flex items-baseline gap-3">
+            <span className="font-mono text-[22px] leading-none tabular-nums text-ivory">
+              {stats.decoyHits.toLocaleString()}
+            </span>
+            <span className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+              absorbed by decoys
+            </span>
+          </div>
+        )}
+        <div className={cn('flex min-w-0 items-center gap-2', stats ? '' : 'ml-auto')}>
           {signed && bundle.signature?.trim() ? (
             <>
               <code
