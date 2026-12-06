@@ -46,3 +46,23 @@ key would invalidate every licence already issued, invisibly.
 **Not done:** dogfooding (Sentinel's own build through Carbon + Tripwire, Witness
 snapshot of Sentinel). It needs L5 (Carbon), which is still `doc.go`. When it
 lands, the demo line becomes "Sentinel protects itself" with our own scan output.
+
+### Dec 6 — dogfooding (the step that waited on L5)
+
+Carbon and Tripwire on Sentinel itself, every number from a real run.
+
+**Carbon on our own release** (`carbon go --pkg ./cmd/sentinel-perimeter --runs 2`, n=4):
+- binary size 11.4 MB → 26.3 MB (**+130.7%**)
+- source names recovered 44.4% → 9.8% (**−77.9%**)
+- string literals recovered 44.5% → 3.9% (**−91.2%**)
+- build time 1.5 s → 7.8 s (**+420%**)
+
+The honest reading for the write-up: garble removes most retrievable names and literals but roughly doubles the binary and multiplies build time. Results JSON is in `docs/results/carbon/` (the UI reads the same directory).
+
+**Tripwire on Sentinel's own source.** Run in a throwaway `git worktree` at `/tmp/sentinel-dogfood`, because canaries must never be committed to a public repo (AGENTS.md). The patch added `cmd/sentinel-nucleus/tripwire_decoys.go` and one registration line in the app's own route table:
+`mux.HandleFunc("/api/_v6/user-supported-JZIG", resolveNotifyBareV7)`.
+A normal build served `{"sku":"TX-7971-X","marks":["TX-7971-X","/api/_v6/user-supported-JZIG","reconcileRandPrologueV7"]}`, and `POST /api/tripwire/decode` on that response returned **3 hits (endpoint, sku, function)** naming the marks back. The worktree and the temp binaries were removed afterwards; nothing canary-bearing was committed.
+
+**Witness snapshot of Sentinel itself.** Bundle **28**, **264 files**, digest `216da796…`, FreeTSA and Rekor present, `verify → ok=true, digest=true, tsa=true, rekor=true`.
+
+T4 is now complete: pass test on both halves, plus the dogfooding step.

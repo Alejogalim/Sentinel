@@ -22,10 +22,19 @@ fi
 trap 'rmdir "$lock" 2>/dev/null' EXIT
 stamp() { date -u +%FT%TZ; }
 
-notify() {
-	# Desktop notification when possible; silent when not (ssh, CI).
-	command -v osascript >/dev/null 2>&1 && \
-		osascript -e "display notification \"$1\" with title \"Sentinel auto-pull\"" >/dev/null 2>&1 || true
+# alert shows a Notification Center banner AND a small dialog that dismisses
+# itself. The message travels through the environment so a commit subject with
+# quotes cannot break the AppleScript. Silent where osascript does not exist.
+alert() {
+	command -v osascript >/dev/null 2>&1 || return 0
+	AUTOPULL_MSG="$1" osascript \
+		-e 'display notification (system attribute "AUTOPULL_MSG") with title "Sentinel auto-pull"' \
+		>/dev/null 2>&1 || true
+	# The dialog is the part that cannot be missed; it gives up on its own so a
+	# merge never blocks on a click.
+	AUTOPULL_MSG="$1" osascript \
+		-e 'display dialog (system attribute "AUTOPULL_MSG") with title "Sentinel auto-pull" buttons {"OK"} default button 1 giving up after 10' \
+		>/dev/null 2>&1 &
 }
 
 say() {
@@ -56,28 +65,30 @@ git log --oneline "HEAD..origin/main" | head -10 | sed 's/^/    /' >>"$log"
 if ! git merge --no-edit origin/main >>"$log" 2>&1; then
 	git merge --abort 2>/dev/null || true
 	say "CONFLICT: merge aborted, tree left as it was (needs a human)"
-	notify "Merge conflict on $branch — auto-pull stopped"
+	alert "Merge conflict on $branch — auto-pull stopped, tree left as it was."
 	exit 1
 fi
 
 say "merged cleanly"
-notify "Merged $behind commit(s) from origin/main"
+newest="$(git log --oneline -1 | cut -c1-60)"
 
 # Build and the packages closest to the merge surface. A failure is reported but
 # does not undo the merge: a broken build with the lead's code present is easier
 # to fix than a reverted history.
+build_state="build ok"
 if go build ./... >>"$log" 2>&1; then
 	say "go build: ok"
 else
+	build_state="BUILD FAILED"
 	say "go build: FAILED (see $log)"
-	notify "Build failed after auto-merge"
 fi
 
+test_state="tests ok"
 if go test ./internal/store/ ./internal/perimeter/ ./internal/maze/ ./internal/vouch/ ./internal/tripwire/ ./internal/witness/ ./internal/lineup/ -timeout 240s >>"$log" 2>&1; then
 	say "tests: ok"
 else
+	test_state="TESTS FAILED"
 	say "tests: FAILED (see $log)"
-	notify "Tests failed after auto-merge"
 fi
 
 # Keep the remote branch in step with the merge we just made.
@@ -88,5 +99,8 @@ if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
 		say "push failed (see $log)"
 	fi
 fi
+
+alert "Merged $behind commit(s) from origin/main — $build_state, $test_state.
+Newest: $newest"
 
 say "done"
