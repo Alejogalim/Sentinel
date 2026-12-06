@@ -5,7 +5,6 @@ import {
   type MazeBundle,
   type MazeDecoy,
   type MazeProblem,
-  type MazeStats,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
@@ -95,7 +94,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const [problems, setProblems] = useState<MazeProblem[]>([])
   /** True only after this core has signed a bundle; a draft is never signed. */
   const [signed, setSigned] = useState(false)
-  const [stats, setStats] = useState<MazeStats | null>(null)
 
   const [drafting, setDrafting] = useState(false)
   const [approving, setApproving] = useState(false)
@@ -142,7 +140,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
    * never replaced by the stored bundle.
    */
   useEffect(() => {
-    setStats(null)
     setDraftProblem(null)
     setApproveProblem(null)
     if (selected === null || status !== 'online') {
@@ -171,14 +168,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         }
       }
 
-      try {
-        const counters = await api.mazeStats(appId)
-        if (!alive || mine !== loadSeq.current) return
-        setStats(counters)
-      } catch {
-        // No stats route (or not ready): hide the counter rather than show 0.
-        if (alive && mine === loadSeq.current) setStats(null)
-      }
     }
 
     void load()
@@ -451,7 +440,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             warns={problems.length - blocks.length}
             files={files.length}
             decoys={decoys.length}
-            stats={stats}
             stale={stale}
             today={today}
           />
@@ -656,7 +644,6 @@ function BundleStatus({
   warns,
   files,
   decoys,
-  stats,
   stale,
   today,
 }: {
@@ -666,7 +653,6 @@ function BundleStatus({
   warns: number
   files: number
   decoys: number
-  stats: MazeStats | null
   stale: boolean
   today: string
 }) {
@@ -697,9 +683,6 @@ function BundleStatus({
         <div className="flex flex-wrap items-center gap-4 text-[11px] text-ash">
           <span>{files} honest</span>
           <span>{decoys} decoys</span>
-          {stats && Number.isFinite(stats.decoyHits) && (
-            <span>{stats.decoyHits.toLocaleString()} absorbed by decoys</span>
-          )}
           {blocks > 0 && <span className="text-ember">{blocks} blocking</span>}
           {warns > 0 && <span className="text-amber">{warns} warnings</span>}
         </div>
@@ -753,41 +736,6 @@ function ProblemNotice({ problem }: { problem: Problem }) {
       <p className="text-sm text-ember">{problem.message}</p>
       <p className="mt-1 text-xs text-ash">{problem.hint}</p>
     </div>
-  )
-}
-
-/** The demo number: requests Maze answered with decoys instead of the real app. */
-function Counter({ stats }: { stats: MazeStats }) {
-  // A missing or malformed count is hidden, never rendered as a convincing 0.
-  const hits = Number.isFinite(stats.decoyHits) ? stats.decoyHits : null
-  const agents = Number.isFinite(stats.agentRequests) ? stats.agentRequests : null
-  const humans = Number.isFinite(stats.humanRequests) ? stats.humanRequests : null
-  if (hits === null) return null
-  return (
-    <section
-      aria-labelledby="maze-counter"
-      className="mb-5 rounded-lg border border-seam bg-basalt/80 px-4 py-3"
-    >
-      <h2 id="maze-counter" className="text-[10px] uppercase tracking-widest text-ash">
-        Absorbed
-      </h2>
-      <p className="mt-1 text-sm text-ivory">
-        Maze absorbed{' '}
-        <span className="font-display text-lg text-gold">{hits.toLocaleString()}</span>{' '}
-        {hits === 1 ? 'agent request' : 'agent requests'}.
-      </p>
-      <p className="mt-1 text-[11px] text-ash">
-        Decoys answered them instead of the app.
-        {agents !== null && humans !== null && (
-          <>
-            {' '}
-            From {agents.toLocaleString()} agent and {humans.toLocaleString()} human requests the
-            core has counted.
-          </>
-        )}{' '}
-        Measured, not estimated.
-      </p>
-    </section>
   )
 }
 
