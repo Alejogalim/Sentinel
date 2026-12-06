@@ -1,0 +1,32 @@
+{
+  "v": 2,
+  "kind": "go",
+  "target": "sentinel-perimeter",
+  "variant": "hardened",
+  "n": 1,
+  "started": "2026-12-06T18:25:55.080174Z",
+  "finished": "2026-12-06T18:26:13.908811Z",
+  "tool": {
+    "name": "garble",
+    "version": "v0.18.0",
+    "args": [
+      "-literals",
+      "-tiny",
+      "build",
+      "-trimpath",
+      "-o",
+      "<out>",
+      "./cmd/sentinel-perimeter"
+    ]
+  },
+  "go": {
+    "sizeBytes": 26288178,
+    "symbols": 111,
+    "sourceNames": 441,
+    "namesRecovered": 43,
+    "sourceStrings": 879,
+    "stringsRecovered": 34,
+    "baselineExcluded": 125,
+    "buildSeconds": 11.648040625
+  }
+}
