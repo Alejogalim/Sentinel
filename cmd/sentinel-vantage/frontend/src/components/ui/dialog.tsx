@@ -3,20 +3,61 @@ import { X } from 'lucide-react'
 import * as React from 'react'
 import { cn } from '../../lib/utils'
 
-export const Dialog = DialogPrimitive.Root
 export const DialogTrigger = DialogPrimitive.Trigger
 export const DialogClose = DialogPrimitive.Close
+
+/** Tracks the exit animation so Content and Overlay can fade out before Radix
+    unmounts them. Without this a dialog snaps shut after opening smoothly. */
+const ClosingContext = React.createContext(false)
+
+export function Dialog({
+  open,
+  onOpenChange,
+  children,
+}: React.ComponentProps<typeof DialogPrimitive.Root>) {
+  const [mounted, setMounted] = React.useState(Boolean(open))
+  const [closing, setClosing] = React.useState(false)
+
+  // Controlled close: the parent flips `open` to false, we play the exit first,
+  // then let Radix unmount. Without this the panel vanishes mid-transition.
+  React.useEffect(() => {
+    if (open) {
+      setMounted(true)
+      setClosing(false)
+      return
+    }
+    if (!mounted) return
+    setClosing(true)
+    const timer = window.setTimeout(() => {
+      setMounted(false)
+      setClosing(false)
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [open, mounted])
+
+  return (
+    <DialogPrimitive.Root open={mounted} onOpenChange={onOpenChange}>
+      <ClosingContext.Provider value={closing}>{children}</ClosingContext.Provider>
+    </DialogPrimitive.Root>
+  )
+}
 
 export function DialogContent({
   className,
   children,
   ...props
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
+  const closing = React.useContext(ClosingContext)
+
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay
         data-dialog-motion
-        className="fixed inset-0 z-40 bg-void/80 [animation:dialog-overlay-in_140ms_ease-out]"
+        className={cn(
+          'fixed inset-0 z-40 bg-void/80 [animation:dialog-overlay-in_140ms_ease-out]',
+          'transition-opacity duration-100 ease-out',
+          closing && 'pointer-events-none opacity-0',
+        )}
       />
       <DialogPrimitive.Content
         data-dialog-motion
@@ -25,6 +66,8 @@ export function DialogContent({
           'rounded-[10px] bg-basalt p-6 ring-1 ring-inset ring-white/[0.08]',
           'shadow-[inset_0_1px_0_rgba(239,232,216,0.06)]',
           '[animation:dialog-panel-in_160ms_cubic-bezier(0.16,1,0.3,1)]',
+          'transition-[opacity,scale] duration-[120ms] ease-out',
+          closing && 'pointer-events-none scale-[0.98] opacity-0 [animation:none]',
           className,
         )}
         {...props}
@@ -47,7 +90,7 @@ export function DialogTitle({
 }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
   return (
     <DialogPrimitive.Title
-      className={cn('text-[15px] font-medium text-ivory', className)}
+      className={cn('pr-8 text-[15px] font-medium text-ivory', className)}
       {...props}
     />
   )

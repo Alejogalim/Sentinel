@@ -189,7 +189,7 @@ function Shell({
               />
               <span className="text-[11px] text-ash-dim">
                 {core.status === 'online'
-                  ? 'core online'
+                  ? `core online${events.count > 0 ? ` · ${events.count} events` : ''}`
                   : core.status === 'connecting'
                     ? 'connecting'
                     : 'core offline'}
@@ -229,9 +229,22 @@ function Shell({
                       setSelectedId(id)
                       setScreen('dragnet')
                     }}
+                    onRestore={(app) =>
+                      void addApp({
+                        name: app.name,
+                        kind: app.isURL ? 'url' : 'folder',
+                        target: app.target,
+                      })
+                    }
                   />
                 )}
-                {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
+                {screen === 'dragnet' && (
+                  <Dragnet
+                    apps={apps}
+                    status={core.status}
+                    onOpenApps={() => setScreen('apps')}
+                  />
+                )}
                 {screen === 'maze' && <Maze apps={apps} status={core.status} />}
                 {screen === 'witness' && <Witness apps={apps} status={core.status} />}
                 {screen === 'perimeter' && <Monitor />}

@@ -131,8 +131,11 @@ export function Monitor() {
   const [offline, setOffline] = useState(false)
   const [feed, setFeed] = useState<SentinelEvent[]>([])
 
+  // The event stream drives the feed and triggers a reconcile, so the table is
+  // never more than a beat behind without polling it every second.
   useEffect(() => {
     let live = true
+    let pending: number | undefined
     const poll = () => {
       getJSON<PerimeterSnapshot>('/api/perimeter/sessions')
         .then((next) => {
@@ -146,21 +149,22 @@ export function Monitor() {
         })
     }
     poll()
-    const id = window.setInterval(poll, 1000)
+    const id = window.setInterval(poll, 5000)
+    const unsubscribe = subscribeEvents((e) => {
+      if (FEED_KINDS[e.kind]) setFeed((prev) => [e, ...prev].slice(0, 20))
+      if (pending) return
+      pending = window.setTimeout(() => {
+        pending = undefined
+        if (live) poll()
+      }, 250)
+    }, '/api/perimeter/events')
     return () => {
       live = false
       window.clearInterval(id)
+      if (pending) window.clearTimeout(pending)
+      unsubscribe()
     }
   }, [])
-
-  useEffect(
-    () =>
-      subscribeEvents((e) => {
-        if (!FEED_KINDS[e.kind]) return
-        setFeed((prev) => [e, ...prev].slice(0, 20))
-      }, '/api/perimeter/events'),
-    [],
-  )
 
   const sessions = snapshot?.sessions ?? []
   const absorbed = snapshot?.absorbed ?? 0

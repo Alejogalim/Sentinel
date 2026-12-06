@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
@@ -15,6 +16,7 @@ export function Apps({
   onAdd,
   onRemove,
   onScan,
+  onRestore,
 }: {
   apps: AppView[]
   status: CoreStatus
@@ -23,8 +25,19 @@ export function Apps({
   onAdd: () => void
   onRemove: (id: number) => void
   onScan: (id: number) => void
+  onRestore: (app: AppView) => void
 }) {
   const [removing, setRemoving] = useState<AppView | null>(null)
+  /** The app removed in this session, held just long enough to undo it. */
+  const [undo, setUndo] = useState<AppView | null>(null)
+  const undoTimer = useRef<number | undefined>(undefined)
+
+  useEffect(
+    () => () => {
+      if (undoTimer.current) window.clearTimeout(undoTimer.current)
+    },
+    [],
+  )
 
   return (
     <>
@@ -49,6 +62,23 @@ export function Apps({
         </div>
       )}
 
+      {status === 'online' && apps.length > 0 && (
+        <div className="mb-5 grid grid-cols-3 gap-4">
+          {[
+            ['Apps protected', apps.length],
+            ['Live URLs', apps.filter((a) => a.isURL).length],
+            ['Source folders', apps.filter((a) => !a.isURL).length],
+          ].map(([label, value]) => (
+            <div key={label} className="rounded-lg bg-basalt/70 p-4 ring-1 ring-inset ring-white/[0.06]">
+              <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{label}</div>
+              <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
+                {value}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {status === 'online' && apps.length === 0 ? (
         <Card className="border border-dashed border-seam/80 py-16 text-center">
           <CardTitle className="text-[15px]">No apps yet</CardTitle>
@@ -62,8 +92,16 @@ export function Apps({
         </Card>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {apps.map((app) => (
-            <Card key={app.id}>
+          <AnimatePresence initial={false}>
+            {apps.map((app) => (
+              <motion.div
+                key={app.id}
+                layout
+                exit={{ opacity: 0, scale: 0.98 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                className="min-w-0"
+              >
+            <Card>
               <CardHeader>
                 <div className="min-w-0">
                   <CardTitle>{app.name}</CardTitle>
@@ -102,7 +140,9 @@ export function Apps({
                 </p>
               </CardBody>
             </Card>
-          ))}
+              </motion.div>
+            ))}
+          </AnimatePresence>
         </div>
       )}
 
@@ -119,10 +159,35 @@ export function Apps({
         }
         confirmLabel="Remove app"
         onConfirm={() => {
-          if (removing) onRemove(removing.id)
+          if (!removing) return
+          const gone = removing
+          onRemove(gone.id)
           setRemoving(null)
+          setUndo(gone)
+          if (undoTimer.current) window.clearTimeout(undoTimer.current)
+          undoTimer.current = window.setTimeout(() => setUndo(null), 6000)
         }}
       />
+
+      {undo && (
+        <div
+          role="status"
+          className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-md bg-raised px-4 py-2.5 text-[13px] text-ivory ring-1 ring-inset ring-white/[0.08] [animation:toast-in_180ms_cubic-bezier(0.23,1,0.32,1)]"
+        >
+          <span>{undo.name} removed</span>
+          <button
+            type="button"
+            className="rounded text-[13px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+            onClick={() => {
+              if (undoTimer.current) window.clearTimeout(undoTimer.current)
+              onRestore(undo)
+              setUndo(null)
+            }}
+          >
+            Undo
+          </button>
+        </div>
+      )}
     </>
   )
 }

@@ -58,7 +58,15 @@ function tidyTriageNote(n: string) {
   return stripped || n.trim()
 }
 
-export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
+export function Dragnet({
+  apps,
+  status,
+  onOpenApps,
+}: {
+  apps: AppView[]
+  status: CoreStatus
+  onOpenApps: () => void
+}) {
   const { selectedId: selected, setSelectedId: setSelected } = useAppSelection()
   const [report, setReport] = useState<ScanReport | null>(null)
   const [scanning, setScanning] = useState(false)
@@ -67,6 +75,9 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const [fixFor, setFixFor] = useState<Finding | null>(null)
   /** The finding whose details are expanded in the table. */
   const [expanded, setExpanded] = useState<string | null>(null)
+  /** Table filters: severity chip plus a free-text filter. */
+  const [severityFilter, setSeverityFilter] = useState<'all' | Finding['severity']>('all')
+  const [query, setQuery] = useState('')
   /** findingId -> file the core wrote, so a row can say what already happened. */
   const [applied, setApplied] = useState<Record<string, string>>({})
   const [aiOn, setAiOn] = useState(false)
@@ -183,6 +194,19 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
     .join(' · ')
   const otherNotes = notes.filter((n) => !isTriageNote(n))
 
+  const visibleFindings = (report?.findings ?? [])
+    .filter((f) => severityFilter === 'all' || f.severity === severityFilter)
+    .filter((f) => {
+      const q = query.trim().toLowerCase()
+      if (!q) return true
+      return (
+        categoryLabel[f.category].toLowerCase().includes(q) ||
+        shortLocation(f).toLowerCase().includes(q) ||
+        f.id.toLowerCase().includes(q)
+      )
+    })
+    .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity))
+
   return (
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
@@ -213,12 +237,15 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
       </p>
 
       {apps.length === 0 && (
-        <Card className="py-10 text-center">
-          <CardTitle className="text-base">Nothing to scan yet</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-md">
-            Add an app on the Apps screen first — a live URL for a quick exposure check, or a source
-            folder for the full pass.
+        <Card className="py-12 text-center">
+          <CardTitle className="text-[15px]">Nothing to scan yet</CardTitle>
+          <CardBody className="mx-auto mt-2 max-w-[46ch] text-[13px]">
+            Add an app first — a live URL for a quick exposure check, or a source folder for the full
+            pass.
           </CardBody>
+          <Button variant="primary" className="mt-5" onClick={onOpenApps}>
+            Add an app
+          </Button>
         </Card>
       )}
 
@@ -251,7 +278,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
       )}
 
       {report && (
-        <div className="grid gap-5 lg:grid-cols-[240px_1fr]">
+        <div className="grid gap-5 [animation:fade-in_160ms_ease-out] lg:grid-cols-[240px_1fr]">
           <div className="space-y-2">
             <Card className="h-fit text-center">
               <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
@@ -321,7 +348,45 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                 </CardBody>
               </Card>
             ) : (
-              <div className="overflow-hidden rounded-lg bg-basalt/70 ring-1 ring-inset ring-white/[0.06]">
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by severity">
+                    {(['all', ...SEVERITIES] as const).map((sev) => {
+                      const count =
+                        sev === 'all'
+                          ? report.findings.length
+                          : report.findings.filter((f) => f.severity === sev).length
+                      if (sev !== 'all' && count === 0) return null
+                      const active = severityFilter === sev
+                      return (
+                        <button
+                          key={sev}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setSeverityFilter(sev)}
+                          className={cn(
+                            'rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide transition-colors',
+                            active
+                              ? 'border-gold/60 bg-raised text-ivory'
+                              : 'border-seam text-ash hover:text-ivory',
+                          )}
+                        >
+                          {sev}
+                          <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{count}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Filter findings"
+                    aria-label="Filter findings"
+                    className="h-8 w-52 rounded-md border border-seam bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash-dim focus:border-gold/60 focus:outline-none"
+                  />
+                </div>
+
+                <div className="overflow-hidden rounded-lg bg-basalt/70 ring-1 ring-inset ring-white/[0.06]">
                 <table className="w-full border-collapse text-[13px]">
                   <caption className="sr-only">Findings, most severe first</caption>
                   <thead>
@@ -341,9 +406,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                     </tr>
                   </thead>
                   <tbody>
-                    {[...report.findings]
-                      .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity))
-                      .map((f) => {
+                    {visibleFindings.map((f) => {
                         const open = expanded === f.id
                         return (
                           <Fragment key={f.id}>
@@ -389,7 +452,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                               </td>
                             </tr>
                             {open && (
-                              <tr id={`finding-${f.id}`} className="border-b border-seam/30 bg-void/40">
+                              <tr id={`finding-${f.id}`} className="border-b border-seam/30 bg-void/40 [animation:fade-rise_140ms_cubic-bezier(0.23,1,0.32,1)]">
                                 <td colSpan={4} className="px-4 py-4">
                                   <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
                                     {f.evidence}
@@ -434,8 +497,16 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                           </Fragment>
                         )
                       })}
+                    {visibleFindings.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-4 py-6 text-center text-[13px] text-ash-dim">
+                          No findings match this filter.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
           </div>
