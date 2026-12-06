@@ -78,7 +78,7 @@ export default function App() {
             if (items.length === 0) return null
             return (
               <div key={section}>
-                <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-ash/70">
+                <div className="px-2 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-ash">
                   {section === 'overview' ? 'Overview' : 'Protect'}
                 </div>
                 <div className="space-y-0.5">
