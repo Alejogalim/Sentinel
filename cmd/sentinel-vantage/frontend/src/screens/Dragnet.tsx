@@ -386,7 +386,7 @@ export function Dragnet({
 
                 <div
                   key={severityFilter}
-                  className="overflow-hidden rounded-lg bg-basalt/70 [animation:fade-in_160ms_ease-out]"
+                  className="overflow-hidden rounded-lg bg-panel [animation:fade-in_160ms_ease-out]"
                 >
                 <table className="w-full border-collapse text-[13px]">
                   <caption className="sr-only">Findings, most severe first</caption>

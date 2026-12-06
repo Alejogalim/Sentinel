@@ -102,7 +102,7 @@ export function Apps({
               Object.values(summaries).filter((s) => s && (s.critical > 0 || s.high > 0)).length,
             ],
           ].map(([label, value]) => (
-            <div key={label} className="rounded-lg bg-basalt/70 p-4">
+            <div key={label} className="rounded-lg bg-panel p-4">
               <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{label}</div>
               <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
                 {value}

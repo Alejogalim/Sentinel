@@ -836,7 +836,7 @@ function TwoTiers() {
   const [open, setOpen] = useState<TierKey | null>('honest')
 
   return (
-    <section className="rounded-lg bg-basalt/70 p-5">
+    <section className="rounded-lg bg-panel p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-[13px] font-medium text-ivory">
           Two tiers, and only one of them is a trick

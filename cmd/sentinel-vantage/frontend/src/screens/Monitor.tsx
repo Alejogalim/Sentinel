@@ -235,7 +235,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
       )}
 
       {config && (
-        <section className="rounded-lg bg-basalt/70 p-4">
+        <section className="rounded-lg bg-panel p-4">
           <div className="flex items-baseline justify-between">
             <h2 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Response ladder</h2>
             <span className="text-[11px] text-ash-dim">applies live</span>
@@ -301,7 +301,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
         </section>
       )}
 
-      <div className="overflow-x-auto rounded-lg bg-basalt/70">
+      <div className="overflow-x-auto rounded-lg bg-panel">
         <table className="w-full border-collapse text-[13px]">
           <caption className="sr-only">Active Perimeter sessions</caption>
           <thead>
@@ -359,7 +359,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
         )}
       </div>
 
-      <section aria-labelledby="feed-title" className="rounded-lg bg-basalt/70 p-4">
+      <section aria-labelledby="feed-title" className="rounded-lg bg-panel p-4">
         <h2 id="feed-title" className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
           Live feed
         </h2>

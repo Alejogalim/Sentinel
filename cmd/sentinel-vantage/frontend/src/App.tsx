@@ -127,7 +127,10 @@ function Shell({
             </div>
           </div>
 
-          <nav className="flex flex-wrap items-center gap-0.5" aria-label="Features">
+          <nav
+            className="flex flex-1 flex-wrap items-center justify-center gap-0.5"
+            aria-label="Features"
+          >
             {visible.map((item) => (
               <NavButton
                 key={item.id}
@@ -143,28 +146,13 @@ function Shell({
             />
           </nav>
 
-          <div className="ml-auto flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden
-                className={cn(
-                  'size-1.5 rounded-full',
-                  core.status === 'online' ? 'bg-gold' : 'bg-ash/40',
-                )}
-              />
-              <span className="text-[11px] text-ash-dim">
-                {core.status === 'online'
-                  ? `core online${events.count > 0 ? ` · ${events.count} events` : ''}`
-                  : core.status === 'connecting'
-                    ? 'connecting'
-                    : 'core offline'}
+          <div className="flex shrink-0 items-center gap-3">
+            {core.status !== 'online' && (
+              <span className="flex items-center gap-2 text-[11px] text-ash-dim">
+                <span aria-hidden className="size-1.5 rounded-full bg-ash/40" />
+                offline
               </span>
-            </div>
-            <span className="text-[11px] text-ash-dim">
-              {apps.length === 0
-                ? 'Nothing protected yet'
-                : `${apps.length} app${apps.length === 1 ? '' : 's'} protected`}
-            </span>
+            )}
             <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
               Add app
             </Button>
@@ -287,7 +275,7 @@ function NavButton({
       <Icon
         aria-hidden
         strokeWidth={1.5}
-        className={cn('size-4 shrink-0', active ? 'text-gold' : 'text-ash/70')}
+        className={cn('size-4 shrink-0', active ? 'text-gold' : 'text-current')}
       />
       <span className="truncate">{item.label}</span>
     </button>
