@@ -42,6 +42,42 @@ function bundleName(path: string): string {
   return base.replace(/\.bundle\.json$/i, '')
 }
 
+/** Level → dot colour, shared by group headers and session rows. */
+function levelDot(level: number): string {
+  return level >= 3
+    ? 'bg-ember'
+    : level === 2
+      ? 'bg-ember/70'
+      : level === 1
+        ? 'bg-gold'
+        : 'bg-ash/50'
+}
+
+/** A 0–1 risk as a thin meter. */
+function RiskBar({ value, alert, className }: { value: number; alert: boolean; className?: string }) {
+  const pct = Math.min(Math.max(value, 0), 1) * 100
+  return (
+    <span aria-hidden className={cn('block h-1 shrink-0 overflow-hidden bg-seam/70', className)}>
+      <span
+        className={cn('block h-full', alert ? 'bg-ember' : 'bg-gold')}
+        style={{ width: `${pct}%` }}
+      />
+    </span>
+  )
+}
+
+/** Compact "how long ago" for a session row. */
+function ago(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime()
+  if (!Number.isFinite(ms)) return '—'
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m}m`
+  const h = Math.round(m / 60)
+  return `${h}h`
+}
+
 // clampLevel folds an out-of-range level into 0..3.
 function clampLevel(level: number): number {
   if (!Number.isFinite(level)) return 0
@@ -141,7 +177,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
   const [feed, setFeed] = useState<SentinelEvent[]>([])
   const [config, setConfig] = useState<PerimeterConfig | null>(null)
   const [detail, setDetail] = useState<PerimeterSession | null>(null)
-  const [openLevels, setOpenLevels] = useState<Set<number>>(new Set([2, 3]))
+  const [openLevels, setOpenLevels] = useState<Set<number>>(new Set([0, 1, 2, 3]))
   const [showAllLevels, setShowAllLevels] = useState<Set<number>>(new Set())
   const [levelFilter, setLevelFilter] = useState<'all' | number>('all')
   const [query, setQuery] = useState('')
@@ -249,20 +285,6 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
     .filter((g) => g.sessions.length > 0)
   const matched = visibleGroups.reduce((n, g) => n + g.sessions.length, 0)
 
-  // Filtering reveals every match; clearing returns to the alert levels open.
-  const wasFiltering = useRef(false)
-  useEffect(() => {
-    if (filtering) {
-      wasFiltering.current = true
-      setOpenLevels(new Set(grouped.map((g) => g.level)))
-      return
-    }
-    if (wasFiltering.current) {
-      wasFiltering.current = false
-      setOpenLevels(new Set([2, 3]))
-    }
-  }, [filtering, grouped])
-
   function toggleLevel(level: number) {
     setOpenLevels((prev) => {
       const next = new Set(prev)
@@ -312,7 +334,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
       )}
 
       {config && (
-        <section className="rounded-lg bg-panel p-4">
+        <section className="border bg-transparent p-6">
           <div className="flex items-baseline justify-between">
             <h2 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Response ladder</h2>
             <span className="text-[11px] text-ash-dim">applies live</span>
@@ -387,75 +409,74 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
           </p>
         </Card>
       ) : (
-        <div className="space-y-4">
-          <Card className="px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                <p className="text-[13px] text-ivory">
-                  {sessions.length} sessions · {agents} flagged
-                </p>
-                <ul className="flex flex-wrap gap-3" aria-label="Sessions by level">
-                  {[3, 2, 1, 0]
-                    .filter((level) => levelCounts[3 - level] > 0)
-                    .map((level) => (
-                      <li key={level} className="flex items-baseline gap-1">
-                        <span
-                          className={cn(
-                            'font-mono text-[12px]',
-                            level >= 2 ? 'text-ember' : level === 1 ? 'text-gold' : 'text-ash',
-                          )}
-                        >
-                          {levelCounts[3 - level]}
-                        </span>
-                        <span className="text-[11px] text-ash">{LEVEL_LABELS[level]}</span>
-                      </li>
-                    ))}
-                </ul>
-              </div>
-              <div className="flex items-center gap-3">
-                {filtering && (
-                  <span role="status" className="text-[11px] text-ash-dim">
-                    Showing {matched} of {sessions.length}
-                  </span>
-                )}
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter sessions"
-                  aria-label="Filter sessions"
-                  className="h-8 w-52 rounded-md border border-ash/40 bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash"
-                />
-              </div>
+        <section className="border bg-transparent" aria-label="Live sessions">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-6">
+            <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+              <h2 className="text-[13px] font-semibold text-ivory">Sessions</h2>
+              <p className="text-[12px] text-ash">
+                {sessions.length} live · {agents} flagged
+              </p>
+              <ul className="flex flex-wrap gap-3" aria-label="Sessions by level">
+                {[3, 2, 1, 0]
+                  .filter((level) => levelCounts[3 - level] > 0)
+                  .map((level) => (
+                    <li key={level} className="flex items-baseline gap-1">
+                      <span
+                        className={cn(
+                          'font-mono text-[12px]',
+                          level >= 2 ? 'text-ember' : level === 1 ? 'text-gold' : 'text-ash',
+                        )}
+                      >
+                        {levelCounts[3 - level]}
+                      </span>
+                      <span className="text-[11px] text-ash-dim">{LEVEL_LABELS[level]}</span>
+                    </li>
+                  ))}
+              </ul>
             </div>
+            <div className="flex items-center gap-3">
+              {filtering && (
+                <span role="status" className="text-[11px] text-ash-dim">
+                  Showing {matched} of {sessions.length}
+                </span>
+              )}
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter sessions"
+                aria-label="Filter sessions"
+                className="h-9 w-56 border border-ash/40 bg-void px-3 text-[12px] text-ivory placeholder:text-ash"
+              />
+            </div>
+          </div>
 
-            <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter by level">
-              {(['all', 3, 2, 1, 0] as const).map((level) => {
-                const count = level === 'all' ? sessions.length : levelCounts[3 - level]
-                if (level !== 'all' && count === 0) return null
-                const active = levelFilter === level
-                return (
-                  <button
-                    key={String(level)}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setLevelFilter(level)}
-                    className={cn(
-                      'btn-fill rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide',
-                      '[--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)]',
-                      '[--btn-hover-color:var(--color-gold-bright)]',
-                      active ? 'border-gold/60 bg-raised text-ivory' : 'border-seam text-ash',
-                    )}
-                  >
-                    {level === 'all' ? 'All' : LEVEL_LABELS[level]}
-                    <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{count}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </Card>
+          <div className="flex flex-wrap gap-1.5 px-6 pb-4" role="group" aria-label="Filter by level">
+            {(['all', 3, 2, 1, 0] as const).map((level) => {
+              const count = level === 'all' ? sessions.length : levelCounts[3 - level]
+              if (level !== 'all' && count === 0) return null
+              const active = levelFilter === level
+              return (
+                <button
+                  key={String(level)}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setLevelFilter(level)}
+                  className={cn(
+                    'btn-fill border px-3 py-1 text-[10px] uppercase tracking-wide',
+                    '[--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)]',
+                    '[--btn-hover-color:var(--color-gold-bright)]',
+                    active ? 'border-gold/60 text-ivory' : 'border-seam text-ash',
+                  )}
+                >
+                  {level === 'all' ? 'All' : LEVEL_LABELS[level]}
+                  <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{count}</span>
+                </button>
+              )
+            })}
+          </div>
 
           {visibleGroups.length === 0 ? (
-            <Card className="py-10 text-center">
+            <div className="border-t px-6 py-10 text-center">
               <p className="text-[13px] text-ash">No sessions match this filter.</p>
               <Button
                 variant="secondary"
@@ -468,166 +489,143 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
               >
                 Clear filters
               </Button>
-            </Card>
-          ) : (
-            <div className="space-y-3">
-              {visibleGroups.map((g) => {
-                const open = openLevels.has(g.level)
-                const rows =
-                  filtering || showAllLevels.has(g.level)
-                    ? g.sessions
-                    : g.sessions.slice(0, 8)
-                return (
-                  <section
-                    key={g.level}
-                    aria-labelledby={`lvl-${g.level}`}
-                    className="overflow-hidden rounded-lg bg-panel"
-                  >
-                    <h3 id={`lvl-${g.level}`} className="m-0">
-                      <button
-                        type="button"
-                        aria-expanded={open}
-                        aria-controls={`lvl-rows-${g.level}`}
-                        onClick={() => toggleLevel(g.level)}
-                        className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40"
-                      >
-                        <ChevronDown
-                          aria-hidden
-                          strokeWidth={1.5}
-                          className={cn(
-                            'size-4 shrink-0 text-ash transition-transform',
-                            open && 'rotate-180',
-                          )}
-                        />
-                        <span
-                          aria-hidden
-                          className={cn(
-                            'size-2 shrink-0 rounded-full',
-                            g.level >= 3
-                              ? 'bg-ember'
-                              : g.level === 2
-                                ? 'bg-ember/70'
-                                : g.level === 1
-                                  ? 'bg-gold'
-                                  : 'bg-ash/50',
-                          )}
-                        />
-                        <span className="text-[13px] text-ivory">{g.label}</span>
-                        <span className="text-[11px] text-ash-dim">
-                          {g.sessions.length} {g.sessions.length === 1 ? 'session' : 'sessions'} ·{' '}
-                          {g.requests} requests
-                        </span>
-                      </button>
-                    </h3>
-
-                    <div
-                      id={`lvl-rows-${g.level}`}
-                      inert={!open}
-                      className={cn(
-                        'grid overflow-hidden transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
-                        open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-                      )}
-                    >
-                      <div className="min-h-0">
-                        <table className="w-full border-collapse text-[13px]">
-                          <caption className="sr-only">
-                            {g.label}: {g.sessions.length} sessions
-                          </caption>
-                          <thead>
-                            <tr className="text-left">
-                              {['Session', 'Risk', 'Requests', 'Detected in', 'Reason'].map((h) => (
-                                <th
-                                  key={h}
-                                  scope="col"
-                                  className="whitespace-nowrap px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim"
-                                >
-                                  {h}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {rows.map((s) => {
-                              const alert = s.level >= 2
-                              return (
-                                <tr
-                                  key={s.id}
-                                  className="transition-colors even:bg-white/[0.015] hover:bg-raised/40"
-                                >
-                                  <td className="whitespace-nowrap px-4 py-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => setDetail(s)}
-                                      className="min-h-6 rounded px-1 font-mono text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                                    >
-                                      {s.id}
-                                    </button>
-                                  </td>
-                                  <td className="whitespace-nowrap px-4 py-1.5">
-                                    <span
-                                      className={cn(
-                                        'mr-2.5 font-mono tabular-nums',
-                                        alert
-                                          ? 'text-ember'
-                                          : s.level === 1
-                                            ? 'text-gold'
-                                            : 'text-ivory',
-                                      )}
-                                    >
-                                      {s.risk.toFixed(2)}
-                                    </span>
-                                    <Sparkline history={s.history} alert={alert} />
-                                  </td>
-                                  <td className="px-4 py-1.5 font-mono tabular-nums text-ivory">
-                                    {s.requests}
-                                  </td>
-                                  <td className="px-4 py-1.5 font-mono tabular-nums text-ivory">
-                                    {fmtSeconds(s.latency_ms)}
-                                  </td>
-                                  <td
-                                    className="max-w-[42ch] truncate px-4 py-1.5 text-ash"
-                                    title={s.reason || undefined}
-                                  >
-                                    {s.reason || '—'}
-                                  </td>
-                                </tr>
-                              )
-                            })}
-                            {!filtering && g.sessions.length > 8 && (
-                              <tr>
-                                <td colSpan={5} className="px-4 py-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setShowAllLevels((prev) => {
-                                        const next = new Set(prev)
-                                        if (next.has(g.level)) next.delete(g.level)
-                                        else next.add(g.level)
-                                        return next
-                                      })
-                                    }
-                                    className="rounded text-[11px] text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                                  >
-                                    {showAllLevels.has(g.level)
-                                      ? 'Show fewer'
-                                      : `Show all ${g.sessions.length}`}
-                                  </button>
-                                </td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </section>
-                )
-              })}
             </div>
+          ) : (
+            visibleGroups.map((g) => {
+              const open = openLevels.has(g.level) || filtering
+              const rows = filtering || showAllLevels.has(g.level) ? g.sessions : g.sessions.slice(0, 10)
+              const maxRisk = g.sessions.reduce((m, x) => Math.max(m, x.risk), 0)
+              return (
+                <div key={g.level} className="border-t">
+                  <h3 className="m-0">
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      aria-controls={`lvl-rows-${g.level}`}
+                      onClick={() => toggleLevel(g.level)}
+                      className="flex w-full items-center gap-3 px-6 py-3 text-left transition-colors hover:bg-raised/40"
+                    >
+                      <ChevronDown
+                        aria-hidden
+                        strokeWidth={1.5}
+                        className={cn(
+                          'size-4 shrink-0 text-ash transition-transform',
+                          open && 'rotate-180',
+                        )}
+                      />
+                      <span
+                        aria-hidden
+                        className={cn('size-2 shrink-0 rounded-full', levelDot(g.level))}
+                      />
+                      <span className="text-[13px] text-ivory">{g.label}</span>
+                      <span className="text-[11px] text-ash-dim">
+                        {g.sessions.length} {g.sessions.length === 1 ? 'session' : 'sessions'} ·{' '}
+                        {g.requests} requests
+                      </span>
+                      <span className="ml-auto flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'font-mono text-[11px] tabular-nums',
+                            g.level >= 2 ? 'text-ember' : 'text-ash',
+                          )}
+                        >
+                          {maxRisk.toFixed(2)}
+                        </span>
+                        <RiskBar value={maxRisk} alert={g.level >= 2} className="w-16" />
+                      </span>
+                    </button>
+                  </h3>
+
+                  <div
+                    id={`lvl-rows-${g.level}`}
+                    inert={!open}
+                    className={cn(
+                      'grid overflow-hidden transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
+                      open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+                    )}
+                  >
+                    <div className="min-h-0">
+                      <ul>
+                        {rows.map((s) => (
+                          <li key={s.id} className="border-t border-seam/40">
+                            <button
+                              type="button"
+                              onClick={() => setDetail(s)}
+                              className="flex w-full items-center gap-3 px-6 py-2 text-left transition-colors hover:bg-raised/40"
+                            >
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  'size-1.5 shrink-0 rounded-full',
+                                  levelDot(clampLevel(s.level)),
+                                )}
+                              />
+                              <span
+                                className="w-20 shrink-0 truncate font-mono text-[12px] text-ash"
+                                title={s.id}
+                              >
+                                …{s.id.slice(-6)}
+                              </span>
+                              <RiskBar value={s.risk} alert={s.level >= 2} className="w-16" />
+                              <span
+                                className={cn(
+                                  'w-9 shrink-0 text-right font-mono text-[12px] tabular-nums',
+                                  s.level >= 2
+                                    ? 'text-ember'
+                                    : s.level === 1
+                                      ? 'text-gold'
+                                      : 'text-ivory',
+                                )}
+                              >
+                                {s.risk.toFixed(2)}
+                              </span>
+                              <span className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-ash sm:block">
+                                {s.requests}
+                              </span>
+                              <span className="w-14 shrink-0 text-right font-mono text-[11px] text-ash-dim">
+                                {ago(s.last_seen)}
+                              </span>
+                              <span
+                                className="min-w-0 flex-1 truncate text-[12px] text-ash"
+                                title={s.reason || undefined}
+                              >
+                                {s.reason || '—'}
+                              </span>
+                              <span className="sr-only">Open session {s.id}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      {!filtering && g.sessions.length > 10 && (
+                        <div className="border-t border-seam/40 px-6 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowAllLevels((prev) => {
+                                const next = new Set(prev)
+                                if (next.has(g.level)) next.delete(g.level)
+                                else next.add(g.level)
+                                return next
+                              })
+                            }
+                            className="rounded text-[11px] text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                          >
+                            {showAllLevels.has(g.level)
+                              ? 'Show fewer'
+                              : `Show all ${g.sessions.length}`}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )
+            })
           )}
-        </div>
+        </section>
       )}
 
-      <section aria-labelledby="feed-title" className="rounded-lg bg-panel p-4">
+      <section aria-labelledby="feed-title" className="border bg-transparent p-6">
         <h2 id="feed-title" className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
           Live feed
         </h2>
