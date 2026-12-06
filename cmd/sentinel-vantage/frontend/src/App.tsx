@@ -158,12 +158,6 @@ function Shell({
             active={screen === 'settings'}
             onClick={() => setScreen('settings')}
           />
-          <div className="mt-2 flex items-center justify-between px-1">
-            <ModeToggle mode={mode} onChange={setMode} />
-            <span className="font-mono text-[10px] tracking-wide text-ash-dim">
-              {mode === 'simple' ? 'basic' : 'expert'}
-            </span>
-          </div>
         </div>
       </aside>
 
@@ -172,7 +166,13 @@ function Shell({
           <div className="flex min-w-0 items-baseline gap-2">
             {screen !== 'apps' && screen !== 'settings' && (
               <>
-                <span className="text-[13px] text-ash">Apps</span>
+                <button
+                  type="button"
+                  onClick={() => setScreen('apps')}
+                  className="rounded text-[13px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                >
+                  Apps
+                </button>
                 <span aria-hidden className="text-[13px] text-ash-dim">
                   /
                 </span>
@@ -256,6 +256,8 @@ function Shell({
                   version={core.version}
                   events={events.state}
                   eventCount={events.count}
+                  mode={mode}
+                  onModeChange={setMode}
                 />
               )}
               {screen !== 'apps' &&
@@ -304,27 +306,6 @@ function NavButton({
       />
       <span className="truncate">{item.label}</span>
     </button>
-  )
-}
-
-function ModeToggle({ mode, onChange }: { mode: Mode; onChange: (m: Mode) => void }) {
-  return (
-    <div className="flex rounded border border-seam/60 p-0.5" role="tablist" aria-label="Mode">
-      {(['simple', 'advanced'] as Mode[]).map((m) => (
-        <button
-          key={m}
-          role="tab"
-          aria-selected={mode === m}
-          onClick={() => onChange(m)}
-          className={cn(
-            'rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wide transition-colors',
-            mode === m ? 'bg-raised text-ivory' : 'text-ash-dim hover:text-ash',
-          )}
-        >
-          {m}
-        </button>
-      ))}
-    </div>
   )
 }
 

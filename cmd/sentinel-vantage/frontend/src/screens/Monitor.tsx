@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react'
 import {
+  API,
   getJSON,
   subscribeEvents,
+  type PerimeterConfig,
+  type PerimeterLadder,
   type PerimeterSession,
   type PerimeterSnapshot,
   type SentinelEvent,
 } from '../api'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { Badge } from '../components/ui/badge'
 import { cn } from '../lib/utils'
 
@@ -126,6 +130,8 @@ export function Monitor() {
   const [snapshot, setSnapshot] = useState<PerimeterSnapshot | null>(null)
   const [offline, setOffline] = useState(false)
   const [feed, setFeed] = useState<SentinelEvent[]>([])
+  const [config, setConfig] = useState<PerimeterConfig | null>(null)
+  const [detail, setDetail] = useState<PerimeterSession | null>(null)
 
   // The event stream drives the feed and triggers a reconcile, so the table is
   // never more than a beat behind without polling it every second.
@@ -161,6 +167,29 @@ export function Monitor() {
       unsubscribe()
     }
   }, [])
+
+  useEffect(() => {
+    getJSON<PerimeterConfig>('/api/perimeter/config')
+      .then(setConfig)
+      .catch(() => setConfig(null))
+  }, [])
+
+  async function toggleLadder(key: keyof PerimeterLadder) {
+    if (!config) return
+    const previous = config
+    const ladder = { ...config.ladder, [key]: !config.ladder[key] }
+    setConfig({ ...config, ladder })
+    try {
+      const res = await fetch(`${API}/api/perimeter/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ladder }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    } catch {
+      setConfig(previous)
+    }
+  }
 
   const sessions = snapshot?.sessions ?? []
   const absorbed = snapshot?.absorbed ?? 0
@@ -199,6 +228,55 @@ export function Monitor() {
         </p>
       )}
 
+      {config && (
+        <section className="rounded-lg bg-basalt/70 p-4 ring-1 ring-inset ring-white/[0.06]">
+          <div className="flex items-baseline justify-between">
+            <h2 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Response ladder</h2>
+            <span className="text-[11px] text-ash-dim">applies live</span>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            {(
+              [
+                ['decoy_links', 'Decoy links', 'Offer fake routes to flagged sessions'],
+                ['maze', 'Maze', 'Serve decoy content instead of the app'],
+                ['tarpit', 'Tarpit', 'Slow the session down'],
+              ] as [keyof PerimeterLadder, string, string][]
+            ).map(([key, label, hint]) => {
+              const on = config.ladder[key]
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="switch"
+                  aria-checked={on}
+                  onClick={() => void toggleLadder(key)}
+                  className="flex items-center justify-between gap-3 rounded-md border border-seam/60 px-3 py-2 text-left transition-colors hover:border-seam"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-ivory">{label}</span>
+                    <span className="block text-[11px] leading-snug text-ash-dim">{hint}</span>
+                  </span>
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'relative h-4 w-7 shrink-0 rounded-full transition-colors',
+                      on ? 'bg-gold' : 'bg-seam',
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'absolute top-0.5 size-3 rounded-full bg-void transition-transform',
+                        on ? 'left-3.5' : 'left-0.5',
+                      )}
+                    />
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
+
       <div className="overflow-x-auto rounded-lg bg-basalt/70 ring-1 ring-inset ring-white/[0.06]">
         <table className="w-full border-collapse text-[13px]">
           <caption className="sr-only">Active Perimeter sessions</caption>
@@ -224,7 +302,15 @@ export function Monitor() {
                   key={s.id}
                   className="border-b border-seam/30 transition-colors last:border-0 hover:bg-raised/40"
                 >
-                  <td className="whitespace-nowrap px-4 py-2 font-mono text-gold">{s.id}</td>
+                  <td className="whitespace-nowrap px-4 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setDetail(s)}
+                      className="rounded font-mono text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                    >
+                      {s.id}
+                    </button>
+                  </td>
                   <td className="whitespace-nowrap px-4 py-2">
                     <span className="mr-2.5 font-mono tabular-nums text-ivory">
                       {s.risk.toFixed(2)}
@@ -275,6 +361,54 @@ export function Monitor() {
           )}
         </ul>
       </section>
+
+      <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
+        <DialogContent>
+          <DialogTitle>Session {detail?.id}</DialogTitle>
+          <DialogDescription>
+            Every number here came from Perimeter; nothing is inferred in the UI.
+          </DialogDescription>
+          {detail && (
+            <div className="mt-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Badge className={LEVEL_TONES[clampLevel(detail.level)]}>
+                  {LEVEL_LABELS[clampLevel(detail.level)]}
+                </Badge>
+                <span className="font-mono text-[12px] text-ivory">risk {detail.risk.toFixed(2)}</span>
+              </div>
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-[12px]">
+                {[
+                  ['Requests', String(detail.requests)],
+                  ['Detected in', fmtSeconds(detail.latency_ms)],
+                  ['First seen', clock(detail.first_seen)],
+                  ['Last seen', clock(detail.last_seen)],
+                ].map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-4 border-b border-seam/40 pb-1">
+                    <dt className="text-ash">{k}</dt>
+                    <dd className="font-mono tabular-nums text-ivory">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div>
+                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Risk history</div>
+                <div className="mt-1 text-gold">
+                  <Sparkline history={detail.history} alert={detail.level >= 2} />
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Reason</div>
+                <p className="mt-1 text-[13px] leading-snug text-ivory">{detail.reason || '—'}</p>
+              </div>
+              <div>
+                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">User agent</div>
+                <p className="mt-1 break-all font-mono text-[11px] leading-snug text-ash">
+                  {detail.ua || '—'}
+                </p>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </section>
   )
 }

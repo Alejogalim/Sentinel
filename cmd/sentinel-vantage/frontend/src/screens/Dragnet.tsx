@@ -45,6 +45,13 @@ function shortLocation(f: Finding) {
   return l.line ? `${where}:${l.line}` : where
 }
 
+/** Wall-clock time of a scan, HH:MM. */
+function clock(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return 'unknown time'
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
 /** A note is about AI triage if the core names it; the core owns the wording. */
 function isTriageNote(n: string) {
   return /\b(ai|triage|llm|chunks?)\b/i.test(n)
@@ -310,6 +317,17 @@ export function Dragnet({
                   <span className="font-mono text-[10px] text-ivory">{report.kind}</span>
                 </div>
               </div>
+              <p className="mt-3 text-[10px] text-ash-dim">Scanned {clock(report.scannedAt)}</p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="mt-1 h-7 w-full"
+                onClick={startScan}
+                disabled={status !== 'online' || scanning}
+              >
+                {scanning ? 'Scanning…' : 'Scan again'}
+              </Button>
               {otherNotes.length > 0 && (
                 <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash-dim">
                   {otherNotes.map((n) => (

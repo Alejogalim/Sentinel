@@ -471,6 +471,21 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             </div>
           )}
 
+          <div className="mb-4 flex flex-wrap gap-x-5 gap-y-1.5 text-[11px] text-ash-dim">
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-verdigris" />
+              honest · every agent
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-ember" />
+              decoy · flagged sessions only
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-gold" />
+              linter · before approval
+            </span>
+          </div>
+
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_310px]">
             <div className="min-w-0 space-y-6">
               <section aria-labelledby="maze-files">

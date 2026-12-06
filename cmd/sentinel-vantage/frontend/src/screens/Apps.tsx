@@ -4,9 +4,11 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
+import { api } from '../lib/api'
 import { openExternal } from '../lib/openExternal'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
+import { cn } from '../lib/utils'
 
 export function Apps({
   apps,
@@ -28,6 +30,8 @@ export function Apps({
   onRestore: (app: AppView) => void
 }) {
   const [removing, setRemoving] = useState<AppView | null>(null)
+  /** Last scan per app id, or null when the app was never scanned. */
+  const [summaries, setSummaries] = useState<Record<number, ScanSummary | null>>({})
   /** The app removed in this session, held just long enough to undo it. */
   const [undo, setUndo] = useState<AppView | null>(null)
   const undoTimer = useRef<number | undefined>(undefined)
@@ -38,6 +42,31 @@ export function Apps({
     },
     [],
   )
+
+  useEffect(() => {
+    let alive = true
+    if (apps.length === 0) {
+      setSummaries({})
+      return
+    }
+    Promise.all(
+      apps.map(async (app) => {
+        try {
+          const report = await api.report(app.id)
+          const critical = report.findings.filter((f) => f.severity === 'critical').length
+          const high = report.findings.filter((f) => f.severity === 'high').length
+          return [app.id, { score: report.score, scannedAt: report.scannedAt, critical, high }] as const
+        } catch {
+          return [app.id, null] as const
+        }
+      }),
+    ).then((entries) => {
+      if (alive) setSummaries(Object.fromEntries(entries))
+    })
+    return () => {
+      alive = false
+    }
+  }, [apps])
 
   return (
     <>
@@ -63,11 +92,15 @@ export function Apps({
       )}
 
       {status === 'online' && apps.length > 0 && (
-        <div className="mb-5 grid grid-cols-3 gap-4">
+        <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4">
           {[
             ['Apps protected', apps.length],
             ['Live URLs', apps.filter((a) => a.isURL).length],
             ['Source folders', apps.filter((a) => !a.isURL).length],
+            [
+              'Needs attention',
+              Object.values(summaries).filter((s) => s && (s.critical > 0 || s.high > 0)).length,
+            ],
           ].map(([label, value]) => (
             <div key={label} className="rounded-lg bg-basalt/70 p-4 ring-1 ring-inset ring-white/[0.06]">
               <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{label}</div>
@@ -112,7 +145,8 @@ export function Apps({
                 <Badge tone="ash">{app.kindLabel}</Badge>
               </CardHeader>
               <CardBody>
-                <p className="mb-4 text-[11px] text-ash-dim">
+                <ScanState summary={summaries[app.id]} />
+                <p className="mb-4 mt-2 text-[11px] text-ash-dim">
                   Recommended: Dragnet · Perimeter · Tripwire
                 </p>
                 <div className="flex gap-2">
@@ -189,5 +223,43 @@ export function Apps({
         </div>
       )}
     </>
+  )
+}
+
+
+type ScanSummary = { score: number; scannedAt: string; critical: number; high: number }
+
+/** How long ago a scan ran, in the smallest useful unit. */
+function ago(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime()
+  if (!Number.isFinite(ms) || ms < 0) return 'just now'
+  const minutes = Math.floor(ms / 60000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h ago`
+  return `${Math.floor(hours / 24)}d ago`
+}
+
+function ScanState({ summary }: { summary: ScanSummary | null | undefined }) {
+  if (summary === null) {
+    return <p className="text-[11px] text-ash-dim">Never scanned</p>
+  }
+  if (summary === undefined) {
+    return <p className="text-[11px] text-ash-dim">Checking last scan…</p>
+  }
+  const open = summary.critical + summary.high
+  return (
+    <p className="flex items-center gap-2 text-[11px] text-ash">
+      <span
+        aria-hidden
+        className={cn(
+          'size-1.5 rounded-full',
+          summary.critical > 0 ? 'bg-ember' : summary.high > 0 ? 'bg-ember/70' : 'bg-ash/40',
+        )}
+      />
+      {open > 0 ? `${open} to review` : 'No critical findings'}
+      <span className="text-ash-dim">· score {summary.score} · scanned {ago(summary.scannedAt)}</span>
+    </p>
   )
 }
