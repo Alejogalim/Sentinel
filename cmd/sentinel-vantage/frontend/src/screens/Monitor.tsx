@@ -181,23 +181,36 @@ function WatchRing({ alert }: { alert: boolean }) {
   )
 }
 
-// Sparkline draws a session's risk history as a 120x24 line.
-function Sparkline({ history, alert }: { history: number[]; alert: boolean }) {
+// Sparkline draws a session's risk history as a line. Defaults match the table.
+function Sparkline({
+  history,
+  alert,
+  width = 120,
+  height = 24,
+  className,
+}: {
+  history: number[]
+  alert: boolean
+  width?: number
+  height?: number
+  className?: string
+}) {
   const values = history.length > 0 ? history : [0]
-  const step = values.length > 1 ? 120 / (values.length - 1) : 0
+  const pad = 2
+  const step = values.length > 1 ? (width - pad * 2) / (values.length - 1) : 0
   const d = values
     .map((v, i) => {
       const clamped = Math.min(Math.max(Number.isFinite(v) ? v : 0, 0), 1)
-      const y = 22 - clamped * 20
-      return `${i === 0 ? 'M' : 'L'}${(i * step).toFixed(2)},${y.toFixed(2)}`
+      const y = height - pad - clamped * (height - pad * 2)
+      return `${i === 0 ? 'M' : 'L'}${(pad + i * step).toFixed(2)},${y.toFixed(2)}`
     })
     .join(' ')
   return (
     <svg
-      className={cn('inline-block align-middle', alert ? 'text-ember' : 'text-gold')}
-      width="120"
-      height="24"
-      viewBox="0 0 120 24"
+      className={cn('inline-block align-middle', className, alert ? 'text-ember' : 'text-gold')}
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
       role="img"
       aria-label={`Risk history, ${values.length} points`}
     >
@@ -686,44 +699,94 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
 
       <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
         <DialogContent>
-          <DialogTitle>Session {detail?.id}</DialogTitle>
-          <DialogDescription>
-            Every number here came from Perimeter; nothing is inferred in the UI.
-          </DialogDescription>
+          <div className="pr-8">
+            <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Session</div>
+            <DialogTitle className="mt-1 break-all font-mono text-[14px]">
+              {detail?.id ?? '—'}
+            </DialogTitle>
+            <DialogDescription>
+              A live Perimeter session. Every number comes from the gateway; nothing is inferred
+              here.
+            </DialogDescription>
+          </div>
+
           {detail && (
-            <div className="mt-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Badge className={LEVEL_TONES[clampLevel(detail.level)]}>
-                  {LEVEL_LABELS[clampLevel(detail.level)]}
-                </Badge>
-                <span className="font-mono text-[12px] text-ivory">risk {detail.risk.toFixed(2)}</span>
+            <div className="mt-6 space-y-6">
+              <div>
+                <div className="flex items-end justify-between gap-4">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Risk</div>
+                    <div
+                      className={cn(
+                        'mt-1 font-mono text-[40px] leading-none tabular-nums',
+                        detail.level >= 2
+                          ? 'text-ember'
+                          : detail.level === 1
+                            ? 'text-gold'
+                            : 'text-ivory',
+                      )}
+                    >
+                      {detail.risk.toFixed(2)}
+                    </div>
+                  </div>
+                  <Badge className={LEVEL_TONES[clampLevel(detail.level)]}>
+                    {LEVEL_LABELS[clampLevel(detail.level)]}
+                  </Badge>
+                </div>
+                <RiskBar value={detail.risk} alert={detail.level >= 2} className="mt-3 w-full" />
               </div>
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-[12px]">
+
+              <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                 {[
                   ['Requests', String(detail.requests)],
                   ['Detected in', fmtSeconds(detail.latency_ms)],
                   ['First seen', clock(detail.first_seen)],
                   ['Last seen', clock(detail.last_seen)],
-                ].map(([k, v]) => (
-                  <div key={k} className="flex justify-between gap-4 pb-1">
-                    <dt className="text-ash">{k}</dt>
-                    <dd className="font-mono tabular-nums text-ivory">{v}</dd>
+                ].map(([label, value]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                      {label}
+                    </dt>
+                    <dd className="mt-1 font-mono text-[13px] tabular-nums text-ivory">{value}</dd>
                   </div>
                 ))}
               </dl>
+
               <div>
-                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Risk history</div>
-                <div className="mt-1 text-gold">
-                  <Sparkline history={detail.history} alert={detail.level >= 2} />
+                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                  Risk history
                 </div>
+                {detail.history.length > 1 ? (
+                  <div className="mt-2">
+                    <Sparkline
+                      history={detail.history}
+                      alert={detail.level >= 2}
+                      width={440}
+                      height={44}
+                      className="w-full"
+                    />
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[12px] text-ash-dim">
+                    Not enough requests yet for a history.
+                  </p>
+                )}
               </div>
-              <div>
-                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Reason</div>
-                <p className="mt-1 text-[13px] leading-snug text-ivory">{detail.reason || '—'}</p>
+
+              <div className="border-l-2 border-amber pl-4">
+                <div className="text-[10px] uppercase tracking-[0.08em] text-amber">
+                  Why it was flagged
+                </div>
+                <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
+                  {detail.reason || '—'}
+                </p>
               </div>
+
               <div>
-                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">User agent</div>
-                <p className="mt-1 break-all font-mono text-[11px] leading-snug text-ash">
+                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                  User agent
+                </div>
+                <p className="mt-1 break-all font-mono text-[12px] leading-relaxed text-ash">
                   {detail.ua || '—'}
                 </p>
               </div>

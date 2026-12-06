@@ -31,7 +31,7 @@ export function Dialog({
     const timer = window.setTimeout(() => {
       setMounted(false)
       setClosing(false)
-    }, 120)
+    }, 200)
     return () => window.clearTimeout(timer)
   }, [open, mounted])
 
@@ -64,9 +64,9 @@ export function DialogContent({
         className={cn(
           'fixed left-1/2 top-1/2 z-50 w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2',
           'rounded-[10px] bg-basalt p-6 shadow-[0_24px_80px_rgba(0,0,0,0.55)]',
-          '[animation:dialog-panel-in_160ms_cubic-bezier(0.16,1,0.3,1)]',
-          'transition-[opacity,scale] duration-[120ms] ease-out',
-          closing && 'pointer-events-none scale-[0.98] opacity-0 [animation:none]',
+          '[animation:dialog-panel-in_180ms_cubic-bezier(0.16,1,0.3,1)]',
+          'transition-[opacity,scale] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)]',
+          closing && 'pointer-events-none scale-[0.97] opacity-0 [animation:none]',
           className,
         )}
         {...props}
