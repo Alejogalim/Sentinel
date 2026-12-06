@@ -309,14 +309,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Vouch: one endpoint needs a verified-client token. The gate answers before
 	// scoring and before the upstream, so a refused request touches neither.
-	// A verified client is a known customer rather than a suspected copier, so
-	// the budgets below must not then refuse it the data the tier just granted
-	// (the bulk export is by design far past the per-address record budget).
+	// A verified client on the gated endpoint is a known customer rather than a
+	// suspected copier, so the budgets below must not refuse it the export the
+	// tier just granted (by design far past the per-address record budget).
+	// Everywhere else the token buys nothing: browsing is budgeted like anyone's.
 	if g.vouch != nil && g.vouch.guards(r.URL.Path) && !g.vouch.allow(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": vouchDenied})
 		return
 	}
-	verified := g.vouch != nil && g.vouch.verified(r)
+	verified := g.vouch != nil && g.vouch.guards(r.URL.Path) && g.vouch.verified(r)
 
 	// Honest files reach everyone at every level, unscored.
 	if r.Method == http.MethodGet {
