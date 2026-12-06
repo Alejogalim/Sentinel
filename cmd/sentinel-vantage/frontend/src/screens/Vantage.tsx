@@ -65,12 +65,15 @@ const severityLabel: Record<VantageSeverity, string> = {
   low: 'Low',
 }
 
+// The agents that attack are the Red Team. The wire still says recon/surface/…
+// (tests and the report contract use those), so the names live here, where a
+// person reads them.
 const agentLabel: Record<string, string> = {
-  recon: 'Recon',
-  surface: 'Surface',
-  probe: 'Probe',
-  static: 'Static',
-  exploit: 'Exploit',
+  recon: 'Scout',
+  surface: 'Profiler',
+  probe: 'Prober',
+  static: 'Cartographer',
+  exploit: 'Exploiter',
   judge: 'Judge',
   done: 'Done',
 }
@@ -112,6 +115,13 @@ const statusLabel: Record<string, { text: string; tone: 'gold' | 'verdigris' | '
   acknowledged: { text: 'known', tone: 'ash' },
   false_positive: { text: 'false positive', tone: 'ash' },
   fixed: { text: 'fixed', tone: 'verdigris' },
+}
+
+/** What each mode does, said as the attacker would. */
+const modeLabel: Record<string, string> = {
+  standard: 'Recon — what the app volunteers',
+  deep: 'Exploit — what an attacker can prove',
+  intrusive: 'Breach — what a copier can change',
 }
 
 function scoreTone(score: number) {
@@ -338,11 +348,10 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Vantage</h1>
-          <p className="mt-1 max-w-2xl text-sm text-ash">
-            An authorized attacker&rsquo;s view of your app. Agents map it, probe it, and hand back
-            every weakness they can prove — with the fix, and a button that applies the ones your
-            source folder can take.
+          <p className="max-w-2xl text-sm text-ash">
+            Your own red team, on call. Six agents map the app, probe it, and hand back every
+            weakness they can prove — with the fix, and a button that applies the ones your source
+            folder can take.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -354,7 +363,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
               disabled={running || !consent}
               onChange={(e) => setDeep(e.target.checked)}
             />
-            Deep attack
+            Exploit
           </label>
           <label className="flex items-center gap-1.5 text-xs text-ash">
             <input
@@ -364,7 +373,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
               disabled={running || !deep || !consent}
               onChange={(e) => setIntrusive(e.target.checked)}
             />
-            Controlled writes
+            Breach
           </label>
           {ai.state === 'ready' && ai.ai.configured && (
             <label className="flex items-center gap-1.5 text-xs text-ash">
@@ -383,7 +392,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
             onClick={() => void start()}
             disabled={status !== 'online' || selected === null || running}
           >
-            {running ? 'Attacking…' : 'Run simulation'}
+            {running ? 'Working…' : 'Send the red team'}
           </Button>
         </div>
       </div>
@@ -662,11 +671,7 @@ function ReportView({
               {report.requests} request{report.requests === 1 ? '' : 's'} · {duration(report.duration / 1e6)}
             </p>
             <p className="mt-0.5">
-              {report.mode === 'intrusive'
-                ? 'intrusive attack'
-                : report.mode === 'deep'
-                  ? 'deep attack'
-                  : 'standard'}{' '}
+              {modeLabel[report.mode ?? 'standard'] ?? report.mode}{' '}
               ·{' '}
               {report.kind === 'url+folder' ? 'live app + source' : report.kind}
             </p>

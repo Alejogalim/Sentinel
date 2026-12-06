@@ -64,7 +64,7 @@ type NavItem = {
 
 const nav: NavItem[] = [
   { id: 'apps', label: 'Apps', icon: LayoutGrid },
-  { id: 'vantage', label: 'Attack simulation', icon: Crosshair },
+  { id: 'vantage', label: 'Red Team', icon: Crosshair },
   { id: 'dragnet', label: 'Dragnet', icon: ScanSearch },
   { id: 'perimeter', label: 'Perimeter', icon: Radar },
   { id: 'tripwire', label: 'Tripwire', icon: Waypoints },

@@ -1,31 +1,49 @@
-# Vantage — measured runs
+# Vantage results
 
-Every number here came from a real run against `demo/vantage-lab` (intentionally vulnerable,
-loopback only) on 2026-12-06, branch `lead/vantage`, core `:7710` with a fresh SQLite store.
-Reproduce with `make vantage-lab` in one shell and `sentinel-vantage core` in another.
+Every number here came from a real run on this machine, on targets in this repo.
 
-| Run | Mode | Requests | Findings | Score | What it proves |
-|---|---|---|---|---|---|
-| standard | read the surface | 37 | 5 | 60/100 | cookie flags, missing headers, banner, endpoint map, no rate limit |
-| deep | + active exploitation | 93 | 14 | 0/100 | adds guessable JWT, forced-browsable `/admin`, open `/api/users`, IDOR, SSRF, boolean SQLi, GraphQL, Host header, CSRF |
-| intrusive | + controlled writes | 107 | 17 | 0/100 | adds mass assignment and stored XSS; **the seeded note survives**, both marked records deleted |
+## Modes, measured on `demo/vantage-lab`
 
-Counts are post-`dedupe` (two forms with one missing CSRF token is one row, "and 1 more like it").
-Before dedupe the same runs reported 6 / 16 / 19. A finding that carries a patch is never folded:
-two debug leftovers in two files are two fixes, so they stay two rows.
+`make vantage-lab` (`:8091`), app added with both its live URL and its source folder.
 
-The lab seeds exactly one note. After every intrusive run `GET /api/notes` returns only that
-seed, which is the check that "controlled writes" leaves the app as it found it.
+| Mode | What it does | Requests | Findings | Score |
+|---|---|---|---|---|
+| Recon (`standard`) | reads the surface: headers, cookies, banners, exposed files, input probes | 37 | 5 | 60/100 |
+| Exploit (`deep`) | adds forced browsing, IDOR, SSRF callback, blind SQL, host header, JWT, GraphQL, CSRF | 93 | 14 | 0/100 |
+| Breach (`intrusive`) | adds mass assignment, stored XSS, login rate limit — writes one marked record and deletes it | 107 | 17 | 0/100 |
 
-Scores of 0/100 are correct arithmetic (`100 − 30·critical − 18·high …`, floored at 0), not a
-display bug: one critical plus four highs is already past 100 points of penalty.
+The seeded note survives every Breach run: that is the proof the writes are controlled, not
+destructive.
 
-Two identical weaknesses on two pages collapse into one row that says how many more there were
-(`… (and 1 more like it)`), so the finding count is the number of distinct weaknesses.
+## Finding lifetime
 
-## Witness follows the folder
+`vantage run` remembers. Repeated runs of the same target, measured:
 
-`POST /api/witness/snapshot` on the lab app (URL + folder) reports `kind: "folder"`,
-`fileCount: 3`, `subjectName: "vantage-lab"`: a claim of authorship is about the code, so the
-folder is the subject when the app has one. A URL-only app is still snapshotted from its live
-bundle.
+| Run | Diff |
+|---|---|
+| Recon #1 | 5 new |
+| Exploit #2 | 9 new, 5 still open |
+| Recon #3 | 0 new, 0 fixed — a shallow run cannot close what it never tested |
+| Breach #4 | 3 new, 14 still open |
+
+A finding a run could not have observed stays open instead of becoming "fixed": the store records
+the surface (live URL or source file) and the depth (0/1/2) that can produce it.
+
+## CI mode
+
+```
+sentinel-vantage vantage run --app lab --fail-on high --baseline vantage-baseline.json --sarif out.sarif
+```
+
+| Command | Exit | Why |
+|---|---|---|
+| `--fail-on none` | 0 | informational: the exit code does not judge |
+| `--fail-on high` on the lab | 1 | one high finding (the cookie) |
+| `--fail-on high --baseline …` after recording it | 0 | accepted, with the count said out loud |
+| `--fail-on high` with a medium-only finding | 0 | below the threshold |
+| `--fail-on medium` with the same finding | 1 | at the threshold |
+| unknown app, bad `--fail-on` value | 1 / 2 | runtime failure vs usage failure |
+
+`baseline-example.json` and `sarif-example.json` are real output from the lab, not hand-written.
+The baseline is keyed on the finding's fingerprint, so a rerun on another port, or after an edit that
+moved a line, is still recognized as the same weakness.

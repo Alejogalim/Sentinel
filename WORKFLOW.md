@@ -31,6 +31,11 @@ Start here. This file says **who does what, in which order, and where our work m
 | Carbon | Hardening + measurement | Lead |
 | Nucleus | Server (licenses, Nightscope, hosted Perimeter) | Lead creates it; teammate adds license endpoint |
 
+The attacking agents are the **Red Team**: the Vantage screen reads "Red Team", its modes read
+Recon (standard) / Exploit (deep) / Breach (intrusive), and the agents read Scout, Profiler,
+Prober, Cartographer, Exploiter, Judge. That is display only — every wire value stays
+`standard|deep|intrusive`, `deep:true`, `intrusive:true`, and `agent:"recon|surface|…"`.
+
 The bundle is **Sentinel Vantage**. Its screens are grouped into two features: **Sentinel** defends
 (Dragnet, Perimeter, Tripwire, Maze, Witness, Lineup, Nightscope, Carbon) and **Vantage** attacks
 (one screen, Attack simulation). They share the app list, the store and the AI settings, and no
@@ -383,8 +388,35 @@ POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
 // with the URL that remains. A create answer with no id of its own is reported, never
 // guessed at: only an exact "id"/"<singular>Id" on the target's own origin is emptied.
 // At most two records per run. Budget: 320 requests.
+// Finding lifetime (migration 0012). A report is a snapshot; vantage_findings is the
+// lifetime. Fingerprint = SHA-256(category | title | normalized surface), where the
+// surface drops a loopback port, a line number, query values, a trailing slash and
+// host case — so the same weakness keeps one row across runs.
+GET  /api/vantage/findings?appId=&status=     -> [ vantageFinding ]   (400 unknown status;
+                                                 status open = open + acknowledged)
+PATCH /api/vantage/findings/{id} { appId, status } -> vantageFinding  (status one of
+                                                 open|acknowledged|fixed|false_positive;
+                                                 400 bad status, 404 other app or no row)
+// vantageStatus also carries diff? = { new, open, fixed, reopened } once the run ends.
+// Each finding in a report carries fingerprint and status once reconciled.
+// vantageFinding = { id, appId, fingerprint, severity, category, title, evidence, location,
+//   surface:"url|file", depth:0|1|2, confidence, autofix, status, firstSeen, lastSeen,
+//   firstRun, lastRun, resolved?, reopened? }
+// A run only retires what it could have observed: surface must match, and the finding's
+// depth (0 standard, 1 deep, 2 intrusive) must be at or below the run's mode. Depth is
+// stamped by the stage that produced the finding, not by its category (the boolean-SQL
+// probe is deep and reports CatInjection). A false positive is never overturned by a
+// scan; an acknowledged row is retired once a run proves the weakness gone. A reopened
+// row keeps its resolved time.
 // CLI: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]
 //      sentinel-vantage vantage run --app <id|name> --fix-all [--branch]
+//      sentinel-vantage vantage run --app <id|name> --fail-on <none|low|medium|high|critical>
+//        [--baseline <file>] [--write-baseline <file>] [--sarif <file|->]
+// Exit codes for the CLI: 0 nothing at or above the threshold, 1 something is, 2 usage or
+// runtime failure. --fail-on none (default) never judges. A baseline is keyed on the
+// fingerprint, so a rerun on another port or after a line moved is still accepted.
+// --write-baseline records the run and exits 0. --sarif writes SARIF 2.1.0 with the
+// fingerprint as a partialFingerprint and "baseline":"accepted" on accepted results.
 ```
 
 ```go

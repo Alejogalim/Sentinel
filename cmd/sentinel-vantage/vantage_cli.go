@@ -36,9 +36,14 @@ func runVantageCLI(args []string) int {
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	fixAll := fs.Bool("fix-all", false, "apply the automatic fixes to the app's folder")
 	branch := fs.Bool("branch", false, "with --fix-all, commit the batch on a branch of its own")
+	failOn := fs.String("fail-on", "none", "exit 1 when a finding at this severity or worse is not baselined: none, low, medium, high, critical")
+	baselinePath := fs.String("baseline", "", "a baseline file of accepted findings; they do not fail the build")
+	writeBaselinePath := fs.String("write-baseline", "", "write this run's findings to a baseline file and exit 0")
+	sarifPath := fs.String("sarif", "", "write a SARIF 2.1.0 report here (- for stdout)")
 
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json] [--fix-all [--branch]]")
+		fmt.Fprintln(os.Stderr, "usage: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]")
+		fmt.Fprintln(os.Stderr, "       sentinel-vantage vantage run --app <id|name> [--fail-on high | --baseline f | --write-baseline f | --sarif f] [--fix-all [--branch]]")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -61,6 +66,25 @@ func runVantageCLI(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vantage:", err)
 		return 1
+	}
+
+	threshold, err := parseFailOn(*failOn)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "vantage:", err)
+		return 2
+	}
+	if *baselinePath != "" && *writeBaselinePath != "" {
+		fmt.Fprintln(os.Stderr, "vantage: --baseline and --write-baseline are different runs; use one")
+		return 2
+	}
+	var base baselineFile
+	if *baselinePath != "" {
+		loaded, err := loadBaseline(*baselinePath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "vantage:", err)
+			return 2
+		}
+		base = loaded
 	}
 
 	if *deep && !*consent {
@@ -115,7 +139,34 @@ func runVantageCLI(args []string) int {
 		printVantageReport(rep)
 	}
 
+	// A baseline write happens before the gate: the run that records what is
+	// accepted cannot also fail because of it.
+	if *writeBaselinePath != "" {
+		fresh := newBaseline(rep)
+		if err := writeBaseline(*writeBaselinePath, fresh); err != nil {
+			fmt.Fprintln(os.Stderr, "vantage:", err)
+			return 2
+		}
+		fmt.Fprintf(note, "vantage: wrote %d finding(s) to %s\n", len(fresh.Accepted), *writeBaselinePath)
+	}
+
+	if *sarifPath != "" {
+		if err := writeSARIF(*sarifPath, buildSARIF(rep, base, version), note); err != nil {
+			fmt.Fprintln(os.Stderr, "vantage:", err)
+			return 2
+		}
+		if *sarifPath != "-" {
+			fmt.Fprintf(note, "vantage: wrote SARIF to %s\n", *sarifPath)
+		}
+	}
+
 	if !*fixAll {
+		// The gate is the last word: a pipeline reads the exit code, not the log.
+		res := gate(rep, threshold, base)
+		fmt.Fprintln(note, summarizeGate(res, threshold))
+		if res.Failed {
+			return 1
+		}
 		return 0
 	}
 	if strings.TrimSpace(app.Root) == "" {
@@ -146,6 +197,13 @@ func runVantageCLI(args []string) int {
 	}
 	if res.Branch != "" {
 		fmt.Fprintf(note, "  review: git diff %s..%s\n", res.From, res.Branch)
+	}
+	// A run that applied fixes still reports what the gate saw: the fix is the
+	// answer, but the pipeline should know which weaknesses were found.
+	gateRes := gate(rep, threshold, base)
+	fmt.Fprintln(note, summarizeGate(gateRes, threshold))
+	if gateRes.Failed {
+		return 1
 	}
 	return 0
 }
