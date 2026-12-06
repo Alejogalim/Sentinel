@@ -119,10 +119,10 @@ function Shell({
         <div className="flex h-[72px] items-center gap-2.5 border-b border-seam/60 px-4">
           <SentinelMark className="h-10 w-auto shrink-0" />
           <div className="min-w-0 flex-1">
-            <div className="font-lockup text-[12px] leading-none tracking-[0.14em] text-ivory">
+            <div className="font-lockup text-[16px] font-semibold leading-none tracking-[0.06em] text-ivory">
               SENTINEL
             </div>
-            <div className="mt-2 font-mono text-[8px] uppercase leading-none tracking-[0.18em] text-ash">
+            <div className="mt-2 font-mono text-[7px] uppercase leading-none tracking-[0.12em] text-ash">
               You were here first
             </div>
           </div>
