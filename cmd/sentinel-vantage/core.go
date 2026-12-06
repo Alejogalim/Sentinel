@@ -35,6 +35,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
+	"github.com/Alejogalim/sentinel/internal/vault"
 	"github.com/Alejogalim/sentinel/internal/witness"
 )
 
@@ -124,6 +125,12 @@ func perimeterProxy() http.Handler {
 // temporary store and a discarded event bus.
 func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	mux := http.NewServeMux()
+	// The session vault: a credential the simulation sends when the app is behind
+	// a login. Opened first, because deleting an app has to drop its credential.
+	auth, authErr := newAuthAPI()
+	if authErr != nil {
+		log.Printf("vantage: session vault unavailable: %v (runs will be anonymous)", authErr)
+	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 	})
@@ -195,6 +202,13 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		if err := st.DeleteApp(r.Context(), id); err != nil {
 			writeError(w, appErrorStatus(err), err)
 			return
+		}
+		// A credential for a deleted app is a secret with no owner: drop it, and
+		// do not fail the delete if the vault refuses.
+		if auth != nil {
+			if err := auth.vault.DropApp(r.Context(), id); err != nil && !errors.Is(err, vault.ErrNotFound) {
+				log.Printf("vantage: could not drop the session for app %d: %v", id, err)
+			}
 		}
 		// 204: the app and its findings are gone, so there is nothing to return.
 		w.WriteHeader(http.StatusNoContent)
@@ -403,7 +417,8 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	// ---- Vantage ----
 	// The attack simulation is its own section: it shares the app list, the
 	// store and the AI settings, and none of the routes above.
-	newVantageAPI(st, bus, loadAISettings).register(mux, appByID)
+	auth.register(mux, appByID, nil)
+	newVantageAPI(st, bus, loadAISettings, auth).register(mux, appByID)
 
 	// ---- Witness ----
 	// A snapshot is hashes + a digest + two external proofs. Nothing about the

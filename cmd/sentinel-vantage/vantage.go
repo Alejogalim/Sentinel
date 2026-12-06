@@ -26,6 +26,7 @@ type vantageAPI struct {
 	st             *store.Store
 	bus            *events.Bus
 	loadAISettings func(context.Context) (store.AISettings, error)
+	auth           *authAPI
 
 	mu    sync.Mutex
 	runs  map[string]*vantageRun
@@ -45,14 +46,18 @@ type vantageRun struct {
 	StoredID int64
 	Started  time.Time
 	Diff     *store.DiffCount
+	HasAuth  bool
 }
 
 // vantageStatus is the polling answer. Report is absent until the run ends.
 type vantageStatus struct {
-	ID       string            `json:"id"`
-	AppID    int64             `json:"appId"`
-	Status   string            `json:"status"`
-	Steps    []adversary.Step  `json:"steps"`
+	ID     string           `json:"id"`
+	AppID  int64            `json:"appId"`
+	Status string           `json:"status"`
+	Steps  []adversary.Step `json:"steps"`
+	// HasAuth is whether the app had a credential when this run started, so the
+	// screen can label the run without asking a second route.
+	HasAuth  bool              `json:"hasAuth,omitempty"`
 	Report   *adversary.Report `json:"report,omitempty"`
 	Error    string            `json:"error,omitempty"`
 	Warning  string            `json:"warning,omitempty"`
@@ -69,11 +74,12 @@ const maxVantageRuns = 30
 // vantageTimeout bounds one simulation end to end.
 const vantageTimeout = 3 * time.Minute
 
-func newVantageAPI(st *store.Store, bus *events.Bus, loadAISettings func(context.Context) (store.AISettings, error)) *vantageAPI {
+func newVantageAPI(st *store.Store, bus *events.Bus, loadAISettings func(context.Context) (store.AISettings, error), auth *authAPI) *vantageAPI {
 	return &vantageAPI{
 		st:             st,
 		bus:            bus,
 		loadAISettings: loadAISettings,
+		auth:           auth,
 		runs:           map[string]*vantageRun{},
 	}
 }
@@ -117,6 +123,11 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 			return
 		}
 		opts := adversary.Options{AllowRemote: body.Consent, Deep: body.Deep, Intrusive: body.Intrusive}
+		if v.auth != nil {
+			if cred, ok := v.auth.credential(r.Context(), app.ID); ok {
+				opts.Auth = cred
+			}
+		}
 		if body.AI {
 			set, err := v.loadAISettings(r.Context())
 			if err != nil {
@@ -330,6 +341,7 @@ func (v *vantageAPI) start(app store.App, opts adversary.Options) (vantageStatus
 	run := &vantageRun{
 		ID:      id,
 		AppID:   app.ID,
+		HasAuth: opts.Auth.Value != "",
 		Target:  firstNonEmpty(app.URL, app.Root),
 		Kind:    app.Kind,
 		Status:  "running",
@@ -478,6 +490,7 @@ func (v *vantageAPI) snapshotLocked(run *vantageRun) vantageStatus {
 		Warning:  run.Warning,
 		StoredID: run.StoredID,
 		Diff:     run.Diff,
+		HasAuth:  run.HasAuth,
 	}
 	if run.Report != nil {
 		cp := *run.Report

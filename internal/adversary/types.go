@@ -11,6 +11,7 @@
 package adversary
 
 import (
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -162,6 +163,13 @@ type Report struct {
 	Findings []Finding     `json:"findings"`
 	// Mode is "standard" or "deep": how hard the run attacked.
 	Mode string `json:"mode"`
+	// Session names the header a credential was sent in ("Cookie",
+	// "Authorization"), or is empty when the run was anonymous. The value is
+	// never in the report.
+	Session string `json:"session,omitempty"`
+	// SessionRejected is true when the app answered 401/403 to the supplied
+	// credential, so the report tells the operator it tested the logged-out app.
+	SessionRejected bool `json:"sessionRejected,omitempty"`
 	// Score is 100 for a run that proved nothing, lower as findings accumulate.
 	Score int `json:"score"`
 	// Summary is the judge agent's prioritized plan. Rules-only runs get a
@@ -169,6 +177,62 @@ type Report struct {
 	Summary string   `json:"summary"`
 	Model   string   `json:"model,omitempty"`
 	Notes   []string `json:"notes,omitempty"`
+}
+
+// Auth is the credential a run sends, when the app behind a login has to be
+// tested. It is a value the operator supplied for their own app; the engine
+// sends it and never writes it into a report, a step or a note.
+//
+// The zero value sends nothing, which is what every run before this did.
+type Auth struct {
+	// Header is the request header the value goes in: "Cookie" or
+	// "Authorization". Empty means "Cookie".
+	Header string
+	// Value is the credential itself.
+	Value string
+}
+
+// Apply sets the header on a request. A blank auth does nothing.
+func (a Auth) Apply(req *http.Request) {
+	if strings.TrimSpace(a.Value) == "" {
+		return
+	}
+	name := strings.TrimSpace(a.Header)
+	if name == "" {
+		name = "Cookie"
+	}
+	req.Header.Set(name, a.Value)
+}
+
+// applyIfAbsent sets the header only when the request does not already carry it.
+// It is for requests built outside send() — the static scan shares the run's
+// client, and a page the operator authenticated should be read authenticated
+// too, without overwriting a header that check set on purpose.
+func (a Auth) applyIfAbsent(req *http.Request) {
+	if strings.TrimSpace(a.Value) == "" {
+		return
+	}
+	name := strings.TrimSpace(a.Header)
+	if name == "" {
+		name = "Cookie"
+	}
+	if req.Header.Get(name) != "" {
+		return
+	}
+	req.Header.Set(name, a.Value)
+}
+
+// Describe is what a report may say about the credential: which header carried
+// it, never its value. A run that sends no credential says nothing at all.
+func (a Auth) Describe() string {
+	if strings.TrimSpace(a.Value) == "" {
+		return ""
+	}
+	name := strings.TrimSpace(a.Header)
+	if name == "" {
+		name = "Cookie"
+	}
+	return name
 }
 
 // Target is what a run points at.
@@ -197,6 +261,10 @@ type Options struct {
 	// callback, blind SQL injection, host-header injection, JWT analysis,
 	// GraphQL introspection and form CSRF. Still read-only, but active.
 	Deep bool
+	// Auth is sent on every request of this run, so an app behind a login is
+	// tested past the login page. The engine records which header carried it and
+	// never the value.
+	Auth Auth
 	// Intrusive turns on the checks that write: mass assignment, stored XSS and
 	// a login rate-limit probe. Every record it creates carries a marker and is
 	// deleted again; a write is only attempted where a DELETE route exists.

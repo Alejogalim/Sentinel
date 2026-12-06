@@ -408,6 +408,21 @@ PATCH /api/vantage/findings/{id} { appId, status } -> vantageFinding  (status on
 // probe is deep and reports CatInjection). A false positive is never overturned by a
 // scan; an acknowledged row is retired once a run proves the weakness gone. A reopened
 // row keeps its resolved time.
+// Session (migration-free; values live in the OS keyring, or a 0600 file when
+// this machine has no usable keyring). The vault holds the credential the
+// simulation sends, and NO route ever returns a value: GET answers hasAuth and
+// the header, never the secret.
+GET    /api/vantage/auth                        -> { available, backend:"keyring|file", entries[]? , reason? }
+GET    /api/vantage/auth/{appId}                -> { hasAuth, slots:[{appId,slot,header,created,updatedAt}], backend? }
+PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> vantageAuthMeta
+                                                (400: slot/header mismatch, unknown slot, bad id;
+                                                 503: no vault on this machine; empty value = delete)
+DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// A run reads the app's stored credential automatically; a refused credential
+// (401/403 on the target root) sets report.sessionRejected and adds a note, so
+// the report never implies it tested an authenticated app it could not enter.
+// Deleting an app drops its credentials. SENTINEL_VAULT_DIR overrides where the
+// vault and its index live (tests use it; the default is next to the database).
 // CLI: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]
 //      sentinel-vantage vantage run --app <id|name> --fix-all [--branch]
 //      sentinel-vantage vantage run --app <id|name> --fail-on <none|low|medium|high|critical>

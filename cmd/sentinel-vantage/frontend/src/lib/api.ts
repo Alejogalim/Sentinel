@@ -789,6 +789,10 @@ export type VantageReport = {
   summary: string
   model?: string
   notes?: string[]
+  /** The header a credential was sent in ("Cookie", "Authorization"); absent when anonymous. */
+  session?: string
+  /** True when the app refused the credential: the run saw the logged-out app. */
+  sessionRejected?: boolean
 }
 
 /** The polling answer: steps stream while running, report appears at the end. */
@@ -804,6 +808,8 @@ export type VantageStatus = {
   storedId?: number
   /** What this run changed in the app's finding set. Absent while running. */
   diff?: { new: number; open: number; fixed: number; reopened: number }
+  /** True when the app had a stored session when this run started. */
+  hasAuth?: boolean
 }
 
 /** A finding's life across runs. "new" and "reopened" are what this run saw. */
@@ -845,6 +851,15 @@ export type VantageRunSummary = {
   created: string
   score: number
   findings: number
+}
+
+/** What a stored credential looks like from outside: metadata, never the value. */
+export type VantageAuthMeta = {
+  appId: number
+  slot: 'cookie' | 'bearer'
+  header?: string
+  created: string
+  updatedAt: string
 }
 
 /** One patch the core built for a finding, before anything is written. */
@@ -1097,6 +1112,23 @@ export const api = {
     request<VantageRunSummary[]>(
       `/api/vantage/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
     ),
+  /** Where credentials live on this machine, and every app that has one. */
+  vantageAuth: () =>
+    request<{ available: boolean; backend: string; entries?: VantageAuthMeta[]; reason?: string }>(
+      '/api/vantage/auth',
+    ),
+  /** Whether one app has a credential, and in which header. Never the value. */
+  vantageAuthFor: (appId: number) =>
+    request<{ hasAuth: boolean; slots: VantageAuthMeta[]; backend?: string }>(
+      `/api/vantage/auth/${appId}`,
+    ),
+  vantageSetAuth: (appId: number, input: { slot: 'cookie' | 'bearer'; value: string; header?: string }) =>
+    request<VantageAuthMeta>(`/api/vantage/auth/${appId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  vantageClearAuth: (appId: number, slot?: 'cookie' | 'bearer') =>
+    request<void>(`/api/vantage/auth/${appId}${slot ? `?slot=${slot}` : ''}`, { method: 'DELETE' }),
   vantageFindings: (appId: number, status?: string) =>
     request<VantageFindingRow[]>(
       `/api/vantage/findings?appId=${appId}${status ? `&status=${encodeURIComponent(status)}` : ''}`,

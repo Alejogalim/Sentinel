@@ -3,6 +3,7 @@ import {
   api,
   type VantageCategory,
   type VantageFinding,
+  type VantageAuthMeta,
   type VantageFindingRow,
   type VantageFix,
   type VantageFixResult,
@@ -413,6 +414,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
       {apps.length > 0 && (
         <>
+          <SessionPanel app={app ?? null} status={status} onRunWithSession={running} />
+
           <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="App to test">
             {apps.map((a) => (
               <button
@@ -624,6 +627,169 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   )
 }
 
+/**
+ * SessionPanel is the credential a run sends when the app is behind a login.
+ *
+ * It is a panel and not a field because the value must never come back: the
+ * core answers "this app has a session" and "in which header", and the only
+ * thing this can do with a value is send a new one or forget the old one.
+ */
+function SessionPanel({
+  app,
+  status,
+  onRunWithSession,
+}: {
+  app: AppView | null
+  status: CoreStatus
+  onRunWithSession: boolean
+}) {
+  const [hasAuth, setHasAuth] = useState(false)
+  const [meta, setMeta] = useState<VantageAuthMeta[]>([])
+  const [backend, setBackend] = useState('')
+  const [available, setAvailable] = useState(true)
+  const [reason, setReason] = useState('')
+  const [slot, setSlot] = useState<'cookie' | 'bearer'>('cookie')
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [note, setNote] = useState('')
+  const [open, setOpen] = useState(false)
+
+  const load = useCallback(async () => {
+    if (!app || status !== 'online') {
+      setHasAuth(false)
+      setMeta([])
+      return
+    }
+    try {
+      const view = await api.vantageAuthFor(app.id)
+      setHasAuth(view.hasAuth)
+      setMeta(view.slots ?? [])
+      setBackend(view.backend ?? '')
+      setAvailable(true)
+    } catch (e) {
+      // A core older than the route, or a machine with no vault: the panel just
+      // does not offer what it cannot do.
+      setAvailable(false)
+      setReason(messageOf(e))
+      setHasAuth(false)
+      setMeta([])
+    }
+  }, [app, status])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function save() {
+    if (!app || busy) return
+    setBusy(true)
+    setError(null)
+    setNote('')
+    try {
+      await api.vantageSetAuth(app.id, { slot, value })
+      setValue('')
+      setNote(slot === 'cookie' ? 'Cookie saved on this machine.' : 'Bearer token saved on this machine.')
+      await load()
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function forget() {
+    if (!app || busy) return
+    setBusy(true)
+    setError(null)
+    setNote('')
+    try {
+      await api.vantageClearAuth(app.id)
+      setNote('Session forgotten. Runs are anonymous again.')
+      await load()
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!app || !available) return null
+
+  return (
+    <Card className="mb-4">
+      <CardHeader>
+        <CardTitle>Session</CardTitle>
+        <Badge tone={hasAuth ? 'verdigris' : 'ash'}>{hasAuth ? 'signed in' : 'anonymous'}</Badge>
+      </CardHeader>
+
+      <p className="mt-1 text-xs leading-snug text-ash">
+        {hasAuth
+          ? 'Every run of this app sends this credential, so the checks reach what is behind the login. The value stays in your OS keyring and never comes back to this screen.'
+          : 'An app with a login is only tested from the front door. Add the session your own browser has, and the run reaches the pages behind it.'}
+      </p>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-ash">
+        {meta.map((m) => (
+          <Badge key={m.slot} tone="gold">
+            {m.slot} · {m.header ?? (m.slot === 'bearer' ? 'Authorization' : 'Cookie')}
+            {m.updatedAt ? ` · set ${when(m.updatedAt)}` : ''}
+          </Badge>
+        ))}
+        {backend && <span>stored in the {backend === 'keyring' ? 'OS keyring' : 'vault file (0600)'}</span>}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <label className="flex items-center gap-1.5 text-xs text-ash">
+          <span className="uppercase tracking-widest">In</span>
+          <select
+            className="rounded border border-seam bg-basalt px-2 py-1 text-xs text-ivory"
+            value={slot}
+            disabled={busy || onRunWithSession}
+            onChange={(e) => setSlot(e.target.value as 'cookie' | 'bearer')}
+          >
+            <option value="cookie">Cookie</option>
+            <option value="bearer">Authorization: Bearer</option>
+          </select>
+        </label>
+        <label className="min-w-0 flex-1">
+          <span className="sr-only">
+            {slot === 'cookie' ? 'Cookie header value' : 'Bearer token'}
+          </span>
+          <input
+            type={open || slot === 'bearer' ? 'text' : 'password'}
+            className="w-full rounded border border-seam bg-basalt px-2 py-1 font-mono text-xs text-ivory"
+            placeholder={slot === 'cookie' ? 'sid=…' : 'Bearer …'}
+            value={value}
+            disabled={busy || onRunWithSession}
+            autoComplete="off"
+            onChange={(e) => setValue(e.target.value)}
+          />
+        </label>
+        <Button variant="secondary" size="sm" onClick={() => void save()} disabled={busy || !value.trim()} loading={busy}>
+          Save
+        </Button>
+        {hasAuth && (
+          <Button variant="ghost" size="sm" onClick={() => void forget()} disabled={busy} loading={busy}>
+            Forget
+          </Button>
+        )}
+        <button
+          type="button"
+          className="text-[11px] text-ash underline-offset-2 hover:text-ivory hover:underline"
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? 'hide value' : 'show value'}
+        </button>
+      </div>
+
+      {error && <p className="mt-2 text-xs text-ember">{error}</p>}
+      {note && <p className="mt-2 text-xs text-verdigris">{note}</p>}
+      {!available && reason && <p className="mt-2 text-xs text-ash">{reason}</p>}
+    </Card>
+  )
+}
+
 function ReportView({
   report,
   appId,
@@ -675,11 +841,24 @@ function ReportView({
               ·{' '}
               {report.kind === 'url+folder' ? 'live app + source' : report.kind}
             </p>
+            {report.session && (
+              <p className="mt-0.5">
+                session sent in {report.session}
+                {report.sessionRejected ? ' — refused' : ''}
+              </p>
+            )}
             {report.model && <p className="mt-0.5">plan by {report.model}</p>}
           </div>
         </div>
 
-        {diff && <DiffLine diff={diff} />}
+        {report.sessionRejected && (
+        <p className="mt-4 border border-ember/40 px-3 py-2 text-xs leading-snug text-ember">
+          The app answered 401/403 to the {report.session} you supplied, so this run tested the
+          logged-out app. The session may have expired, or it may belong to the other slot.
+        </p>
+      )}
+
+      {diff && <DiffLine diff={diff} />}
 
         <p className="mt-4 border-t border-seam pt-4 text-sm leading-relaxed text-ivory/85">
           {report.summary}

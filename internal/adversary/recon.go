@@ -54,6 +54,11 @@ type sim struct {
 	// 2 intrusive. add() stamps it on every finding the stage emits.
 	depth int
 
+	// sessionRejected records that the app refused the supplied credential, so
+	// the report can say the run saw the logged-out app instead of implying it
+	// tested the authenticated one.
+	sessionRejected bool
+
 	rootStatus int
 	rootHeader http.Header
 	rootBody   []byte
@@ -127,6 +132,10 @@ func newSim(t Target, opts Options) *sim {
 			s.requests++
 			s.followRequests++
 		}
+		// Dragnet builds its own requests, so the session is applied here for
+		// anything that did not come through send(). A request that already set
+		// the header keeps it.
+		s.opts.Auth.applyIfAbsent(req)
 		return http.DefaultTransport.RoundTrip(req)
 	})
 	s.follow.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -193,6 +202,10 @@ func (s *sim) send(ctx context.Context, c *http.Client, method, target, host str
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+	// The session goes on before the caller's headers, so a check that sets its
+	// own Cookie (the CSRF probe does) replaces it deliberately rather than by
+	// accident.
+	s.opts.Auth.Apply(req)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -352,6 +365,21 @@ func (s *sim) recon(ctx context.Context) {
 	s.pageBodies[s.target.URL] = body
 	s.step("recon", "Reached the target",
 		fmt.Sprintf("GET %s → %d, %d bytes", s.target.URL, status, len(body)), 0)
+
+	// A session that the app does not accept is worse than no session: every
+	// later check would report the login page as if it were the app. Say so once,
+	// loudly, and keep going — the public surface is still worth testing.
+	if name := s.opts.Auth.Describe(); name != "" {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			s.sessionRejected = true
+			s.note(fmt.Sprintf("session: the app answered %d on %s with the %s you supplied. "+
+				"The checks below see the logged-out app: an expired session, a wrong slot, or a "+
+				"route that refuses every credential.", status, s.target.URL, name))
+			s.step("recon", "Session refused", fmt.Sprintf("GET %s → %d with a %s", s.target.URL, status, name), 0)
+		} else {
+			s.step("recon", "Session sent", fmt.Sprintf("every request carries the %s you supplied", name), 0)
+		}
+	}
 
 	s.endpoint(s.target.URL, nil)
 

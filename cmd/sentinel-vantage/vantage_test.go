@@ -245,7 +245,7 @@ func TestHubNeverEvictsARunningRun(t *testing.T) {
 	defer st.Close()
 	hub := newVantageAPI(st, events.NewBus(), func(context.Context) (store.AISettings, error) {
 		return store.AISettings{}, nil
-	})
+	}, nil)
 	app := store.App{ID: 1, Name: "x", Kind: "desktop", Root: t.TempDir()}
 
 	// A run that never finishes stands in for a slow target.

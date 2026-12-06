@@ -91,6 +91,8 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	rep.Score = score(s.findings)
 	rep.Summary = s.summary
 	rep.Model = s.model
+	rep.Session = opts.Auth.Describe()
+	rep.SessionRejected = s.sessionRejected
 	rep.Requests = s.requests
 	rep.Finished = time.Now().UTC()
 	rep.Duration = rep.Finished.Sub(rep.Started)
