@@ -164,7 +164,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
           setSigned(Boolean(stored.signature?.trim()))
           setProblems([])
         } catch {
-          // 404 before the first approval; any other failure leaves the two-tier
+          // 404 before the first approval; any other failure leaves the stage
           // explanation up, which is still true and promises nothing.
         } finally {
           if (alive && mine === loadSeq.current) setLoadingStored(false)
@@ -428,7 +428,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
               </div>
             </section>
           )}
-          <TwoTiers />
+          <StagePrimer />
         </>
       )}
 
@@ -711,11 +711,11 @@ function BundleStatus({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-t px-6 py-2 text-[10px] uppercase tracking-[0.08em]">
+        <span className="border border-seam px-2 py-0.5 text-ash-dim">1 · Gate</span>
         <span className="border border-verdigris/40 px-2 py-0.5 text-verdigris">
-          Honest · every agent
+          2 · Honest · every agent
         </span>
-        <span className="border border-ember/40 px-2 py-0.5 text-ember">Decoy · flagged only</span>
-        <span className="border border-seam px-2 py-0.5 text-ash-dim">Gate · before signing</span>
+        <span className="border border-ember/40 px-2 py-0.5 text-ember">3 · Decoys · flagged only</span>
       </div>
 
       {signed && (
@@ -885,27 +885,30 @@ function LinterPanel({
   )
 }
 
-/** Before the first draft: what each tier does, as three equal columns. */
-function TwoTiers() {
-  const tiers = [
+/** Before the first draft: the three stages, in the order they run. */
+function StagePrimer() {
+  const stages = [
     {
+      n: '1',
+      dot: 'bg-amber',
+      title: 'Linter gate',
+      audience: 'before approval',
+      body: 'Anything destructive, aimed at credentials, or hidden from a human blocks the draft. You sign only when nothing blocks.',
+    },
+    {
+      n: '2',
       dot: 'bg-verdigris',
-      title: 'Honest tier',
+      title: 'Honest files',
       audience: 'every agent',
       body: 'Say what the app is, who owns it, and what may not be done with it. An agent that respects a licence stops here — the outcome worth having.',
       files: ['AGENTS.md', 'llms.txt', 'robots.txt'],
     },
     {
+      n: '3',
       dot: 'bg-ember',
-      title: 'Decoy tier',
+      title: 'Decoy files',
       audience: 'flagged sessions only',
       body: 'A session that already misbehaved finds fake routes and rows carrying a canary. Nothing destructive, nothing hidden from a person reading the same page.',
-    },
-    {
-      dot: 'bg-amber',
-      title: 'The linter gate',
-      audience: 'before approval',
-      body: 'Anything destructive, aimed at credentials, or hidden from a human blocks the draft. You sign only when nothing blocks.',
     },
   ]
 
@@ -913,25 +916,30 @@ function TwoTiers() {
     <section className="border bg-transparent">
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-6 py-3">
         <h2 className="text-[13px] font-medium text-ivory">What a draft contains</h2>
-        <span className="font-mono text-[11px] text-ash-dim">truth first · trap second</span>
+        <span className="font-mono text-[11px] text-ash-dim">in the order they run</span>
       </div>
       <div className="grid md:grid-cols-3">
-        {tiers.map((tier, i) => (
+        {stages.map((stage, i) => (
           <div
-            key={tier.title}
+            key={stage.n}
             className={cn('p-6', i > 0 && 'border-t md:border-l md:border-t-0')}
           >
-            <div className="flex items-center gap-2">
-              <span aria-hidden className={cn('size-2 shrink-0 rounded-full', tier.dot)} />
-              <h3 className="text-[13px] text-ivory">{tier.title}</h3>
+            <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+              Stage {stage.n}
             </div>
-            <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-              {tier.audience}
+            <div className="mt-1 flex items-center gap-2">
+              <span aria-hidden className={cn('size-2 shrink-0 rounded-full', stage.dot)} />
+              <h3 className="text-[13px] text-ivory">{stage.title}</h3>
             </div>
-            <p className="mt-2 text-[12px] leading-[1.55] text-ash">{tier.body}</p>
-            {tier.files && (
+            {stage.audience && (
+              <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                {stage.audience}
+              </div>
+            )}
+            <p className="mt-2 text-[12px] leading-[1.55] text-ash">{stage.body}</p>
+            {stage.files && (
               <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] text-ash-dim">
-                {tier.files.map((file) => (
+                {stage.files.map((file) => (
                   <span key={file} className="border border-seam/70 px-1.5 py-0.5">
                     {file}
                   </span>
