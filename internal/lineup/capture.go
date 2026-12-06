@@ -93,8 +93,18 @@ type a11yNode struct {
 	Depth int    `json:"depth"`
 }
 
+// ChromiumPath reports the browser a capture would start on this machine, or
+// why there is none. Callers use it to tell "no browser installed" apart from a
+// capture that ran and failed, without repeating the search themselves.
+func ChromiumPath() (string, error) {
+	return chromiumPath("")
+}
+
 // chromiumPath resolves the browser: the caller's override, then
-// $SENTINEL_CHROMIUM, then the usual names on PATH.
+// $SENTINEL_CHROMIUM, then the candidates chromiumCandidates lists.
+//
+// An explicit setting is trusted as given, so a path that only exists inside a
+// wrapper's environment still works; the candidates are probed.
 func chromiumPath(override string) (string, error) {
 	if p := strings.TrimSpace(override); p != "" {
 		return p, nil
@@ -102,12 +112,54 @@ func chromiumPath(override string) (string, error) {
 	if p := strings.TrimSpace(os.Getenv("SENTINEL_CHROMIUM")); p != "" {
 		return p, nil
 	}
-	for _, name := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"} {
-		if p, err := exec.LookPath(name); err == nil {
+	for _, cand := range chromiumCandidates() {
+		if p, ok := resolveChromium(cand); ok {
 			return p, nil
 		}
 	}
 	return "", errors.New("lineup: no chromium found (install chromium or set SENTINEL_CHROMIUM)")
+}
+
+// chromiumCandidates is the ordered list a capture may start from: the names on
+// PATH first, then the absolute installs a PATH lookup cannot see.
+//
+// macOS ships Chrome as an app bundle, so `google-chrome` is never a command
+// there and the name-only search finds nothing; Linux packages usually do land
+// on PATH, but a minimal image can still hold the binary outside it.
+func chromiumCandidates() []string {
+	return []string{
+		"chromium",
+		"chromium-browser",
+		"google-chrome",
+		"google-chrome-stable",
+		"chrome",
+		// macOS app bundles.
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+		// Linux absolute installs.
+		"/usr/bin/chromium",
+		"/usr/bin/google-chrome",
+		"/snap/bin/chromium",
+	}
+}
+
+// resolveChromium turns one candidate into a runnable path: a bare name is
+// looked up on PATH, a path is used only when it is an executable file. A
+// directory that happens to be named like a browser is not a browser.
+func resolveChromium(cand string) (string, bool) {
+	if strings.ContainsRune(cand, os.PathSeparator) {
+		info, err := os.Stat(cand)
+		if err != nil || info.IsDir() || info.Mode().Perm()&0o111 == 0 {
+			return "", false
+		}
+		return cand, true
+	}
+	p, err := exec.LookPath(cand)
+	if err != nil {
+		return "", false
+	}
+	return p, true
 }
 
 // sandboxOptions keeps Chrome's sandbox unless the machine cannot run it. The

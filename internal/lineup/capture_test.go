@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,6 +42,110 @@ func requireChromium(t *testing.T) string {
 		t.Skip("no chromium on this machine:", err)
 	}
 	return p
+}
+
+// TestChromiumCandidatesCoverAppBundles pins the search list: on macOS the
+// browsers live in /Applications, not on PATH, so a name-only probe finds
+// nothing even though Chrome is installed.
+func TestChromiumCandidatesCoverAppBundles(t *testing.T) {
+	cands := chromiumCandidates()
+	// The names on PATH come first, as they always have.
+	if !slices.Contains(cands, "chromium") {
+		t.Error("candidate list has no chromium on PATH")
+	}
+	for _, want := range []string{"/usr/bin/chromium", "/usr/bin/google-chrome", "/snap/bin/chromium"} {
+		if !slices.Contains(cands, want) {
+			t.Errorf("candidate list has no %s", want)
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		for _, want := range []string{
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+		} {
+			if !slices.Contains(cands, want) {
+				t.Errorf("candidate list has no %s", want)
+			}
+		}
+	}
+}
+
+// TestChromiumPathFindsAMacAppBundle: with no browser named on PATH, the
+// app-bundle install is what a macOS capture must start. This is the case the
+// name-only search got wrong.
+func TestChromiumPathFindsAMacAppBundle(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS app bundles")
+	}
+	bundle := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	if info, err := os.Stat(bundle); err != nil || info.IsDir() {
+		t.Skip("Chrome is not installed at", bundle)
+	}
+	t.Setenv("SENTINEL_CHROMIUM", "")
+	t.Setenv("PATH", t.TempDir())
+	got, err := ChromiumPath()
+	if err != nil {
+		t.Fatalf("ChromiumPath: %v", err)
+	}
+	if got != bundle {
+		t.Errorf("ChromiumPath() = %q, want the app bundle %q", got, bundle)
+	}
+}
+
+// TestChromiumPathPrefersExplicitSetting: a hand-set browser wins over the
+// discovered one, and the caller's override wins over the environment.
+func TestChromiumPathPrefersExplicitSetting(t *testing.T) {
+	writeExe := func(name string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	envBin := writeExe("env-chromium")
+	t.Setenv("SENTINEL_CHROMIUM", envBin)
+	got, err := ChromiumPath()
+	if err != nil {
+		t.Fatalf("ChromiumPath: %v", err)
+	}
+	if got != envBin {
+		t.Errorf("ChromiumPath() = %q, want the SENTINEL_CHROMIUM value %q", got, envBin)
+	}
+
+	override := writeExe("override-chromium")
+	got, err = chromiumPath(override)
+	if err != nil {
+		t.Fatalf("chromiumPath: %v", err)
+	}
+	if got != override {
+		t.Errorf("chromiumPath(override) = %q, want the override %q", got, override)
+	}
+}
+
+// TestResolveChromiumRejectsNonBrowsers: a directory, or a file that is not
+// executable, must not be started as the browser just because it is named so.
+func TestResolveChromiumRejectsNonBrowsers(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := resolveChromium(dir); ok {
+		t.Errorf("resolveChromium(%q) accepted a directory", dir)
+	}
+	plain := filepath.Join(dir, "chrome")
+	if err := os.WriteFile(plain, []byte("not a browser"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := resolveChromium(plain); ok {
+		t.Errorf("resolveChromium(%q) accepted a non-executable file", plain)
+	}
+	exe := filepath.Join(dir, "run-chrome")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := resolveChromium(exe); !ok || got != exe {
+		t.Errorf("resolveChromium(%q) = %q, %v, want the executable", exe, got, ok)
+	}
 }
 
 // TestCaptureFlowAndCompare is the real end-to-end check: two small apps, one

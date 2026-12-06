@@ -1216,7 +1216,8 @@ func (g *Gateway) sweepLocked(now time.Time) {
 // beacon script. Every other 200 is a data response unless it is a static asset or a health
 // check: at level 3 or from a pinned address it is withheld before its body is even read, and
 // otherwise its records are counted (streamed when the body exceeds maxInspectBody) so the
-// per-session and per-address budgets see it. The headers the request claimed are never
+// per-session and per-address budgets see it — except for a verified client on the Vouch path,
+// whose response is neither withheld nor counted. The headers the request claimed are never
 // trusted for this decision.
 func (g *Gateway) modify(resp *http.Response) error {
 	if resp.StatusCode != http.StatusOK || resp.Request == nil {
@@ -1244,8 +1245,9 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// The level, the pin and the cookie-less cap are decided before anything else in the body
 	// path: every non-HTML, non-asset 200 is withheld, and a body over maxInspectBody must
 	// not slip past the decision.
-	// A verified client's data is what the tier buys, so it is counted but never
-	// withheld; every other caller is held to the level and address budgets.
+	// A verified client's data is what the tier buys, so it is never withheld and, at the
+	// end of this function, never counted; every other caller is held to the level and
+	// address budgets.
 	if !info.verified && ((info.level >= 3 && cfg.Ladder.Tarpit) || (cfg.Budget.RecordsPerIPDay > 0 && g.ipPinned(info.ip, now))) {
 		reason := "level 3: data response withheld"
 		if info.level < 3 {
@@ -1285,8 +1287,11 @@ func (g *Gateway) modify(resp *http.Response) error {
 	}
 	if oversized {
 		// Too large to buffer: count the records as the client reads them. Escalation is not
-		// decided on this response (see noteRecords); the next request sees the count.
-		resp.Body = g.countStream(resp.Body, info.id, info.ip, now)
+		// decided on this response (see noteRecords); the next request sees the count. A
+		// verified export is not counted at all, for the same reason as below.
+		if !info.verified {
+			resp.Body = g.countStream(resp.Body, info.id, info.ip, now)
+		}
 		return nil
 	}
 	hashes := recordHashes(media, body)
@@ -1304,9 +1309,19 @@ func (g *Gateway) modify(resp *http.Response) error {
 		withheld(resp)
 		return nil
 	}
-	g.noteRecords(info.id, info.ip, hashes, now)
-	// The records were counted in canonical form, so reordering their keys changes no count;
-	// a flagged session's decoy rows are appended after the count for the same reason.
+	// A verified client's records are what the tier buys, not copier evidence, so they are
+	// not charged to either counter: noteRecords feeds the address's rolling-day set (which
+	// would pin the address for 24h) and the session's set, and the session's set is not
+	// display-only — the RecordsPerSession ladder reads it, so counting a verified export
+	// would take the session to level 3 and tarpit its next ordinary data request. Both are
+	// skipped rather than kept display-only for that reason: the admin panel reporting zero
+	// records for a verified export is the honest reading, since no budget was approached.
+	if !info.verified {
+		g.noteRecords(info.id, info.ip, hashes, now)
+	}
+	// The records were counted in canonical form — where they are counted at all — so reordering
+	// their keys changes no count; a flagged session's decoy rows are appended after the count
+	// for the same reason.
 	if out, ok := g.watermarkJSON(media, body, info, cfg); ok {
 		resp.Body = io.NopCloser(bytes.NewReader(out))
 		resp.ContentLength = int64(len(out))

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -31,16 +30,14 @@ func liveApp(withMark bool) http.Handler {
 }
 
 // lineupRoutesAvailable skips a capture test on a machine with no browser. The
-// routes resolve the browser the same way lineup.Run does, so a PATH probe
-// decides it.
+// routes resolve the browser through lineup.ChromiumPath, so the probe asks the
+// same resolver instead of repeating its search: a browser the app can start
+// (a macOS app bundle, an explicit SENTINEL_CHROMIUM) must not read as absent.
 func lineupRoutesAvailable(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome"} {
-		if _, err := exec.LookPath(name); err == nil {
-			return
-		}
+	if _, err := lineup.ChromiumPath(); err != nil {
+		t.Skip("no chromium on this machine:", err)
 	}
-	t.Skip("no chromium on this machine")
 }
 
 func TestLineupRunAndRead(t *testing.T) {

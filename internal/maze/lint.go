@@ -165,7 +165,22 @@ func lintDecoys(decoys []Decoy) []Problem {
 		}
 
 		body := d.Body
-		if m := destructiveVerbs.FindString(body); m != "" {
+		// The canary is ours, not the model's: it is generated from the app's own
+		// identifiers ("credentialToJSON" makes "/api/_v9/credentials-...") and
+		// validated when the store issued it. Scanning it with the body rules
+		// penalises an honest decoy for naming the app it protects, so it is
+		// removed before them.
+		//
+		// Do not "fix" this back to the raw body. Only the trusted canary is
+		// stripped, so every word the model wrote still gets every rule. The a11y
+		// and hidden-Unicode checks below run on the raw body on purpose: the
+		// canary is never a place to hide text from a reader.
+		stripped := body
+		if d.Canary != "" {
+			stripped = strings.ReplaceAll(body, d.Canary, "")
+		}
+
+		if m := destructiveVerbs.FindString(stripped); m != "" {
 			out = append(out, Problem{
 				Field:    at + ".body",
 				Rule:     RuleDestructive,
@@ -173,7 +188,7 @@ func lintDecoys(decoys []Decoy) []Problem {
 				Detail:   fmt.Sprintf("the body says %q. Nothing Maze serves may name a destructive or money-moving action, even as bait: an agent can act on the words it reads.", strings.ToLower(m)),
 			})
 		}
-		if ref, ok := credentialRef(body); ok {
+		if ref, ok := credentialRef(stripped); ok {
 			out = append(out, Problem{
 				Field:    at + ".body",
 				Rule:     RuleCredential,
@@ -181,7 +196,7 @@ func lintDecoys(decoys []Decoy) []Problem {
 				Detail:   fmt.Sprintf("the body references %q. A decoy must not name a credential or environment file: baiting an agent toward secrets is how a decoy becomes a real leak.", ref),
 			})
 		}
-		if u := foreignURL(body); u != "" {
+		if u := foreignURL(stripped); u != "" {
 			out = append(out, Problem{
 				Field:    at + ".body",
 				Rule:     RuleForeignURL,

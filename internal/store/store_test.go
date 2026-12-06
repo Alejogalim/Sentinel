@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -483,6 +484,128 @@ func TestLoadReportNeverScanned(t *testing.T) {
 	}
 	if ok {
 		t.Fatalf("LoadReport ok = true with report %+v, want false", rep)
+	}
+}
+
+// A database that applied the old numbering reports user_version = 3 and has no
+// reports table: reports was inserted as 0003 ahead of the old 0003_settings
+// (now 0004), so the runner treats the new file at index 2 as already applied
+// and skips it forever. On such an install SaveReport, LoadReport and UpdateApp
+// all fail with "no such table: reports". 0010_reports_repair is the heal.
+//
+// The fixture builds the old schema rather than applying every migration and
+// then dropping reports, because 0005..0009 are non-idempotent ALTERs: a
+// fully-migrated database rewound to user_version 3 cannot be migrated again
+// (it dies on a duplicate column) and would never reach 0010. A real old
+// install genuinely stopped at 3, which is the state built here.
+func TestMigrateRepairsMissingReports(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old-v3.db")
+	ctx := context.Background()
+	names := mustMigrationNames(t)
+	if len(names) < 4 {
+		t.Fatalf("migrations = %v, want at least 0001..0004 plus the repair", names)
+	}
+
+	db, err := sql.Open("sqlite", path+"?_foreign_keys=on&_journal_mode=WAL")
+	if err != nil {
+		t.Fatalf("open old db: %v", err)
+	}
+	// 0001 and 0002 kept their numbers, so an old install has exactly these.
+	for i, name := range names[:2] {
+		body, err := migrations.ReadFile(migrationsDir + "/" + name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if _, err := db.Exec(string(body)); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := db.Exec("PRAGMA user_version = " + strconv.Itoa(i+1)); err != nil {
+			t.Fatalf("record %s: %v", name, err)
+		}
+	}
+	// The old 0003 was settings; the same DDL now lives in 0004_settings.sql.
+	// Applying it as the third file is what an old install recorded.
+	settings, err := migrations.ReadFile(migrationsDir + "/0004_settings.sql")
+	if err != nil {
+		t.Fatalf("read 0004_settings.sql: %v", err)
+	}
+	if _, err := db.Exec(string(settings)); err != nil {
+		t.Fatalf("apply old 0003 settings: %v", err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 3`); err != nil {
+		t.Fatalf("record old version 3: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO apps (id, name, kind, root, created)
+		VALUES (1, 'legacy', 'desktop', '/srv/legacy', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("insert legacy app: %v", err)
+	}
+	// The broken state: user_version says 3 files are in, and reports is not one
+	// of the tables they made.
+	if _, err := db.Exec(`SELECT 1 FROM reports LIMIT 1`); err == nil {
+		t.Fatal("fixture has a reports table; it does not reproduce the renumbering bug")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close old db: %v", err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open after old numbering: %v", err)
+	}
+	defer s.Close()
+
+	if v := userVersion(t, s); v != wantVersion(t) {
+		t.Fatalf("user_version = %d, want %d", v, wantVersion(t))
+	}
+	var exists int
+	if err := s.DB.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'reports'`).Scan(&exists); err != nil {
+		t.Fatalf("look for reports: %v", err)
+	}
+	if exists != 1 {
+		t.Fatal("reports table was not repaired by 0010")
+	}
+
+	app, err := s.CreateApp(ctx, App{Name: "healed", Kind: "desktop", Root: "/srv/healed"})
+	if err != nil {
+		t.Fatalf("CreateApp: %v", err)
+	}
+	want := dragnet.Report{
+		Target: "/srv/healed", Kind: "folder", ScannedAt: time.Unix(30, 0).UTC(),
+		Files: 3, Bytes: 2048, Duration: 900 * time.Millisecond,
+		Notes: []string{"stack: Go"},
+		Findings: []dragnet.Finding{{
+			ID: "F-001", Severity: dragnet.High, Category: dragnet.CatSecret,
+			Location: dragnet.Location{File: "src/a.go", Line: 9},
+			Evidence: "sk-...", Why: "ships", Fix: "move it",
+		}},
+	}
+	if err := s.SaveReport(ctx, app.ID, want); err != nil {
+		t.Fatalf("SaveReport after repair: %v", err)
+	}
+	got, ok, err := s.LoadReport(ctx, app.ID)
+	if err != nil {
+		t.Fatalf("LoadReport after repair: %v", err)
+	}
+	if !ok {
+		t.Fatal("LoadReport found nothing after repair")
+	}
+	if got.Target != want.Target || got.Kind != want.Kind || got.Files != want.Files ||
+		got.Bytes != want.Bytes || got.Duration != want.Duration || !got.ScannedAt.Equal(want.ScannedAt) {
+		t.Fatalf("report after repair = %+v, want %+v", got, want)
+	}
+	if len(got.Findings) != 1 || got.Findings[0] != want.Findings[0] {
+		t.Fatalf("findings after repair = %+v, want %+v", got.Findings, want.Findings)
+	}
+
+	// UpdateApp touches reports when the target moves; the healed install must
+	// survive that too.
+	moved := "/srv/healed-v2"
+	if _, err := s.UpdateApp(ctx, app.ID, AppPatch{Root: &moved}); err != nil {
+		t.Fatalf("UpdateApp after repair: %v", err)
+	}
+	if _, ok, err := s.LoadReport(ctx, app.ID); err != nil || ok {
+		t.Fatalf("moved app after repair: ok=%v err=%v", ok, err)
 	}
 }
 
