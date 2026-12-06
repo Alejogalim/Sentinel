@@ -833,9 +833,12 @@ export type VantageFixResult = {
 
 export class CoreError extends Error {
   status: number
-  constructor(status: number, message: string, path: string) {
+  /** The response body, when the caller needs the verdict (e.g. Maze's 422). */
+  body: unknown
+  constructor(status: number, message: string, path: string, body?: unknown) {
     super(message || `${path} -> ${status}`)
     this.status = status
+    this.body = body
   }
 }
 
@@ -846,7 +849,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }))
-    throw new CoreError(res.status, body.error ?? res.statusText, path)
+    throw new CoreError(res.status, body.error ?? res.statusText, path, body)
   }
   if (res.status === 204) return undefined as T
   return (await res.json()) as T
