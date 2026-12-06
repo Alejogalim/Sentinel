@@ -183,13 +183,13 @@ func headerFix(root string, findingIDs []string) (Fix, error) {
 			if strings.Contains(m[2], "SecurityHeaders(") {
 				return nil // already wrapped
 			}
-			after = strings.Replace(text, m[0], m[1]+"SecurityHeaders("+strings.TrimSpace(m[2])+"),", 1)
+			after = strings.Replace(text, m[0], m[1]+"SecurityHeaders("+wrapTarget(m[2])+"),", 1)
 		} else if m := listenRe.FindStringSubmatch(text); m != nil {
 			if strings.Contains(m[2], "SecurityHeaders(") {
 				return nil
 			}
 			after = strings.Replace(text, m[0],
-				"http.ListenAndServe("+m[1]+", SecurityHeaders("+strings.TrimSpace(m[2])+"))", 1)
+				"http.ListenAndServe("+m[1]+", SecurityHeaders("+wrapTarget(m[2])+"))", 1)
 		}
 		if after == text {
 			return nil
@@ -225,6 +225,17 @@ func headerFix(root string, findingIDs []string) (Fix, error) {
 		Files:      files,
 		Diff:       diff,
 	}, nil
+}
+
+// wrapTarget is the handler the generated middleware wraps. A nil handler means
+// the default mux in net/http; wrapping nil would compile and then panic on the
+// first request, so it is written out as what net/http actually uses.
+func wrapTarget(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "nil" {
+		return "http.DefaultServeMux"
+	}
+	return t
 }
 
 // headersMiddleware is the file the header fix creates. The CSP allows inline

@@ -14,6 +14,16 @@ import (
 // A run with no URL still works: the static agent reads the folder, so a
 // desktop app or an unreleased build can be reviewed before it is deployed.
 func Run(ctx context.Context, t Target, opts Options) (Report, error) {
+	// Normalize before anything reads the target: CheckURL accepts a bare
+	// host:port and adds the scheme, and the simulation has to see that same
+	// string or its base URL is nil.
+	if strings.TrimSpace(t.URL) != "" {
+		u, err := CheckURL(ctx, t.URL, opts.AllowRemote)
+		if err != nil {
+			return Report{}, err
+		}
+		t.URL = u.String()
+	}
 	if err := CheckTarget(ctx, t, opts.AllowRemote); err != nil {
 		return Report{}, err
 	}

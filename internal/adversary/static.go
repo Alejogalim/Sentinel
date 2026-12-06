@@ -8,9 +8,15 @@ import (
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 )
 
-// staticAgent bridges Dragnet's exposure rules into the report: the half of an
-// attack that never touches the network, because the app already told everyone
-// what it knows.
+// static bridges Dragnet's exposure rules into the report: the half of an attack
+// that never touches the network, because the app already told everyone what it
+// knows.
+//
+// A URL target still needs fetching, and Dragnet has its own client. A deep run
+// reads the bundle through that same client, so it is asked for a rules-only
+// scan and the fetched files are counted against this run's budget; a target
+// that redirects off-origin is refused before the scan starts, because nothing
+// here re-checks the destination.
 func (s *sim) static(ctx context.Context) {
 	var (
 		rep dragnet.Report
@@ -20,7 +26,19 @@ func (s *sim) static(ctx context.Context) {
 	case strings.TrimSpace(s.target.Root) != "":
 		rep, err = dragnet.ScanFolder(ctx, s.target.Root)
 	case strings.TrimSpace(s.target.URL) != "":
-		rep, err = dragnet.ScanURL(ctx, s.target.URL)
+		// Dragnet has its own client and follows redirects. A target that sends
+		// the crawler off-origin would make this "loopback only" run fetch a
+		// public host, so the destination is checked before the scan starts.
+		if s.base == nil {
+			s.note("static: skipped, the target URL did not parse")
+			return
+		}
+		st, shdr, _, ferr := s.probeGet(ctx, s.base.String(), nil)
+		if ferr == nil && st >= 300 && st < 400 && redirectsOffOrigin(s.base, shdr.Get("Location")) {
+			s.note("static: skipped, the target redirects off-origin to " + shdr.Get("Location"))
+			return
+		}
+		rep, err = dragnet.ScanURL(ctx, s.base.String())
 	default:
 		return
 	}

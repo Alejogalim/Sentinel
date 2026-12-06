@@ -201,9 +201,13 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 		if !ok {
 			return
 		}
-		rep, _, err := v.report(r.Context(), body.RunID)
+		rep, owner, err := v.report(r.Context(), body.RunID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		if owner != 0 && owner != app.ID {
+			writeError(w, http.StatusConflict, errors.New("that run tested a different app; start a run for this one"))
 			return
 		}
 		if strings.TrimSpace(app.Root) == "" {
@@ -232,9 +236,13 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 		if !ok {
 			return
 		}
-		rep, _, err := v.report(r.Context(), body.RunID)
+		rep, owner, err := v.report(r.Context(), body.RunID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		if owner != 0 && owner != app.ID {
+			writeError(w, http.StatusConflict, errors.New("that run tested a different app; start a run for this one"))
 			return
 		}
 		if strings.TrimSpace(app.Root) == "" {
@@ -385,12 +393,14 @@ func (v *vantageAPI) snapshotLocked(run *vantageRun) vantageStatus {
 }
 
 // report resolves a run id to its report, live or stored.
+// The second result is the app the run belongs to, so a fix route can refuse a
+// mismatched pair instead of patching one app with another app's findings.
 func (v *vantageAPI) report(ctx context.Context, id string) (adversary.Report, int64, error) {
 	if st := v.status(id); st != nil {
 		if st.Report == nil {
 			return adversary.Report{}, 0, errors.New("the run is still going")
 		}
-		return *st.Report, st.StoredID, nil
+		return *st.Report, st.AppID, nil
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(id), 10, 64)
 	if err != nil {
@@ -404,7 +414,7 @@ func (v *vantageAPI) report(ctx context.Context, id string) (adversary.Report, i
 	if err := json.Unmarshal(rec.Body, &rep); err != nil {
 		return adversary.Report{}, 0, err
 	}
-	return rep, rec.ID, nil
+	return rep, rec.AppID, nil
 }
 
 // runToken is the polling id of one live run. It is not a capability: the core

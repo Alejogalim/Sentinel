@@ -327,7 +327,8 @@ POST /api/carbon/run { kind:"go"|"js", target?, pkg?, runs?, model?, consent? }
 // Vantage — the attack simulation. The bounds are the feature: loopback and private
 // targets only, read-only requests (GET/HEAD/OPTIONS/TRACE, plus one read-only
 // GraphQL introspection POST in deep mode), ≤80 standard / ≤220 deep requests, and a
-// finding exists only when a probe's own response proves it. A public target needs
+// finding exists only when a probe's own response proves it. The target URL is
+// normalized once at the start of a run, and every agent uses that value. A public target needs
 // both SENTINEL_VANTAGE_ALLOW_REMOTE=1 in the core's environment and consent:true;
 // deep:true needs consent:true too, even for a local target. intrusive:true needs
 // deep:true and consent:true and is the only mode that writes (see below).
@@ -340,7 +341,8 @@ POST /api/vantage/run    { appId, ai?, consent?, deep?, intrusive? } -> 202 vant
 GET  /api/vantage/run?id=                     -> vantageStatus          (404 unknown; a stored
                                                  numeric id reads back after a restart)
 GET  /api/vantage/runs?appId=&limit=          -> [ vantageRun ]         (limit default 20)
-POST /api/vantage/fix/preview { appId, runId } -> { fixes:[vantageFix] } (409: app has no folder)
+POST /api/vantage/fix/preview { appId, runId } -> { fixes:[vantageFix] } (409: app has no folder, or
+                                             the run belongs to another app)
 POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
                                              (409: no folder, no automatic fix, or a patch no
                                              longer matches; branch: committed on
@@ -377,7 +379,9 @@ POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
 // password, never user enumeration). A write happens only where a DELETE route was
 // proven first (OPTIONS allows DELETE, or the OpenAPI document says so); every record
 // carries a vantage- marker and is deleted again, and a refused DELETE is reported
-// with the URL that remains. Budget: 320 requests.
+// with the URL that remains. A create answer with no id of its own is reported, never
+// guessed at: only an exact "id"/"<singular>Id" on the target's own origin is emptied.
+// At most two records per run. Budget: 320 requests.
 // CLI: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]
 //      sentinel-vantage vantage run --app <id|name> --fix-all [--branch]
 ```

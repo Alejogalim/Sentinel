@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,9 @@ type createCandidate struct {
 	Format   string   // "form" | "json"
 }
 
+// csrfTokenRe recognises a form field that protects a POST.
+var csrfTokenRe = regexp.MustCompile(`(?i)(name\s*=\s*["'][^"']*(csrf|xsrf|authenticity|_token)[^"']*["'])`)
+
 // massAssignRe matches a privileged field surviving into a response.
 var massAssignRe = regexp.MustCompile(`(?i)"(role|is_?admin|admin|superuser)"\s*:\s*(?:"vantage-admin"|true)`)
 
@@ -32,18 +36,20 @@ func (s *sim) breach(ctx context.Context) {
 	s.step("exploit", "Starting controlled write checks",
 		"Mass assignment, stored XSS, login rate limit — every test record is deleted again", 0)
 
-	wrote := 0
-	for _, c := range s.createCandidates() {
-		if wrote >= 2 || ctx.Err() != nil || s.requests >= s.max {
+	// At most two records for the whole run: one for mass assignment and one
+	// for stored XSS. Both may use the first candidate that can be cleaned up.
+	for _, check := range []func(context.Context, createCandidate){s.probeMassAssignment, s.probeStoredXSS} {
+		for _, c := range s.createCandidates() {
+			if ctx.Err() != nil || s.requests >= s.max {
+				break
+			}
+			if !s.deletable(ctx, c.Endpoint) {
+				s.note("breach: skipped a write to " + c.Endpoint + " (no DELETE route to clean up with)")
+				continue
+			}
+			check(ctx, c)
 			break
 		}
-		if !s.deletable(ctx, c.Endpoint) {
-			s.note("breach: skipped a write to " + c.Endpoint + " (no DELETE route to clean up with)")
-			continue
-		}
-		s.probeMassAssignment(ctx, c)
-		s.probeStoredXSS(ctx, c)
-		wrote++
 	}
 	s.probeLoginRateLimit(ctx)
 
@@ -157,7 +163,7 @@ func (s *sim) createRecord(ctx context.Context, c createCandidate, fields map[st
 	if err != nil {
 		return 0, nil, nil, ""
 	}
-	return status, hdr, body, deleteURL(collectionOf(c.Endpoint), hdr, body)
+	return status, hdr, body, deleteURL(collectionOf(c.Endpoint), s.base, hdr, body)
 }
 
 // collectionOf turns a create route into the collection its records live in:
@@ -183,20 +189,17 @@ func collectionOf(endpoint string) string {
 }
 
 // deleteURL is where the app says the created record now lives.
-func deleteURL(collection string, hdr http.Header, body []byte) string {
+//
+// It only accepts an answer that identifies the record this run created: a
+// Location on the target's own origin, or an id field that belongs to the
+// collection. A generic userId/accountId names somebody else's row, and a
+// DELETE built from one is data loss, so those return "" and the caller
+// reports that the record could not be identified.
+func deleteURL(collection string, base *url.URL, hdr http.Header, body []byte) string {
 	collection = strings.TrimRight(collection, "/")
 	if loc := strings.TrimSpace(hdr.Get("Location")); loc != "" {
-		if strings.HasPrefix(loc, "/") {
-			base, err := url.Parse(collection)
-			if err == nil {
-				ref, err := url.Parse(loc)
-				if err == nil {
-					return base.ResolveReference(ref).String()
-				}
-			}
-		}
-		if strings.HasPrefix(loc, "http://") || strings.HasPrefix(loc, "https://") {
-			return loc
+		if abs, ok := sameOrigin(base, collection, loc); ok {
+			return abs
 		}
 	}
 	var v any
@@ -207,21 +210,62 @@ func deleteURL(collection string, hdr http.Header, body []byte) string {
 	if !ok {
 		return ""
 	}
-	for k, val := range obj {
-		low := strings.ToLower(k)
-		if low != "id" && !strings.HasSuffix(low, "id") {
+	singular := collectionSingular(collection)
+	for _, key := range []string{"id", "ID", singular + "Id", singular + "_id"} {
+		val, ok := obj[key]
+		if !ok {
 			continue
 		}
 		switch x := val.(type) {
 		case float64:
-			return collection + "/" + fmt.Sprintf("%.0f", x)
+			if x > 0 && x == float64(int64(x)) {
+				return collection + "/" + strconv.FormatInt(int64(x), 10)
+			}
 		case string:
-			if x != "" && !strings.ContainsAny(x, "/ \t\n") {
+			if x != "" && !strings.ContainsAny(x, "/ \t\n?#") && !strings.EqualFold(x, "null") {
 				return collection + "/" + x
 			}
 		}
 	}
 	return ""
+}
+
+// sameOrigin resolves a Location and accepts it only when it stays on the
+// target's scheme and host, so a compromised or misconfigured app cannot make
+// the simulation fetch or delete anything anywhere else.
+func sameOrigin(base *url.URL, collection, loc string) (string, bool) {
+	if base == nil {
+		return "", false
+	}
+	ref, err := url.Parse(loc)
+	if err != nil {
+		return "", false
+	}
+	baseURL, err := url.Parse(collection)
+	if err != nil {
+		return "", false
+	}
+	abs := baseURL.ResolveReference(ref)
+	if !strings.EqualFold(abs.Scheme, base.Scheme) || !strings.EqualFold(abs.Host, base.Host) {
+		return "", false
+	}
+	return abs.String(), true
+}
+
+// collectionSingular is the last path segment without a trailing s, used to
+// recognise "<singular>Id" as the record's own key.
+func collectionSingular(collection string) string {
+	u, err := url.Parse(collection)
+	path := collection
+	if err == nil {
+		path = u.Path
+	}
+	seg := strings.TrimSuffix(path, "/")
+	if i := strings.LastIndex(seg, "/"); i >= 0 {
+		seg = seg[i+1:]
+	}
+	seg = strings.ToLower(seg)
+	return strings.TrimSuffix(seg, "s")
 }
 
 // isHTML keeps the stored-XSS proof to responses a browser would render as a
@@ -273,8 +317,11 @@ func (s *sim) probeMassAssignment(ctx context.Context, c createCandidate) {
 	}
 
 	cleaned := false
-	if recordURL != "" {
+	switch {
+	case recordURL != "":
 		cleaned = s.cleanup(ctx, recordURL)
+	case status >= 200 && status < 300:
+		s.note("breach: created a record at " + c.Endpoint + " but the app named no id for it; it may remain")
 	}
 	if !confirmed {
 		return
@@ -344,7 +391,11 @@ func (s *sim) probeStoredXSS(ctx context.Context, c createCandidate) {
 	}
 	if !stored {
 		if recordURL != "" {
-			s.cleanup(ctx, recordURL)
+			if !s.cleanup(ctx, recordURL) {
+				s.note("breach: could not delete the stored-XSS test record at " + recordURL)
+			}
+		} else {
+			s.note("breach: created a record at " + c.Endpoint + " but the app named no id for it; it may remain")
 		}
 		return
 	}
@@ -381,6 +432,7 @@ func (s *sim) probeLoginRateLimit(ctx context.Context) {
 		Fields   []string
 	}
 	seen := map[string]bool{}
+	tokenProtected := map[string]bool{}
 	var cands []loginCand
 
 	for _, page := range sortedBodyKeys(s.pageBodies) {
@@ -399,11 +451,26 @@ func (s *sim) probeLoginRateLimit(ctx context.Context) {
 			if !loginish(action) || seen[action] {
 				continue
 			}
+			// A form with a CSRF token cannot be submitted by this probe: every
+			// attempt would be refused before any password check, and a 403
+			// would read as "no throttle" when nothing was tested.
+			if csrfTokenRe.MatchString(inner) {
+				s.note("breach: skipped the login probe at " + action + " (the form carries an anti-CSRF token)")
+				tokenProtected[action] = true
+				seen[action] = true
+				continue
+			}
 			seen[action] = true
 			cands = append(cands, loginCand{Endpoint: action, Fields: inputNames(inner)})
 		}
 	}
 	for k := range s.endpoints {
+		if tokenProtected[k] {
+			continue
+		}
+		// A route the crawl never saw as a form has no declared fields; only a
+		// password-shaped login is worth a guess, and a WebAuthn challenge is
+		// not. loginishEndpoint is that stricter test.
 		if loginishEndpoint(k) && !seen[k] {
 			seen[k] = true
 			cands = append(cands, loginCand{Endpoint: k})

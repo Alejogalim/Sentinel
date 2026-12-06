@@ -135,7 +135,10 @@ func (s *sim) checkCookies() {
 func (s *sim) checkBanner() {
 	var leaks []string
 	for _, h := range []string{"Server", "X-Powered-By", "X-AspNet-Version", "X-Generator"} {
-		if v := strings.TrimSpace(s.rootHeader.Get(h)); v != "" {
+		v := strings.TrimSpace(s.rootHeader.Get(h))
+		// "nginx" names the product; "nginx/1.24.0" names the build. Only the
+		// second is a version leak, and a Low per proxy header would be noise.
+		if v != "" && versionTokenRe.MatchString(v) {
 			leaks = append(leaks, h+": "+v)
 		}
 	}
@@ -211,14 +214,21 @@ func (s *sim) checkMethods(ctx context.Context) {
 	status, hdr, _, err := s.fetch(ctx, s.raw, http.MethodOptions, s.target.URL, nil)
 	if err == nil {
 		if allow := strings.ToUpper(hdr.Get("Allow")); allow != "" {
-			if strings.Contains(allow, "TRACE") || strings.Contains(allow, "PUT") || strings.Contains(allow, "DELETE") {
+			// Only a diagnostic method is a finding on its own: an API that
+			// advertises PUT or DELETE on the root is a design choice, and one
+			// that actually accepts it needs a session this run does not have.
+			// Saying so as a note keeps the finding list to things worth acting on.
+			switch {
+			case strings.Contains(allow, "TRACE"):
 				s.add(Finding{
-					Severity: Low, Category: CatMethods, Title: "Root accepts write or diagnostic methods",
+					Severity: Low, Category: CatMethods, Title: "Root advertises the TRACE method",
 					Evidence: fmt.Sprintf("OPTIONS %s → %d, Allow: %s", s.target.URL, status, hdr.Get("Allow")),
-					Impact:   "Methods the page never uses widen what an attacker can try without a CSRF token.",
-					Fix:      "Answer OPTIONS with only the methods the route needs, and refuse TRACE.",
+					Impact:   "TRACE echoes a request back, which older clients use to read cookies; a route that never needs it should not offer it.",
+					Fix:      "Answer OPTIONS with only the methods the route needs, and refuse TRACE at the server.",
 					Location: Location{URL: s.target.URL}, Confidence: "confirmed", CWE: "CWE-650",
 				})
+			case strings.Contains(allow, "PUT") || strings.Contains(allow, "DELETE"):
+				s.note(fmt.Sprintf("surface: root advertises write methods (%s); whether they are authorized needs a session, so this run did not judge it", hdr.Get("Allow")))
 			}
 		}
 	}
@@ -560,8 +570,10 @@ func (s *sim) probeParam(ctx context.Context, endpoint, param string) {
 
 	// Reflection / reflected XSS.
 	payload := `vnt"<svg/onload=vnt>`
-	if status, _, body, err := s.probeGet(ctx, withParam(base, param, payload), nil); err == nil {
-		if strings.Contains(string(body), "<svg/onload=vnt>") {
+	if status, hdr, body, err := s.probeGet(ctx, withParam(base, param, payload), nil); err == nil {
+		// JSON, XML and plain-text echoes are not executable. Only a document a
+		// browser renders as HTML makes reflection a finding.
+		if strings.Contains(string(body), "<svg/onload=vnt>") && isHTML(hdr, body) {
 			s.add(Finding{
 				Severity:   High,
 				Category:   CatInjection,
@@ -599,7 +611,7 @@ func (s *sim) probeParam(ctx context.Context, endpoint, param string) {
 	if isRedirectParam(low) {
 		dest := "https://example.invalid/vantage"
 		if status, hdr, _, err := s.probeGet(ctx, withParam(base, param, dest), nil); err == nil && status >= 300 && status < 400 {
-			if loc := hdr.Get("Location"); strings.Contains(loc, "example.invalid") {
+			if loc := hdr.Get("Location"); redirectsOffOrigin(base, loc) {
 				s.add(Finding{
 					Severity:   Medium,
 					Category:   CatRedirect,
@@ -693,6 +705,24 @@ func hasSameSite(c *http.Cookie) bool {
 		return true
 	}
 	return false
+}
+
+// versionTokenRe recognises a product version in a banner.
+var versionTokenRe = regexp.MustCompile(`[A-Za-z][A-Za-z0-9._-]*/\d`)
+
+// redirectsOffOrigin reports whether a Location resolves to a host that is not
+// the target's. A login page that carries the value in its query is same-origin
+// and must not read as an open redirect.
+func redirectsOffOrigin(base *url.URL, loc string) bool {
+	if strings.TrimSpace(loc) == "" {
+		return false
+	}
+	ref, err := url.Parse(loc)
+	if err != nil {
+		return false
+	}
+	abs := base.ResolveReference(ref)
+	return !strings.EqualFold(abs.Host, base.Host)
 }
 
 func sessionish(name string) bool {

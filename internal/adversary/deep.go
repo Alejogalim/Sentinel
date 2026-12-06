@@ -33,16 +33,82 @@ type jsonDoc struct {
 // email and role is.
 var sensitiveKeyRe = regexp.MustCompile(`(?i)"(e_?mail|phone|mobile|address|password|passwd|secret|api_?key|access_?token|refresh_?token|ssn|card_?number|iban|salary|is_?admin|role)"\s*:`)
 
+// identityKeyRe names fields that identify a person, as opposed to a catalogue
+// row: a public list of shops with an address is not an IDOR.
+var identityKeyRe = regexp.MustCompile(`(?i)"(e_?mail|phone|mobile|password|passwd|api_?key|access_?token|ssn|card_?number|iban|salary|is_?admin|role)"\s*:`)
+
 var jwtRe = regexp.MustCompile(`[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*`)
 
 // deep is the exploitation pass: the checks that need to act, not just read a
 // header. Every one of them is still bounded and read-only, and every finding
 // it reports carries the response that proved it.
+// probeFallback asks for a path nothing serves and remembers the answer. Any
+// later 200 whose body matches this response is the app's catch-all, not a
+// page, and must never read as forced browsing.
+func (s *sim) probeFallback(ctx context.Context) {
+	u := s.base.Scheme + "://" + s.base.Host + "/vantage-" + randHex(6)
+	status, hdr, body, err := s.probeGet(ctx, u, nil)
+	if err != nil {
+		return
+	}
+	s.fallbackStatus = status
+	s.fallbackBody = body
+	s.fallbackType = hdr.Get("Content-Type")
+}
+
+// isFallback reports whether a response is the app's catch-all rather than a
+// route of its own.
+func (s *sim) isFallback(status int, hdr http.Header, body []byte) bool {
+	if s.fallbackBody == nil {
+		return false
+	}
+	if status != s.fallbackStatus {
+		return false
+	}
+	if signature(body) == s.fallbackSignature() {
+		return true
+	}
+	// A shell with a nonce changes every request; compare what is stable: the
+	// tag skeleton and the content type, and nothing else.
+	return s.fallbackType != "" &&
+		strings.HasPrefix(strings.ToLower(hdr.Get("Content-Type")), "text/html") &&
+		strings.HasPrefix(strings.ToLower(s.fallbackType), "text/html") &&
+		bodySkeleton(body) == bodySkeleton(s.fallbackBody)
+}
+
+// fallbackSignature is the fallback body with digits removed, so a per-request
+// nonce does not defeat the comparison.
+func (s *sim) fallbackSignature() string { return signature(s.fallbackBody) }
+
+func signature(body []byte) string {
+	return strings.ToLower(strings.Join(strings.Fields(
+		regexp.MustCompile(`[0-9a-fA-F]{6,}`).ReplaceAllString(string(body), "N")), " "))
+}
+
+// bodySkeleton keeps only the tag names of an HTML document, which is what stays
+// the same across two renders of one shell.
+func bodySkeleton(body []byte) string {
+	tags := regexp.MustCompile(`(?i)</?([a-z][a-z0-9-]*)`).FindAllSubmatch(body, -1)
+	var b strings.Builder
+	for _, t := range tags {
+		b.Write(t[1])
+		b.WriteByte(',')
+	}
+	return b.String()
+}
+
 func (s *sim) deep(ctx context.Context) {
+	if s.base == nil {
+		s.note("exploit: no base URL, so the active checks were skipped")
+		return
+	}
 	before := len(s.findings)
 	s.step("exploit", "Starting active exploitation checks",
 		"Forced browsing, object enumeration, SSRF callback, blind SQL, host header, CRLF, JWT, GraphQL, CSRF", 0)
 
+	// One request answers "what does this app do with a path it has never
+	// seen", which is what tells a real page from an SPA or JSON catch-all.
+	s.probeFallback(ctx)
 	s.sampleAPIs(ctx)
 	s.checkForcedBrowsing(ctx)
 	s.checkOpenAPI(ctx)
@@ -171,7 +237,7 @@ func (s *sim) checkForcedBrowsing(ctx context.Context) {
 			break
 		}
 		u := s.base.Scheme + "://" + s.base.Host + p.path
-		status, _, body, err := s.probeGet(ctx, u, nil)
+		status, hdr, body, err := s.probeGet(ctx, u, nil)
 		if err != nil {
 			continue
 		}
@@ -182,8 +248,10 @@ func (s *sim) checkForcedBrowsing(ctx context.Context) {
 		if status != http.StatusOK || len(body) == 0 {
 			continue
 		}
-		// A single-page app answers 200 for every path with the same shell.
-		if bytes.Equal(body, s.rootBody) {
+		// A single-page app answers 200 for every path with the same shell,
+		// and a JSON catch-all answers 200 with an error envelope. Both are
+		// compared against the path nothing serves.
+		if bytes.Equal(body, s.rootBody) || s.isFallback(status, hdr, body) {
 			continue
 		}
 		sensitive := sensitiveKeyRe.Match(body)
@@ -407,7 +475,7 @@ func (s *sim) checkIDOR(ctx context.Context) {
 		if checked >= 3 || ctx.Err() != nil || s.requests >= s.max {
 			return
 		}
-		if !sensitiveKeyRe.Match(d.Body) {
+		if !identityKeyRe.Match(d.Body) {
 			continue
 		}
 		idField, idVal, ok := recordID(d.Object)
@@ -425,7 +493,14 @@ func (s *sim) checkIDOR(ctx context.Context) {
 			if err != nil || status != http.StatusOK || bytes.Equal(body, d.Body) {
 				continue
 			}
-			if !sensitiveKeyRe.Match(body) {
+			if !identityKeyRe.Match(body) {
+				continue
+			}
+			// A record every caller may read is not an access-control finding,
+			// even when it carries a phone number: if the same record already
+			// appears in an anonymously readable list, the app chose to publish
+			// it.
+			if bytes.Contains(d.Body, []byte(firstIDToken(body))) {
 				continue
 			}
 			s.add(Finding{
@@ -442,6 +517,16 @@ func (s *sim) checkIDOR(ctx context.Context) {
 			break
 		}
 	}
+}
+
+// firstIDToken is the "id":N (or "id":"x") snippet of a body, used to ask
+// whether that exact record was already part of the list the app served.
+func firstIDToken(body []byte) string {
+	m := regexp.MustCompile(`"id"\s*:\s*("?[0-9A-Za-z_-]+"?)`).FindSubmatch(body)
+	if m == nil {
+		return "\x00none"
+	}
+	return string(m[1])
 }
 
 // recordID finds the identifier of a record and its numeric value.

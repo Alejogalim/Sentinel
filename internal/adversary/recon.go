@@ -61,6 +61,12 @@ type sim struct {
 
 	openapiPOST []string // documented create collections that also document a delete
 
+	// The catch-all answer, learned once per run so a shell or JSON 404 is
+	// never mistaken for a real page.
+	fallbackStatus int
+	fallbackBody   []byte
+	fallbackType   string
+
 	// summary and model are the judge's output, filled at the end of a run.
 	summary string
 	model   string

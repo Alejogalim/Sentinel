@@ -86,3 +86,25 @@ credentials, never a real password. Budget: 320 requests.
 - The fixer patches what it can prove: a Go handler wrap for missing headers, and Dragnet's proven
   patches for secrets, source maps and debug leftovers. Other findings stay advisory, and the
   screen says so instead of offering a button that cannot work.
+
+## Defects found in review and fixed (2026-12-06)
+
+An independent review plus a runtime pass found real bugs; each has a regression test.
+
+| Defect | Fix |
+|---|---|
+| A deep run panicked on a bare `host:port` target (nil base URL) and killed the core | `Run` normalizes the URL with `CheckURL` and uses it; `deep` also guards a nil base |
+| A deep run also panicked through the UI, where the URL is stored unvalidated | same normalization, plus `POST /api/vantage/run` refuses a target with no url or root |
+| Cleanup could DELETE a pre-existing record (any `*Id` field was read as the new id) | only an exact `id`/`<singular>Id` on the same origin is accepted; otherwise the record is reported as unidentifiable |
+| An absolute `Location` on another host was fetched and deleted | `deleteURL` resolves it and requires the target's scheme and host |
+| Intrusive silently left records when no id came back, and any 2xx counted as a delete | the orphan is reported; cleanup only trusts 2xx from the derived URL |
+| The header fix could generate `SecurityHeaders(nil)`, which panics at runtime | a nil handler is written as `http.DefaultServeMux` |
+| Reflected XSS fired on JSON echoes | the marker must land in an HTML response |
+| Forced browsing fired on an SPA shell or a JSON catch-all | one probe of a path nothing serves; a matching 200 is the fallback, compared by body and tag skeleton |
+| Open redirect fired on a same-origin login redirect that carried the value | the resolved `Location` host is compared, not a substring |
+| IDOR fired on a public catalogue with an address/role field | identity fields only, and the neighbour must not already appear in the anonymous list |
+| A CSRF-token login form produced a false "no throttle" finding | the probe skips a form with a token field and says so |
+| The static scan followed an off-origin redirect, bypassing the scope guard | it checks the destination first and skips with a note |
+| The banner finding fired on `Server: nginx` | a version token is required |
+| Up to four records were created although two is the documented bound | one mass-assignment record and one stored-XSS record per run |
+| Fix preview/apply accepted a `runId` from another app | the run's owner must match the app |
