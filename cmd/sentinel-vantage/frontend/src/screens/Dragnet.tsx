@@ -82,6 +82,9 @@ export function Dragnet({
   const [fixFor, setFixFor] = useState<Finding | null>(null)
   /** The finding whose details are expanded in the table. */
   const [expanded, setExpanded] = useState<string | null>(null)
+  /** The finding whose panel is sliding shut; it unmounts when the slide ends. */
+  const [closing, setClosing] = useState<string | null>(null)
+  const closeTimer = useRef<number | undefined>(undefined)
   /** Table filters: severity chip plus a free-text filter. */
   const [severityFilter, setSeverityFilter] = useState<'all' | Finding['severity']>('all')
   const [query, setQuery] = useState('')
@@ -215,6 +218,37 @@ export function Dragnet({
   const matched = visibleGroups.reduce((n, g) => n + g.findings.length, 0)
   const autofixCount = report?.findings.filter((f) => f.autofix).length ?? 0
 
+  useEffect(
+    () => () => {
+      if (closeTimer.current) window.clearTimeout(closeTimer.current)
+    },
+    [],
+  )
+
+  function toggleFinding(f: Finding) {
+    if (closeTimer.current) {
+      window.clearTimeout(closeTimer.current)
+      closeTimer.current = undefined
+    }
+    // Clicking again mid-close reopens instead of restarting the close.
+    if (closing === f.id) {
+      setClosing(null)
+      setExpanded(f.id)
+      return
+    }
+    if (expanded === f.id) {
+      setClosing(f.id)
+      closeTimer.current = window.setTimeout(() => {
+        setExpanded(null)
+        setClosing(null)
+        closeTimer.current = undefined
+      }, 180)
+      return
+    }
+    setClosing(null)
+    setExpanded(f.id)
+  }
+
   // A fresh scan opens only the categories that contain something critical.
   const scannedAt = report?.scannedAt
   useEffect(() => {
@@ -223,6 +257,8 @@ export function Dragnet({
     setOpenGroups(new Set(fresh.filter((g) => g.counts.critical > 0).map((g) => g.category)))
     setShowAll(new Set())
     setExpanded(null)
+    setClosing(null)
+    if (closeTimer.current) window.clearTimeout(closeTimer.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scannedAt])
 
@@ -570,7 +606,8 @@ export function Dragnet({
                               </thead>
                               <tbody>
                                 {rows.map((f) => {
-                                  const isOpen = expanded === f.id
+                                  const isOpen = expanded === f.id && closing !== f.id
+                                  const showDetail = isOpen || closing === f.id
                                   return (
                                     <Fragment key={f.id}>
                                       <tr
@@ -578,7 +615,7 @@ export function Dragnet({
                                         onClick={() => {
                                           // Let people select evidence text without toggling.
                                           if (window.getSelection()?.toString()) return
-                                          setExpanded(isOpen ? null : f.id)
+                                          toggleFinding(f)
                                         }}
                                       >
                                         <td className="relative px-4 py-2.5">
@@ -631,10 +668,17 @@ export function Dragnet({
                                           </button>
                                         </td>
                                       </tr>
-                                      {isOpen && (
+                                      {showDetail && (
                                         <tr id={`finding-${f.id}`} className="bg-void/40">
                                           <td colSpan={4} className="p-0">
-                                            <div className="grid grid-rows-[1fr] overflow-hidden [animation:detail-open_180ms_cubic-bezier(0.23,1,0.32,1)]">
+                                            <div
+                                              className={cn(
+                                                'grid grid-rows-[1fr] overflow-hidden',
+                                                isOpen
+                                                  ? '[animation:detail-open_180ms_cubic-bezier(0.23,1,0.32,1)]'
+                                                  : '[animation:detail-close_180ms_cubic-bezier(0.23,1,0.32,1)_forwards]',
+                                              )}
+                                            >
                                               <div className="min-h-0 px-4 py-4">
                                             <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
                                               {f.evidence}
