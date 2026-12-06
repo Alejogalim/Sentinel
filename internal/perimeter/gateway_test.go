@@ -2179,3 +2179,134 @@ func TestUpstreamSeesClientIP(t *testing.T) {
 		up.Close()
 	}
 }
+
+// exportUpstream serves records distinct records at VouchPath and a three-record page two at
+// /api/materials, so one test can fetch the bulk export and then an ordinary page from the
+// same browser and address.
+func exportUpstream(t *testing.T, records int) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc(VouchPath, func(w http.ResponseWriter, r *http.Request) {
+		items := make([]string, records)
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"sku":"EXP-%05d","name":"material"}`, i)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"materials":[`+strings.Join(items, ",")+`]}`)
+	})
+	mux.HandleFunc("/api/materials", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":[{"sku":"BM-0002-A"},{"sku":"BM-0002-B"},{"sku":"BM-0002-C"}],"page":2}`)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestVerifiedExportDoesNotSpendRecordBudget is the audit's case: the export is exempt from
+// withholding, so its records must not be charged to the session or the address either.
+// TestVerifiedClientBypassesRecordBudget only asked whether the export itself was delivered;
+// this one asks for the page after it, which is where the old accounting showed up — the
+// session's RecordsPerSession ladder reached level 3 and the address was pinned for a day, so
+// a verified customer got 429 on every data page until tomorrow.
+func TestVerifiedExportDoesNotSpendRecordBudget(t *testing.T) {
+	_, priv, path := vouchKeyPair(t)
+	up := exportUpstream(t, 2000)
+
+	cfg := testConfig(up.URL)
+	cfg.VouchPub = path
+	// The shipping defaults, which a 2000-record export is far past on both counters.
+	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 300, RecordsPerIPDay: 800}
+	g := testGateway(t, cfg, nil)
+	token := vouchToken(t, priv, liveClaims())
+
+	// The verified export: delivered in full, as the tier promises.
+	req := browserHeaders(httptest.NewRequest("GET", "http://gw"+VouchPath, nil))
+	req.AddCookie(&http.Cookie{Name: VouchCookie, Value: token})
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("verified export -> %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "EXP-01999") {
+		t.Fatalf("export truncated: %d bytes", rec.Body.Len())
+	}
+	cookie := firstCookie(t, rec)
+	// What the export alone charged, read before the next page adds its own records.
+	exportedToIP := g.ipRecordCount("192.0.2.1", time.Now())
+	s := onlySession(t, g)
+	exportedToSession, level, budgetSignal := recordsOf(s), s.Level, s.hasSignal(signalBudget)
+
+	// The same browser asks for the next page: it must be served like any other page.
+	next := browserHeaders(httptest.NewRequest("GET", "http://gw/api/materials?page=2", nil))
+	next.AddCookie(cookie)
+	next.AddCookie(&http.Cookie{Name: VouchCookie, Value: token})
+	rec = httptest.NewRecorder()
+	g.ServeHTTP(rec, next)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the page after a verified export -> %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "BM-0002-A") {
+		t.Fatalf("page after the export was withheld: %q", rec.Body.String())
+	}
+
+	// The exemption is exemption from accounting, not just from withholding: the export itself
+	// charged nothing to the session or the address, so the ladder never saw it.
+	if exportedToIP != 0 {
+		t.Fatalf("verified export charged %d records to its address, want 0", exportedToIP)
+	}
+	if exportedToSession != 0 {
+		t.Fatalf("verified export charged %d records to its session, want 0", exportedToSession)
+	}
+	if level != 0 || budgetSignal {
+		t.Fatalf("session level %d with %q=%v after the export, want 0 and false", level, signalBudget, budgetSignal)
+	}
+
+	// That page is ordinary traffic, so it is still counted: exactly its own three records.
+	if n := g.ipRecordCount("192.0.2.1", time.Now()); n != 3 {
+		t.Fatalf("address holds %d records after the page, want the page's 3", n)
+	}
+	if got := recordsOf(onlySession(t, g)); got != 3 {
+		t.Fatalf("session holds %d records after the page, want the page's 3", got)
+	}
+}
+
+// TestUnverifiedExportStillSpendsRecordBudget is the other half of the fix: with the gate off
+// (no key, so nobody is verified) the same export is charged as before. Its 2000 records fill
+// the address's day budget and the page after it is refused, so the budget itself still works.
+func TestUnverifiedExportStillSpendsRecordBudget(t *testing.T) {
+	up := exportUpstream(t, 2000)
+
+	cfg := testConfig(up.URL)
+	cfg.VouchPub = "" // gate off: no verified client exists
+	// Exactly the export's size on the address counter, and a session budget out of reach, so
+	// only the address accounting can produce the refusal.
+	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 10000, RecordsPerIPDay: 2000}
+	g := testGateway(t, cfg, nil)
+
+	// No Vouch cookie: the export is a data response like any other, delivered because it only
+	// just fits the budget, and counted in full.
+	rec := do(g, "GET", "http://gw"+VouchPath)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unverified export -> %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "EXP-01999") {
+		t.Fatalf("export truncated: %d bytes", rec.Body.Len())
+	}
+	cookie := firstCookie(t, rec)
+	if n := g.ipRecordCount("192.0.2.1", time.Now()); n != 2000 {
+		t.Fatalf("unverified export charged %d records to its address, want 2000", n)
+	}
+
+	// The next page would cross the budget: withheld, and the address pinned.
+	rec = doAs(g, cookie, "GET", "http://gw/api/materials?page=2")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("the page after an unverified export -> %d %q, want 429", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "BM-0002-A") {
+		t.Fatalf("withheld page leaked its records: %q", rec.Body.String())
+	}
+	if !g.ipPinned("192.0.2.1", time.Now()) {
+		t.Fatal("the address that crossed the budget was not pinned")
+	}
+}

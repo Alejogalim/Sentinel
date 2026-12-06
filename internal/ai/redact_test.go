@@ -1,6 +1,9 @@
 package ai
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRedact(t *testing.T) {
 	cases := []struct {
@@ -148,5 +151,28 @@ func TestRedactClean(t *testing.T) {
 	out, reds = Redact("")
 	if out != "" || reds != nil {
 		t.Errorf(`Redact("") = %q, %+v`, out, reds)
+	}
+}
+
+// The security audit showed these shapes surviving Redact and therefore reaching
+// a cloud model inside a "redacted" consent preview.
+func TestRedactCommonSecretShapes(t *testing.T) {
+	cases := []string{
+		"DB_PASSWORD=hunter2hunter2",
+		"OPENAI_API_KEY=abcdef12345678",
+		"dbPassword = 'supersecretvalue'",
+		"clientSecret: 'another-secret-value'",
+		"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+	}
+	for _, in := range cases {
+		out, reds := Redact(in)
+		if out == in || len(reds) == 0 {
+			t.Errorf("%q was not redacted (got %q, %d redactions)", in, out, len(reds))
+		}
+		if strings.Contains(out, "hunter2") || strings.Contains(out, "supersecretvalue") ||
+			strings.Contains(out, "another-secret-value") || strings.Contains(out, "abcdef12345678") ||
+			strings.Contains(out, "eyJhbGciOiJIUzI1NiJ9") {
+			t.Errorf("%q survived in %q", in, out)
+		}
 	}
 }

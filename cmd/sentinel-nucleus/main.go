@@ -176,7 +176,11 @@ func routes(st *store.Store, r *radar) *http.ServeMux {
 }
 
 func main() {
-	listen := env("NUCLEUS_LISTEN", ":7700")
+	// Loopback by default: this process mints signed licences, and a wildcard
+	// bind meant anyone on the same network could POST /license and receive an
+	// Overclock token valid in every shipped build. A hosted registry, when it
+	// exists, needs its own listener.
+	listen := env("NUCLEUS_LISTEN", "127.0.0.1:7700")
 
 	// Nucleus opens the same SQLite store the core does: the radar stores its
 	// hits where the UI reads them, and the two processes coexist because the

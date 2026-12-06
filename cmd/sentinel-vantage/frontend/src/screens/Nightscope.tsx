@@ -190,7 +190,9 @@ function SettingsPanel({
     if (!settings || synced.current) return
     synced.current = true
     setIgnore(settings.ignoreRepos.join(', '))
-    setOwn(settings.ownListings.join(', '))
+    // The API may omit or null this (older core); a bare join() used to take the
+    // whole app down with it.
+    setOwn((settings.ownListings ?? []).join(', '))
     setInterval(String(settings.intervalHours))
   }, [settings])
 
@@ -362,6 +364,9 @@ export function Nightscope({
   const [hits, setHits] = useState<NightscopeHit[]>([])
   const [runs, setRuns] = useState<NightscopeRun[]>([])
   const [remote, setRemote] = useState<NightscopeStatus | null>(null)
+  // Status is optional (it needs Nucleus). Saying so is better than silently
+  // hiding the schedule and source chips.
+  const [remoteNote, setRemoteNote] = useState<string | null>(null)
   const [settings, setSettings] = useState<NightscopeSettings | null>(null)
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
@@ -415,9 +420,18 @@ export function Nightscope({
     void (async () => {
       try {
         const s = await api.nightscopeStatus()
-        if (live) setRemote(s)
-      } catch {
-        if (live) setRemote(null)
+        if (live) {
+          setRemote(s)
+          setRemoteNote(null)
+        }
+      } catch (e) {
+        if (!live) return
+        setRemote(null)
+        setRemoteNote(
+          e instanceof Error && /502|503|unavailable/i.test(e.message)
+            ? 'Nucleus is not answering; showing the hits already stored.'
+            : 'The status panel is unavailable; hits below are still from the store.',
+        )
       }
     })()
     void (async () => {

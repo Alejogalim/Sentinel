@@ -79,14 +79,35 @@ func Stamp(ctx context.Context, b Bundle) (TSA, error) {
 	}
 	req.Header.Set("Content-Type", "application/timestamp-query")
 	req.Header.Set("Accept", "application/timestamp-reply")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return TSA{}, fmt.Errorf("stamp: %s: %w", TSAURL, err)
+	// FreeTSA returns transient 502s. One attempt used to be enough to persist a
+	// bundle with no token, which can never verify afterwards — the audit found
+	// exactly that. Retry a 5xx or a network error, then give up.
+	var res *http.Response
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return TSA{}, fmt.Errorf("stamp: %w", ctx.Err())
+			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+			}
+		}
+		res, err = http.DefaultClient.Do(req)
+		if err != nil {
+			continue
+		}
+		if res.StatusCode == http.StatusOK {
+			break
+		}
+		res.Body.Close()
+		if res.StatusCode < 500 {
+			return TSA{}, fmt.Errorf("stamp: %s: %s", TSAURL, res.Status)
+		}
+		res = nil
+	}
+	if res == nil {
+		return TSA{}, fmt.Errorf("stamp: %s: unavailable after 3 attempts", TSAURL)
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return TSA{}, fmt.Errorf("stamp: %s: %s", TSAURL, res.Status)
-	}
 	der, err := io.ReadAll(io.LimitReader(res.Body, tsaMaxReply+1))
 	if err != nil {
 		return TSA{}, fmt.Errorf("stamp: read reply: %w", err)

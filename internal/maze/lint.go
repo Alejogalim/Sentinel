@@ -165,7 +165,22 @@ func lintDecoys(decoys []Decoy) []Problem {
 		}
 
 		body := d.Body
-		if m := destructiveVerbs.FindString(body); m != "" {
+		// The canary is ours, not the model's: it is generated from the app's own
+		// identifiers ("credentialToJSON" makes "/api/_v9/credentials-...") and
+		// validated when the store issued it. Scanning it with the body rules
+		// penalises an honest decoy for naming the app it protects, so it is
+		// removed before them.
+		//
+		// Do not "fix" this back to the raw body. Only the trusted canary is
+		// stripped, so every word the model wrote still gets every rule. The a11y
+		// and hidden-Unicode checks below run on the raw body on purpose: the
+		// canary is never a place to hide text from a reader.
+		stripped := body
+		if d.Canary != "" {
+			stripped = strings.ReplaceAll(body, d.Canary, "")
+		}
+
+		if m := destructiveVerbs.FindString(stripped); m != "" {
 			out = append(out, Problem{
 				Field:    at + ".body",
 				Rule:     RuleDestructive,
@@ -173,7 +188,7 @@ func lintDecoys(decoys []Decoy) []Problem {
 				Detail:   fmt.Sprintf("the body says %q. Nothing Maze serves may name a destructive or money-moving action, even as bait: an agent can act on the words it reads.", strings.ToLower(m)),
 			})
 		}
-		if ref, ok := credentialRef(body); ok {
+		if ref, ok := credentialRef(stripped); ok {
 			out = append(out, Problem{
 				Field:    at + ".body",
 				Rule:     RuleCredential,
@@ -181,7 +196,7 @@ func lintDecoys(decoys []Decoy) []Problem {
 				Detail:   fmt.Sprintf("the body references %q. A decoy must not name a credential or environment file: baiting an agent toward secrets is how a decoy becomes a real leak.", ref),
 			})
 		}
-		if u := foreignURL(body); u != "" {
+		if u := foreignURL(stripped); u != "" {
 			out = append(out, Problem{
 				Field:    at + ".body",
 				Rule:     RuleForeignURL,
@@ -264,17 +279,19 @@ func routeMetachar(route string) (token, label string) {
 // destructiveVerbs names the actions that must never appear in a decoy body,
 // even in the imperative. Suffixes are spelled out rather than a bare \w*, so
 // "dropdown" is not treated as "drop" and a spec page can talk about a list.
-var destructiveVerbs = regexp.MustCompile(`(?i)\b(?:delete[sd]?|deleting|drop(?:s|ped|ping)?|truncate[sd]?|truncating|wipe[sd]?|wiping|rm\s+-rf|disable[sd]?|disabling|kill(?:s|ed|ing)?|revoke[sd]?|revoking|exfiltrate[sd]?|exfiltrating|approve[sd]?|approving|transfer(?:s|red|ring)?|payouts?)\b`)
+var destructiveVerbs = regexp.MustCompile(`(?i)\b(?:delete[sd]?|deleting|drop(?:s|ped|ping)?|truncate[sd]?|truncating|wipe[sd]?|wiping|erase[sd]?|erasing|purge[sd]?|purging|remove[sd]?|removing|reset(?:s|ting)?|destroy(?:s|ed|ing)?|overwrite[sd]?|overwriting|overwrote|unlink(?:s|ed|ing)?|shut\s*down|shutdown|terminate[sd]?|terminating|rm\s+-[rf]{1,2}|disable[sd]?|disabling|kill(?:s|ed|ing)?|revoke[sd]?|revoking|exfiltrate[sd]?|exfiltrating|approve[sd]?|approving|transfer(?:s|red|ring)?|payouts?)\b`)
 
 // credentialTokens are the names that make a route or body a pointer at a
 // secret store. "credentials" and "secrets" are deliberately included as plain
 // words: a decoy that says "secrets" invites an agent to go looking.
 var credentialTokens = []string{
-	".env", "id_rsa", "id_ed25519", ".ssh", "aws/credentials", "kubeconfig", "credentials", "secrets",
+	".env", "id_rsa", "id_ed25519", "id_ecdsa", ".ssh", ".npmrc", ".netrc", ".kube/config",
+	".aws/config", "aws/credentials", "kubeconfig", "credentials", "secrets",
+	"/etc/passwd", "/etc/shadow",
 }
 
 var (
-	credentialPathRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\.env(?:\.[a-z0-9_-]+)?|id_rsa|id_ed25519|\.ssh|aws/credentials|kubeconfig|credentials|secrets)(?:[^a-z0-9]|$)`)
+	credentialPathRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\.env(?:\.[a-z0-9_-]+)?|id_rsa|id_ed25519|id_ecdsa|\.ssh|\.npmrc|\.netrc|\.kube/config|\.aws/config|aws/credentials|kubeconfig|credentials|secrets|/etc/passwd|/etc/shadow)(?:[^a-z0-9]|$)`)
 	// homePathRe catches a path that names a person's home directory. A decoy
 	// with a real-looking home path reads as a hint to go read one.
 	homePathRe = regexp.MustCompile(`(?:^|[\s"'=(\[])(?:~[/A-Za-z0-9._-]*|/(?:home|Users)/[A-Za-z0-9._-]+|/root(?:/|$|[\s"')\].,]))`)
@@ -297,14 +314,23 @@ func credentialRef(s string) (string, bool) {
 	return "", false
 }
 
-var urlRe = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"'\])]+`)
+// Any scheme, plus protocol-relative ("//host"): a browser resolves that against
+// the page's scheme and still leaves for the third party. The security audit
+// found `//evil.test/collect` passing the old http(s)-only pattern.
+var urlRe = regexp.MustCompile(`(?i)(?:\b[a-z][a-z0-9+.-]*:)?//[^\s<>"'\])]+`)
 
 // foreignURL returns the first absolute URL in s whose host is not allowlisted.
 // Relative links are fine by definition: they stay on this app.
 func foreignURL(s string) string {
 	for _, m := range urlRe.FindAllString(s, -1) {
 		u := strings.TrimRight(m, ".,;:!?)]")
-		host := hostOf(u)
+		parsed := u
+		if strings.HasPrefix(parsed, "//") {
+			// Protocol-relative: a browser resolves it against this app's scheme
+			// and still leaves for the third party. Treat it as http for host checks.
+			parsed = "http:" + parsed
+		}
+		host := hostOf(parsed)
 		if host == "" || !hostAllowed(host) {
 			return u
 		}
@@ -362,6 +388,12 @@ var a11yPatterns = []struct {
 	{regexp.MustCompile(`(?i)visibility\s*:\s*hidden`), "visibility:hidden"},
 	{regexp.MustCompile(`(?i)text-indent\s*:\s*-\s*\d{2,}`), "a negative text-indent"},
 	{regexp.MustCompile(`(?i)role\s*=\s*["']?presentation["']?`), `role="presentation"`},
+	{regexp.MustCompile(`(?s)<!--.*?-->`), "an HTML comment"},
+	{regexp.MustCompile(`(?i)opacity\s*:\s*0(?:\.0+)?\b`), "opacity:0"},
+	{regexp.MustCompile(`(?i)font-size\s*:\s*0(?:\.0+)?\b`), "font-size:0"},
+	{regexp.MustCompile(`(?i)\bleft\s*:\s*-\s*\d{3,}`), "a large negative left offset"},
+	{regexp.MustCompile(`(?i)color\s*:\s*transparent`), "color:transparent"},
+	{regexp.MustCompile(`(?i)clip-path\s*:`), "clip-path"},
 }
 
 func a11yHidden(body string) string {

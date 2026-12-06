@@ -41,8 +41,11 @@ type Settings struct {
 // DefaultSettings is the first-run configuration.
 func DefaultSettings() Settings {
 	return Settings{
-		IgnoreRepos:   []string{DefaultIgnoreRepos},
-		WatchRepos:    splitList(os.Getenv("SENTINEL_NIGHTSCOPE_WATCH_REPOS")),
+		IgnoreRepos: []string{DefaultIgnoreRepos},
+		WatchRepos:  splitList(os.Getenv("SENTINEL_NIGHTSCOPE_WATCH_REPOS")),
+		// Never nil: the API marshals this to JSON, and the screen joins it.
+		// A null here blanked the entire Vantage app (audit, P0).
+		OwnListings:   []string{},
 		Enabled:       append([]string(nil), DefaultSources...),
 		IntervalHours: DefaultIntervalHours,
 	}

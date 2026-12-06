@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from './ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 import { hasNativePicker, pickFolder } from '../lib/pickFolder'
@@ -20,6 +20,12 @@ export function AddAppDialog({
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The dialog is controlled and has no DialogTrigger, so Radix has nothing to
+  // restore focus to: closing used to dump a keyboard user on <body>.
+  const opener = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (open) opener.current = document.activeElement as HTMLElement | null
+  }, [open])
 
   const valid = target.trim().length > 0
 
@@ -46,7 +52,13 @@ export function AddAppDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby="add-app-desc">
+      <DialogContent
+        aria-describedby="add-app-desc"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          opener.current?.focus?.()
+        }}
+      >
         <DialogTitle>Add an app</DialogTitle>
         <DialogDescription id="add-app-desc">
           Point Sentinel at a live URL or a source folder. Nothing is uploaded: scans read from this

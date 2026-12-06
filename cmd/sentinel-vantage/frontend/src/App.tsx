@@ -60,7 +60,28 @@ const nav: {
 const simpleScreens: Screen['id'][] = ['apps', 'dragnet', 'perimeter', 'overclock', 'settings']
 
 export default function App() {
-  const [mode, setMode] = useState<Mode>('simple')
+  const [mode, setMode] = useState<Mode>(() => {
+    // Remember the mode: a reload used to drop an Advanced user back into setup.
+    try {
+      return localStorage.getItem('sentinel.mode.v1') === 'advanced' ? 'advanced' : 'simple'
+    } catch {
+      return 'simple'
+    }
+  })
+
+  function changeMode(next: Mode) {
+    setMode(next)
+    try {
+      localStorage.setItem('sentinel.mode.v1', next)
+    } catch {
+      /* storage disabled: the session keeps the mode in memory */
+    }
+    if (next === 'advanced') {
+      // Choosing Advanced is leaving setup on purpose, however you got there.
+      markWizardCompleted()
+      setWizardDone(true)
+    }
+  }
   const [screen, setScreen] = useState<Screen['id']>('apps')
   const [addOpen, setAddOpen] = useState(false)
   /** Simple mode opens on the three-step setup until it has been finished or skipped. */
@@ -187,7 +208,7 @@ export default function App() {
                 : `${apps.length} app${apps.length === 1 ? '' : 's'} protected`}
           </div>
           <div className="flex items-center gap-3">
-            <ModeToggle mode={mode} onChange={setMode} />
+            <ModeToggle mode={mode} onChange={changeMode} />
             {!inSetup && (
               <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
                 Add app
