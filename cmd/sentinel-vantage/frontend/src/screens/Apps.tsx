@@ -140,7 +140,7 @@ export function Apps({
       </div>
 
       {status !== 'online' && (
-        <div className="mb-5 rounded-md bg-basalt px-4 py-3 text-[13px] text-ash">
+        <div className="mb-5 border border-gold/60 bg-void p-8 text-[13px] text-ash">
           <span className="font-medium text-ivory">Vantage core is not running.</span> The app list
           lives in the core's store on <code className="font-mono text-ivory">:7710</code>; start the
           app with <code className="font-mono text-ivory">make dev</code> and this screen fills in.
@@ -155,7 +155,7 @@ export function Apps({
       )}
 
       {status === 'online' && apps.length > 0 && (
-        <div className="mb-5 grid grid-cols-3 gap-4">
+        <div className="mb-16 mt-10 grid grid-cols-3 gap-4">
           {tiles.map((tile) => (
             <button
               key={tile.label}
@@ -163,8 +163,8 @@ export function Apps({
               aria-pressed={tile.on}
               onClick={() => setFilter(tile.key)}
               className={cn(
-                'rounded-lg p-4 text-left transition-colors',
-                tile.on ? 'bg-raised/70' : 'bg-panel hover:bg-raised/40',
+                'border-t p-6 text-left transition-colors',
+                tile.on ? 'border-gold' : 'border-gold/50 hover:border-gold/80',
               )}
             >
               <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
@@ -227,16 +227,16 @@ export function Apps({
                   transition={{ duration: 0.16, ease: 'easeOut' }}
                   className="min-w-0"
                 >
-                  <Card>
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[15px] font-semibold text-ivory">{app.name}</div>
-                        <p className="mt-1 truncate font-mono text-[11px] text-ash" title={app.target}>
-                          {app.target}
-                          <span className="text-ash-dim"> · {app.kindLabel}</span>
-                        </p>
-                      </div>
-                      <Badge tone={tone}>{stateLabel}</Badge>
+                  <Card className="relative">
+                    <Badge tone={tone} className="absolute right-0 top-0 border-r-0 border-t-0 px-5 py-2.5">
+                      {stateLabel}
+                    </Badge>
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold text-ivory">{app.name}</div>
+                      <p className="mt-1 truncate font-mono text-[11px] text-ash" title={app.target}>
+                        {app.target}
+                        <span className="text-ash-dim"> · {app.kindLabel}</span>
+                      </p>
                     </div>
 
                     <div className="mt-4 flex items-end justify-between gap-3">

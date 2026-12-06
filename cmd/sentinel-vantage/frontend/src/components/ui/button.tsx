@@ -3,25 +3,25 @@ import * as React from 'react'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
         // The light-up fill lives in styles.css (.btn-fill): a pseudo-element and
         // split colour timing that utilities cannot express.
         primary:
-          'btn-fill [--btn-fill:var(--color-gold)] border border-gold/70 bg-void/70 text-gold hover:border-gold',
-        secondary: 'btn-fill [--btn-fill:var(--color-gold)] border border-seam bg-raised text-ivory',
+          'btn-fill [--btn-fill:var(--color-gold)] border border-gold/70 text-gold hover:border-gold',
+        secondary: 'btn-fill [--btn-fill:var(--color-gold)] border border-seam text-ivory',
         ghost:
           'btn-fill [--btn-fill:color-mix(in_oklab,var(--color-gold)_14%,transparent)] [--btn-hover-color:var(--color-gold-bright)] text-ash',
         danger:
           'btn-fill [--btn-fill:var(--color-ember)] border border-ember/60 text-ember hover:border-ember',
       },
       size: {
-        sm: 'h-8 px-3',
-        md: 'h-9 px-4',
-        lg: 'h-10 px-5',
-        icon: 'size-9',
+        sm: 'h-9 px-4',
+        md: 'h-10 px-5',
+        lg: 'h-11 px-6',
+        icon: 'size-10',
       },
     },
     defaultVariants: { variant: 'secondary', size: 'md' },
