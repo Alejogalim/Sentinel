@@ -178,7 +178,9 @@ type InvalidError string
 
 func (e InvalidError) Error() string { return string(e) }
 
-// App is a protected app (web folder/URL or desktop build).
+// App is a protected app. Kind is "web" when the app has a live address and
+// "desktop" when it is only a source folder; a web app may also carry a Root,
+// which is what lets a finding be patched as well as proved.
 type App struct {
 	ID      int64     `json:"id"`
 	Name    string    `json:"name"`
@@ -186,6 +188,22 @@ type App struct {
 	Root    string    `json:"root,omitempty"` // local folder
 	URL     string    `json:"url,omitempty"`
 	Created time.Time `json:"created"`
+}
+
+// normalizeKind fills in a kind the caller left out from the side the app has.
+// An explicit kind always wins, because a web app that also keeps its source
+// folder is still a web app.
+func normalizeKind(a *App) {
+	a.URL = strings.TrimSpace(a.URL)
+	a.Root = strings.TrimSpace(a.Root)
+	if a.Kind != "" {
+		return
+	}
+	if a.URL != "" {
+		a.Kind = "web"
+	} else if a.Root != "" {
+		a.Kind = "desktop"
+	}
 }
 
 // AppPatch is a partial update: nil fields keep their current value, so the
@@ -206,6 +224,7 @@ func (s *Store) CreateApp(ctx context.Context, a App) (App, error) {
 	if a.Kind != "web" && a.Kind != "desktop" {
 		return App{}, InvalidError(fmt.Sprintf("store: app kind must be web or desktop, got %q", a.Kind))
 	}
+	normalizeKind(&a)
 	a.Created = time.Now().UTC().Truncate(time.Second)
 
 	res, err := s.DB.ExecContext(ctx,
@@ -274,6 +293,9 @@ func (s *Store) UpdateApp(ctx context.Context, id int64, patch AppPatch) (App, e
 		a.URL = *patch.URL
 		moved = true
 	}
+	// The kind follows what the app now has, so a folder added to a URL app is
+	// kept and reported as "web" rather than dropped by a stale "desktop".
+	normalizeKind(&a)
 
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

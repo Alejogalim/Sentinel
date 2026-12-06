@@ -442,7 +442,10 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	takeWitness := func(ctx context.Context, app store.App) (witness.Bundle, []string, error) {
 		var subj witness.Subject
 		var err error
-		if app.Kind == "web" {
+		// A folder is the stronger subject: it is the code itself, and it is
+		// what a claim of authorship is about. A URL-only app is snapshotted
+		// from its live bundle instead.
+		if strings.TrimSpace(app.Root) == "" {
 			if strings.TrimSpace(app.URL) == "" {
 				return witness.Bundle{}, nil, errAppNoURL
 			}
@@ -693,8 +696,10 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			if a.ID != body.AppID {
 				continue
 			}
-			if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
-				return a, dragnet.Finding{}, body.Branch, errors.New("only folder apps can be patched")
+			// A web app may also keep its source folder; what matters for a patch
+			// is the folder, not the kind.
+			if strings.TrimSpace(a.Root) == "" {
+				return a, dragnet.Finding{}, body.Branch, errors.New("this app has no source folder, so there is nothing to patch")
 			}
 			rep, ok, err := st.LoadReport(r.Context(), a.ID)
 			if err != nil {

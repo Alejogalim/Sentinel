@@ -78,6 +78,12 @@ func (s *sim) static(ctx context.Context) {
 	where := s.target.Root
 	if where == "" {
 		where = s.target.URL
+	} else if strings.TrimSpace(s.target.URL) != "" {
+		// Both were given: the live attack read the deployed app, the static
+		// pass read its source. Say so, because a fix lands in the source and
+		// only reaches the live app after a rebuild.
+		s.note("static: read the source folder; the deployed bundle at " + s.target.URL +
+			" changes only after a rebuild and deploy")
 	}
 	s.step("static", "Read the shipped code and bundle",
 		fmt.Sprintf("%d file(s), %d byte(s) read in %s; %d static finding(s)", rep.Files, rep.Bytes, where, added), added)

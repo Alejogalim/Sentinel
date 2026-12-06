@@ -421,3 +421,48 @@ func TestVantageRunCapIsAtomic(t *testing.T) {
 		t.Fatalf("no run started at all: %v", codes)
 	}
 }
+
+// A web app that also keeps its source folder is patchable: the patch routes
+// key off the folder, never off the kind. A URL-only app is refused with a
+// sentence that says why.
+func TestDragnetFixGatingUsesTheFolder(t *testing.T) {
+	core, _ := newCore(t)
+
+	// A folder with one sourcemap:true config, which Dragnet can patch.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "vite.config.ts"),
+		[]byte("export default { build: { sourcemap: true } }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, payload := call(t, core, http.MethodPost, "/api/apps", map[string]string{
+		"name": "web-with-source", "kind": "web",
+		"url": "http://127.0.0.1:8080", "root": root,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create = %d (%s)", res.StatusCode, payload)
+	}
+	var app store.App
+	if err := json.Unmarshal(payload, &app); err != nil {
+		t.Fatal(err)
+	}
+	if app.Kind != "web" || app.Root == "" || app.URL == "" {
+		t.Fatalf("app = %+v, want web with url and root", app)
+	}
+
+	// A URL-only app has no files: the fix route must say so, not "unknown".
+	res, payload = call(t, core, http.MethodPost, "/api/apps", map[string]string{
+		"name": "url-only", "kind": "web", "url": "http://127.0.0.1:8080",
+	})
+	var urlOnly store.App
+	if err := json.Unmarshal(payload, &urlOnly); err != nil {
+		t.Fatal(err)
+	}
+	res, payload = call(t, core, http.MethodPost, "/api/dragnet/fix/preview",
+		map[string]any{"appId": urlOnly.ID, "findingId": "F-001"})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("preview on a URL-only app = %d, want 400 (%s)", res.StatusCode, payload)
+	}
+	if !strings.Contains(strings.ToLower(string(payload)), "source folder") {
+		t.Errorf("refusal does not name the missing folder: %s", payload)
+	}
+}

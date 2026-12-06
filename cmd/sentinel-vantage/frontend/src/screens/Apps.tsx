@@ -82,8 +82,8 @@ export function Apps({
                   <Button variant="primary" size="sm" disabled>
                     Scan
                   </Button>
-                  {app.isURL && (
-                    <Button variant="secondary" size="sm" onClick={() => openExternal(app.target)}>
+                  {app.url && (
+                    <Button variant="secondary" size="sm" onClick={() => openExternal(app.url!)}>
                       Open
                     </Button>
                   )}
@@ -92,9 +92,11 @@ export function Apps({
                   </Button>
                 </div>
                 <p className="mt-3 text-[11px] text-ash/70">
-                  {app.isURL
-                    ? 'Open jumps to the live app. Scan needs Dragnet.'
-                    : 'Stored from the core; scanning it needs Dragnet.'}
+                  {app.url && app.root
+                    ? 'The URL is what Vantage attacks; the folder is what a fix patches.'
+                    : app.url
+                      ? 'Open jumps to the live app. Add the source folder to let a fix patch it.'
+                      : 'Scanning this folder reads the code on this machine.'}
                 </p>
               </CardBody>
             </Card>

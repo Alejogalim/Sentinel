@@ -383,11 +383,23 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
           <Card className="mb-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
+              <div className="min-w-0 space-y-1">
                 <p className="text-xs uppercase tracking-widest text-ash">Target</p>
-                <p className="mt-0.5 truncate font-mono text-xs text-ivory" title={app?.target}>
-                  {app?.target || 'no address'}
-                </p>
+                {app?.url ? (
+                  <p className="truncate font-mono text-xs text-ivory" title={app.url}>
+                    <span className="mr-2 text-ash">live</span>
+                    {app.url}
+                  </p>
+                ) : null}
+                {app?.root ? (
+                  <p className="truncate font-mono text-xs text-ivory" title={app.root}>
+                    <span className="mr-2 text-ash">source</span>
+                    {app.root}
+                  </p>
+                ) : null}
+                {!app?.url && !app?.root && (
+                  <p className="font-mono text-xs text-ash">no address</p>
+                )}
               </div>
               <label className="flex max-w-sm items-start gap-2 text-xs text-ash">
                 <input

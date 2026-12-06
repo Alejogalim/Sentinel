@@ -476,3 +476,20 @@ func TestForcedBrowsingKeepsRealPageInSharedLayout(t *testing.T) {
 	}
 	t.Fatalf("a real admin page inside the shared layout was dropped: %v", titles(rep.Findings))
 }
+
+// The same weakness on two pages is one row with a count, not two rows.
+func TestDedupeCollapsesRepeats(t *testing.T) {
+	fs := []Finding{
+		{Category: CatCSRF, Title: "State-changing form has no anti-CSRF token", Location: Location{URL: "http://a/x"}},
+		{Category: CatCSRF, Title: "State-changing form has no anti-CSRF token", Location: Location{URL: "http://a/y"}},
+		{Category: CatCSRF, Title: "State-changing form has no anti-CSRF token", Location: Location{URL: "http://a/x"}},
+		{Category: CatHeaders, Title: "Missing response hardening headers", Location: Location{URL: "http://a/"}},
+	}
+	out := dedupe(fs)
+	if len(out) != 2 {
+		t.Fatalf("dedupe = %d rows, want 2: %+v", len(out), out)
+	}
+	if !strings.Contains(out[0].Evidence, "1 more like it") && !strings.Contains(out[0].Evidence, "2 more like it") {
+		t.Errorf("the collapsed row does not say how many: %q", out[0].Evidence)
+	}
+}

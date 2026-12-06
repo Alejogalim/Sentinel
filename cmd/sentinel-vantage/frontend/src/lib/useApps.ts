@@ -6,7 +6,8 @@ import type { CoreStatus } from './useCore'
 export type AppView = {
   id: number
   name: string
-  kindLabel: 'live URL' | 'source folder'
+  /** What the app actually has: a live address, a folder, or both. */
+  kindLabel: 'live URL' | 'source folder' | 'live URL + folder'
   target: string
   isURL: boolean
   /** The live address, when the app has one (a web app may also have a root). */
@@ -20,7 +21,7 @@ function toView(a: CoreApp): AppView {
   return {
     id: a.id,
     name: a.name,
-    kindLabel: a.kind === 'web' ? 'live URL' : 'source folder',
+    kindLabel: a.url && a.root ? 'live URL + folder' : a.url ? 'live URL' : 'source folder',
     target: a.url || a.root || '',
     isURL: a.kind === 'web',
     url: a.url,
@@ -59,12 +60,17 @@ export function useApps(status: CoreStatus) {
   }, [reload, status])
 
   const addApp = useCallback(
-    async (input: { name: string; kind: 'url' | 'folder'; target: string }) => {
+    async (input: { name: string; kind: 'url' | 'folder' | 'both'; target: string; root?: string }) => {
+      // Both sides may be sent: the core derives "web" from a URL and keeps the
+      // folder, which is what makes one run able to prove and patch.
+      const url = input.kind === 'url' || input.kind === 'both' ? input.target : undefined
+      const root =
+        input.kind === 'folder' ? input.target : input.kind === 'both' ? input.root : undefined
       const created = await api.addApp({
         name: input.name,
-        kind: input.kind === 'url' ? 'web' : 'desktop',
-        url: input.kind === 'url' ? input.target : undefined,
-        root: input.kind === 'folder' ? input.target : undefined,
+        kind: url ? 'web' : 'desktop',
+        url,
+        root,
       })
       setApps((a) => [...a.filter((x) => x.id !== created.id), toView(created)])
       return created

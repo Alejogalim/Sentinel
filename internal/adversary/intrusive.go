@@ -328,9 +328,10 @@ func (s *sim) probeMassAssignment(ctx context.Context, c createCandidate) {
 	}
 
 	evidence := fmt.Sprintf("POST %s with role=isAdmin=admin → %d, the response carries a privileged field", c.Endpoint, status)
-	if cleaned {
-		evidence += "; the test record was deleted again"
-	} else if recordURL != "" {
+	switch {
+	case cleaned && recordURL != "":
+		evidence += "; the test record at " + recordURL + " was deleted again"
+	case recordURL != "":
 		evidence += "; the test record is still at " + recordURL
 		s.note("breach: left a test record at " + recordURL + " (DELETE was refused)")
 	}

@@ -3,6 +3,7 @@ package adversary
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -61,6 +62,10 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 
 	s.static(ctx)
 
+	// Collapse repeats before numbering and before the plan: the summary must
+	// count the rows the screen shows, not the probes that fired.
+	s.findings = dedupe(s.findings)
+
 	// Number before the judge: the rules-only summary and the model prompt both
 	// cite finding ids, and an id assigned afterwards would be missing from both.
 	number(s.findings)
@@ -69,7 +74,7 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 
 	// Empty, never nil: the contract's arrays are arrays, and the screen maps
 	// over them without a guard.
-	rep.Findings = append([]Finding{}, s.findings...)
+	rep.Findings = s.findings
 	rep.Steps = append([]Step{}, s.steps...)
 	rep.Notes = append([]string{}, s.notes...)
 	rep.Score = score(s.findings)
@@ -88,6 +93,45 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 		len(rep.Findings))
 	rep.Steps = append([]Step{}, s.steps...)
 	return rep, nil
+}
+
+// moreLikeRe finds the count suffix a previous fold added.
+var moreLikeRe = regexp.MustCompile(`\s*\(and \d+ more like it\)$`)
+
+// locKey is a location as one comparable string.
+func locKey(l Location) string {
+	return l.URL + "\x00" + l.File + "\x00" + itoa(l.Line)
+}
+
+// dedupe collapses the same weakness proved twice. A page with two forms that
+// share a problem is one finding with a count, not two rows; an exact repeat
+// (same category, title and location) is dropped outright.
+func dedupe(fs []Finding) []Finding {
+	out := make([]Finding, 0, len(fs))
+	seenExact := map[string]bool{}
+	byTitle := map[string]int{} // category|title -> index in out
+	counts := map[string]int{}
+	for _, f := range fs {
+		exact := string(f.Category) + "\x00" + f.Title + "\x00" + locKey(f.Location) + "\x00" + f.Location.Param
+		if seenExact[exact] {
+			continue
+		}
+		seenExact[exact] = true
+
+		key := string(f.Category) + "\x00" + f.Title
+		if i, ok := byTitle[key]; ok {
+			counts[key]++
+			// The first row keeps the first location; the count is appended
+			// once at the end so the evidence sentence stays readable.
+			out[i].Evidence = strings.TrimSuffix(out[i].Evidence, moreLikeRe.FindString(out[i].Evidence))
+			out[i].Evidence += fmt.Sprintf(" (and %d more like it)", counts[key]-1)
+			continue
+		}
+		byTitle[key] = len(out)
+		counts[key] = 1
+		out = append(out, f)
+	}
+	return out
 }
 
 // runKind names what the run actually looked at, which can be both sides of a

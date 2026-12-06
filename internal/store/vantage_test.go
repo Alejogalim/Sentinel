@@ -54,3 +54,39 @@ func TestSaveVantageRunNeedsApp(t *testing.T) {
 		t.Fatal("SaveVantageRun without an app = nil error, want invalid")
 	}
 }
+
+// A web app may also keep its source folder: the kind stays "web" and the root
+// survives, which is what lets one run prove a weakness and patch it.
+func TestAppKeepsURLAndRoot(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+
+	app, err := st.CreateApp(ctx, App{
+		Name: "both", Kind: "web", URL: "http://127.0.0.1:8080", Root: "/src/app",
+	})
+	if err != nil {
+		t.Fatalf("CreateApp: %v", err)
+	}
+	if app.Kind != "web" || app.URL == "" || app.Root != "/src/app" {
+		t.Fatalf("app = %+v, want web with url and root", app)
+	}
+
+	// A patch that only adds a folder leaves the URL alone.
+	root := "/src/other"
+	got, err := st.UpdateApp(ctx, app.ID, AppPatch{Root: &root})
+	if err != nil {
+		t.Fatalf("UpdateApp: %v", err)
+	}
+	if got.URL != app.URL || got.Root != root || got.Kind != "web" {
+		t.Fatalf("updated = %+v, want url kept, root changed, kind web", got)
+	}
+
+	// A folder-only app is "desktop"; an explicit kind still wins.
+	desk, err := st.CreateApp(ctx, App{Name: "desk", Kind: "desktop", Root: "/src/desk"})
+	if err != nil {
+		t.Fatalf("CreateApp desktop: %v", err)
+	}
+	if desk.Kind != "desktop" {
+		t.Fatalf("desk kind = %q", desk.Kind)
+	}
+}
