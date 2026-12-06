@@ -213,12 +213,11 @@ export function Apps({
             {shown.map((app) => {
               const summary = summaries[app.id]
               const open = summary ? summary.critical + summary.high : 0
-              const tone = !summary
-                ? 'ash'
-                : open > 0
-                  ? 'ember'
-                  : 'verdigris'
-              const stateLabel = !summary ? 'Not scanned' : open > 0 ? 'Needs review' : 'Clean'
+              const band = summary ? copyabilityBand(copyabilityOf(summary.score)) : null
+              const tone = band
+                ? (band.tone.replace('text-', '') as 'ember' | 'gold' | 'verdigris')
+                : 'ash'
+              const stateLabel = band ? band.label : 'Not scanned'
               return (
                 <motion.div
                   key={app.id}
@@ -239,29 +238,27 @@ export function Apps({
                       </p>
                     </div>
 
-                    <div className="mt-4 flex items-end justify-between gap-3">
-                      <div>
-                        <div
-                          className={cn(
-                            'font-mono text-[22px] leading-none tabular-nums',
-                            summary ? copyabilityBand(copyabilityOf(summary.score)).tone : 'text-ivory',
-                          )}
-                        >
-                          {summary ? copyabilityOf(summary.score) : '—'}
-                        </div>
-                        <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                          {summary ? 'copyability' : 'not scored'}
-                        </div>
-                        <div className="mt-1 text-[11px] text-ash">
-                          {summary
-                            ? open > 0
-                              ? `${open} to review · ${summary.total} findings`
-                              : `No critical findings · ${summary.total} total`
-                            : 'Never scanned'}
-                        </div>
+                    <div className="mt-4">
+                      <div
+                        className={cn(
+                          'font-mono text-[22px] leading-none tabular-nums',
+                          summary ? copyabilityBand(copyabilityOf(summary.score)).tone : 'text-ivory',
+                        )}
+                      >
+                        {summary ? copyabilityOf(summary.score) : '—'}
                       </div>
-                      <div className="text-right text-[11px] text-ash-dim">
-                        {summary ? `Scanned ${ago(summary.scannedAt)}` : 'No scan yet'}
+                      <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                        {summary ? 'copyability' : 'not scored'}
+                      </div>
+                      <div className="mt-1 text-[11px] text-ash">
+                        {summary
+                          ? open > 0
+                            ? `${open} to review · ${summary.total} findings`
+                            : `No critical findings · ${summary.total} total`
+                          : 'Never scanned'}
+                        {summary && (
+                          <span className="text-ash-dim"> · Scanned {ago(summary.scannedAt)}</span>
+                        )}
                       </div>
                     </div>
 
