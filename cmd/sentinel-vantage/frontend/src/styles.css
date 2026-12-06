@@ -202,3 +202,12 @@
   from { grid-template-rows: 1fr; opacity: 1; }
   to { grid-template-rows: 0fr; opacity: 0; }
 }
+
+/* Vantage mode: the attack product takes the ember red as its accent. The mark,
+   the nav underline, button borders, tiles and score bands all read --color-gold,
+   so one override repaints the surface without touching a component. */
+[data-brand='vantage'] {
+  --color-gold: #e0563b;
+  --color-gold-bright: #ff8f74;
+  --color-gold-deep: #7f2417;
+}
