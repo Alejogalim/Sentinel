@@ -104,6 +104,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const [approveProblem, setApproveProblem] = useState<Problem | null>(null)
   const [loadingStored, setLoadingStored] = useState(false)
 
+  const [bundleApps, setBundleApps] = useState<{ id: number; name: string }[]>([])
   const [selection, setSelection] = useState<
     { kind: 'file'; name: string } | { kind: 'decoy'; index: number } | null
   >(null)
@@ -280,6 +281,31 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     }
   }, [approving, selected])
 
+  const appIds = apps.map((a) => a.id).join(',')
+  useEffect(() => {
+    if (status !== 'online' || apps.length === 0) {
+      setBundleApps([])
+      return
+    }
+    let alive = true
+    Promise.all(
+      apps.map(async (a) => {
+        try {
+          await api.mazeBundle(a.id)
+          return { id: a.id, name: a.name }
+        } catch {
+          return null
+        }
+      }),
+    ).then((list) => {
+      if (alive) setBundleApps(list.filter((x): x is { id: number; name: string } => x !== null))
+    })
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, appIds])
+
   const app = apps.find((a) => a.id === selected)
   const files = filesOf(bundle)
   const decoys = decoysOf(bundle)
@@ -376,7 +402,35 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         </p>
       )}
 
-      {!bundle && !loadingStored && apps.length > 0 && selected !== null && <TwoTiers />}
+      {!bundle && !loadingStored && apps.length > 0 && selected !== null && (
+        <>
+          {bundleApps.some((a) => a.id !== selected) && (
+            <div className="mb-5 border border-verdigris/40 p-6">
+              <div className="text-[13px] font-medium text-ivory">
+                A signed bundle already exists
+              </div>
+              <p className="mt-1 text-[12px] leading-snug text-ash">
+                Maze is per app. Open the app below to review the files Perimeter is serving.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {bundleApps
+                  .filter((a) => a.id !== selected)
+                  .map((a) => (
+                    <Button
+                      key={a.id}
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setSelected(a.id)}
+                    >
+                      Open {a.name}
+                    </Button>
+                  ))}
+              </div>
+            </div>
+          )}
+          <TwoTiers />
+        </>
+      )}
 
       {bundle && (
         <div className="space-y-5">
