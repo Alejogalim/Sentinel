@@ -10,7 +10,6 @@ import {
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
-import { ChevronDown } from 'lucide-react'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
@@ -405,14 +404,15 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       {!bundle && !loadingStored && apps.length > 0 && selected !== null && (
         <>
           {bundleApps.some((a) => a.id !== selected) && (
-            <div className="mb-5 border border-verdigris/40 p-6">
-              <div className="text-[13px] font-medium text-ivory">
-                A signed bundle already exists
+            <section className="mb-5 border bg-transparent">
+              <div className="flex flex-wrap items-center gap-3 border-b px-6 py-3">
+                <span aria-hidden className="size-2 rounded-full bg-verdigris" />
+                <h2 className="text-[13px] font-medium text-ivory">Signed bundles</h2>
+                <span className="text-[11px] text-ash-dim">
+                  Maze is per app — open one to review what Perimeter serves
+                </span>
               </div>
-              <p className="mt-1 text-[12px] leading-snug text-ash">
-                Maze is per app. Open the app below to review the files Perimeter is serving.
-              </p>
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2 p-6">
                 {bundleApps
                   .filter((a) => a.id !== selected)
                   .map((a) => (
@@ -422,11 +422,11 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                       size="sm"
                       onClick={() => setSelected(a.id)}
                     >
-                      Open {a.name}
+                      {a.name}
                     </Button>
                   ))}
               </div>
-            </div>
+            </section>
           )}
           <TwoTiers />
         </>
@@ -885,96 +885,61 @@ function LinterPanel({
   )
 }
 
-/** The two serving tiers plus the linter gate, as an accent-bar accordion.
-    Accent colour carries the tier; the label always says it in words too. */
-const TIERS = [
-  {
-    key: 'honest',
-    accent: 'bg-verdigris',
-    title: 'Honest tier',
-    audience: 'every agent',
-    files: ['AGENTS.md', 'llms.txt', 'robots.txt'],
-    body: 'State what the app is, who owns it and what may not be done with it. An agent that respects a licence stops here, and that is the outcome worth having.',
-  },
-  {
-    key: 'decoy',
-    accent: 'bg-ember',
-    title: 'Decoy tier',
-    audience: 'flagged sessions only',
-    body: 'A session that has already misbehaved finds fake routes, pages or rows whose text carries a canary. It wastes their effort and marks anything it copies. Nothing destructive, nothing hidden from a person reading the same page.',
-  },
-  {
-    key: 'linter',
-    accent: 'bg-gold',
-    title: 'The linter gate',
-    audience: 'before approval',
-    body: 'Anything destructive, aimed at credentials, or hidden from a human blocks the draft. You approve only when nothing blocks, and the signed bundle is what Perimeter loads.',
-  },
-] as const
-
-type TierKey = (typeof TIERS)[number]['key']
-
+/** Before the first draft: what each tier does, as three equal columns. */
 function TwoTiers() {
-  const [open, setOpen] = useState<TierKey | null>('honest')
+  const tiers = [
+    {
+      dot: 'bg-verdigris',
+      title: 'Honest tier',
+      audience: 'every agent',
+      body: 'Say what the app is, who owns it, and what may not be done with it. An agent that respects a licence stops here — the outcome worth having.',
+      files: ['AGENTS.md', 'llms.txt', 'robots.txt'],
+    },
+    {
+      dot: 'bg-ember',
+      title: 'Decoy tier',
+      audience: 'flagged sessions only',
+      body: 'A session that already misbehaved finds fake routes and rows carrying a canary. Nothing destructive, nothing hidden from a person reading the same page.',
+    },
+    {
+      dot: 'bg-amber',
+      title: 'The linter gate',
+      audience: 'before approval',
+      body: 'Anything destructive, aimed at credentials, or hidden from a human blocks the draft. You sign only when nothing blocks.',
+    },
+  ]
 
   return (
-    <section className="rounded-lg bg-panel p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[13px] font-medium text-ivory">
-          Two tiers, and only one of them is a trick
-        </h2>
+    <section className="border bg-transparent">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-6 py-3">
+        <h2 className="text-[13px] font-medium text-ivory">What a draft contains</h2>
         <span className="font-mono text-[11px] text-ash-dim">truth first · trap second</span>
       </div>
-
-      <div className="mt-4">
-        {TIERS.map((tier) => {
-          const isOpen = open === tier.key
-          return (
-            <div key={tier.key} className="relative">
-              <span aria-hidden className={cn('absolute left-0 top-0 h-full w-0.5', tier.accent)} />
-              <button
-                type="button"
-                aria-expanded={isOpen}
-                aria-controls={`tier-${tier.key}`}
-                onClick={() => setOpen(isOpen ? null : tier.key)}
-                className="flex w-full items-center justify-between gap-3 rounded py-3 pl-4 pr-1 text-left transition-colors hover:bg-raised/30"
-              >
-                <span className="flex flex-wrap items-center gap-2">
-                  <span className="text-[13px] text-ivory">{tier.title}</span>
-                  <span className="rounded-full border border-seam px-2 py-0.5 text-[10px] uppercase tracking-wide text-ash">
-                    {tier.audience}
-                  </span>
-                </span>
-                <ChevronDown
-                  aria-hidden
-                  strokeWidth={1.5}
-                  className={cn(
-                    'size-4 shrink-0 text-ash transition-transform',
-                    isOpen && 'rotate-180',
-                  )}
-                />
-              </button>
-
-              {isOpen && (
-                <div
-                  id={`tier-${tier.key}`}
-                  className="pb-4 pl-4 pr-1 [animation:fade-in_140ms_ease-out]"
-                >
-                  <p className="max-w-[78ch] text-[12px] leading-[1.55] text-ash">{tier.body}</p>
-                  {'files' in tier && (
-                    <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-ash-dim">
-                      {tier.files.map((file) => (
-                        <span key={file} className="rounded bg-void/60 px-1.5 py-0.5">
-                          {file}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+      <div className="grid md:grid-cols-3">
+        {tiers.map((tier, i) => (
+          <div
+            key={tier.title}
+            className={cn('p-6', i > 0 && 'border-t md:border-l md:border-t-0')}
+          >
+            <div className="flex items-center gap-2">
+              <span aria-hidden className={cn('size-2 shrink-0 rounded-full', tier.dot)} />
+              <h3 className="text-[13px] text-ivory">{tier.title}</h3>
             </div>
-          )
-        })}
+            <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+              {tier.audience}
+            </div>
+            <p className="mt-2 text-[12px] leading-[1.55] text-ash">{tier.body}</p>
+            {tier.files && (
+              <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] text-ash-dim">
+                {tier.files.map((file) => (
+                  <span key={file} className="border border-seam/70 px-1.5 py-0.5">
+                    {file}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
       </div>
     </section>
   )
