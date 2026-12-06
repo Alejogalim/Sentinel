@@ -243,6 +243,9 @@ export function Apps({
                         <div className="font-mono text-[22px] leading-none tabular-nums text-ivory">
                           {summary ? summary.score : '—'}
                         </div>
+                        <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                          {summary ? 'hardening' : 'not scored'}
+                        </div>
                         <div className="mt-1 text-[11px] text-ash">
                           {summary
                             ? open > 0

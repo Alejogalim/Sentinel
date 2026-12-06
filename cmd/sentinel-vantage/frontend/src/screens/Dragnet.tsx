@@ -52,9 +52,10 @@ function shortLocation(f: Finding) {
   return l.line ? `${where}:${l.line}` : where
 }
 
-/** Copyability bands: high means hard to copy, low means wide open. */
+/** Hardening bands: the core starts at 100 and subtracts a penalty per finding,
+    so 100 means nothing was found and 0 means everything was. */
 function scoreBand(score: number): { label: string; tone: string; bar: string } {
-  if (score >= 80) return { label: 'Hard to copy', tone: 'text-verdigris', bar: 'bg-verdigris' }
+  if (score >= 80) return { label: 'Hardened', tone: 'text-verdigris', bar: 'bg-verdigris' }
   if (score >= 50) return { label: 'Exposed', tone: 'text-gold', bar: 'bg-gold' }
   return { label: 'Wide open', tone: 'text-ember', bar: 'bg-ember' }
 }
@@ -158,7 +159,7 @@ export function Dragnet({
       setAnnouncement(
         `Scan finished. ${next.findings.length} ${
           next.findings.length === 1 ? 'finding' : 'findings'
-        }. Copyability ${next.score} out of 100.`,
+        }. Hardening ${next.score} out of 100 — higher is harder to copy.`,
       )
     } catch (e) {
       if (appId !== selectedRef.current) {
@@ -280,12 +281,12 @@ export function Dragnet({
         <div className="grid gap-5 [animation:fade-in_160ms_ease-out] lg:grid-cols-[240px_1fr]">
           <div className="space-y-2">
             <Card className="h-fit text-center">
-              <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
+              <div className="text-[10px] uppercase tracking-widest text-ash">Hardening</div>
               <div className={cn('mt-2 font-display text-6xl leading-none', scoreBand(report.score).tone)}>
                 {report.score}
               </div>
               <div className="mt-2 text-[11px] text-ash">
-                {scoreBand(report.score).label} · lower is easier to clone
+                {scoreBand(report.score).label} · higher is harder to copy
               </div>
               <div aria-hidden className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-raised">
                 <div
