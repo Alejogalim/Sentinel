@@ -11,7 +11,7 @@ import {
   Waypoints,
   type LucideIcon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AddAppDialog } from './components/AddAppDialog'
 import { AsciiRain } from './components/AsciiRain'
 import { Badge } from './components/ui/badge'
@@ -61,7 +61,15 @@ const nav: NavItem[] = [
 ]
 
 // Simple mode keeps every demo beat; advanced only adds the unfinished screens.
-const simpleScreens: ScreenId[] = ['apps', 'dragnet', 'perimeter', 'maze', 'witness', 'settings']
+const simpleScreens: ScreenId[] = [
+  'apps',
+  'dragnet',
+  'perimeter',
+  'tripwire',
+  'maze',
+  'witness',
+  'settings',
+]
 
 export default function App() {
   const core = useCore()
@@ -101,6 +109,13 @@ function Shell({
   const [mode, setMode] = useState<Mode>('simple')
   const [screen, setScreen] = useState<ScreenId>('apps')
   const [addOpen, setAddOpen] = useState(false)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+
+  // Moving between features should not leave focus and scroll behind.
+  useEffect(() => {
+    headingRef.current?.focus()
+    window.scrollTo({ top: 0 })
+  }, [screen])
 
   const visible = useMemo(
     () => nav.filter((n) => mode === 'advanced' || simpleScreens.includes(n.id)),
@@ -112,16 +127,22 @@ function Shell({
   return (
     <div className="relative min-h-screen text-ivory">
       <AsciiRain />
+      <a
+        href="#main"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-raised focus:px-3 focus:py-2 focus:text-[13px] focus:text-ivory"
+      >
+        Skip to content
+      </a>
 
       <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
-        <header className="flex flex-wrap items-center gap-x-7 gap-y-4 py-5">
+        <header className="sticky top-0 z-30 flex flex-wrap items-center gap-x-7 gap-y-4 bg-void py-5">
           <div className="flex shrink-0 items-center gap-2.5">
             <SentinelMark className="h-9 w-auto" />
             <div>
               <div className="font-lockup text-[15px] font-semibold leading-none tracking-[0.06em] text-ivory">
                 SENTINEL
               </div>
-              <div className="mt-1.5 font-mono text-[7px] uppercase leading-none tracking-[0.12em] text-ash">
+              <div className="mt-1.5 font-mono text-[10px] uppercase leading-none tracking-[0.06em] text-ash">
                 You were here first
               </div>
             </div>
@@ -159,30 +180,33 @@ function Shell({
           </div>
         </header>
 
-        <main className="scroll-thin flex-1 pb-10">
-          <h1 className="text-[22px] font-medium tracking-[-0.01em] text-ivory">{title}</h1>
+        <main id="main" tabIndex={-1} className="scroll-thin flex-1 pb-10 outline-none">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="text-[22px] font-medium tracking-[-0.01em] text-ivory outline-none"
+            >
+              {title}
+            </h1>
 
-          {showApps && apps.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Selected app">
-              <span className="mr-1 text-[10px] uppercase tracking-widest text-ash-dim">App</span>
-              {apps.map((app) => (
-                <button
-                  key={app.id}
-                  type="button"
-                  aria-pressed={app.id === selectedId}
-                  onClick={() => setSelectedId(app.id)}
-                  className={cn(
-                    'rounded-full px-3 py-1 text-[11px] transition-colors',
-                    app.id === selectedId
-                      ? 'bg-raised text-ivory'
-                      : 'text-ash hover:bg-raised/40 hover:text-ivory',
-                  )}
+            {showApps && apps.length > 1 && (
+              <label className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-ash-dim">
+                App
+                <select
+                  value={selectedId ?? ''}
+                  onChange={(e) => setSelectedId(Number(e.target.value))}
+                  className="h-8 rounded-md border border-seam/60 bg-panel px-2 text-[12px] normal-case tracking-normal text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
                 >
-                  {app.name}
-                </button>
-              ))}
-            </div>
-          )}
+                  {apps.map((app) => (
+                    <option key={app.id} value={app.id}>
+                      {app.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
 
           <div className="mt-5">
             <AnimatePresence mode="wait">
@@ -190,7 +214,7 @@ function Shell({
                 key={screen}
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
+                exit={{ opacity: 0, y: -4, transition: { duration: 0.08 } }}
                 transition={{ duration: 0.16, ease: 'easeOut' }}
                 className="w-full"
               >
@@ -202,7 +226,7 @@ function Shell({
                     coreError={core.lastError}
                     onAdd={() => setAddOpen(true)}
                     onRemove={removeApp}
-                    onScan={(id) => {
+                    onReview={(id) => {
                       setSelectedId(id)
                       setScreen('dragnet')
                     }}
@@ -268,8 +292,12 @@ function NavButton({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px] transition-colors',
-        active ? 'bg-raised/70 text-ivory' : 'text-ash hover:bg-raised/40 hover:text-ivory',
+        'btn-fill flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px]',
+        '[--btn-fill:color-mix(in_oklab,var(--color-gold)_10%,transparent)]',
+        '[--btn-hover-color:var(--color-ivory)]',
+        active
+          ? 'bg-raised/70 text-ivory shadow-[inset_0_-2px_0_var(--color-gold)]'
+          : 'text-ash',
       )}
     >
       <Icon

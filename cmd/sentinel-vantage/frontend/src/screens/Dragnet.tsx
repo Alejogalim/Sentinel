@@ -32,6 +32,13 @@ const severityTone: Record<Finding['severity'], string> = {
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
 
+const severityText: Record<Finding['severity'], string> = {
+  critical: 'text-ember',
+  high: 'text-ember',
+  medium: 'text-ivory',
+  low: 'text-ash',
+}
+
 const severityRail: Record<Finding['severity'], string> = {
   critical: 'bg-ember',
   high: 'bg-ember/70',
@@ -43,6 +50,13 @@ function shortLocation(f: Finding) {
   const l = f.location
   const where = l.url || l.file || ''
   return l.line ? `${where}:${l.line}` : where
+}
+
+/** Copyability bands: high means hard to copy, low means wide open. */
+function scoreBand(score: number): { label: string; tone: string; bar: string } {
+  if (score >= 80) return { label: 'Hard to copy', tone: 'text-verdigris', bar: 'bg-verdigris' }
+  if (score >= 50) return { label: 'Exposed', tone: 'text-gold', bar: 'bg-gold' }
+  return { label: 'Wide open', tone: 'text-ember', bar: 'bg-ember' }
 }
 
 /** Wall-clock time of a scan, HH:MM. */
@@ -267,16 +281,22 @@ export function Dragnet({
           <div className="space-y-2">
             <Card className="h-fit text-center">
               <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
-              <div className={cn('mt-2 font-display text-6xl leading-none', report.score < 50 ? 'text-ember' : 'text-ivory')}>
+              <div className={cn('mt-2 font-display text-6xl leading-none', scoreBand(report.score).tone)}>
                 {report.score}
               </div>
-              <div aria-hidden className="mx-auto mt-3 h-1 w-24 overflow-hidden rounded-full bg-raised">
+              <div className="mt-2 text-[11px] text-ash">
+                {scoreBand(report.score).label} · lower is easier to clone
+              </div>
+              <div aria-hidden className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-raised">
                 <div
-                  className={cn('h-full rounded-full', report.score < 50 ? 'bg-ember' : 'bg-ash')}
+                  className={cn('h-full rounded-full', scoreBand(report.score).bar)}
                   style={{ width: `${Math.max(0, Math.min(100, report.score))}%` }}
                 />
               </div>
-              <div className="mt-2 text-xs text-ash">out of 100 · lower is worse</div>
+              <div className="mt-1 flex justify-between font-mono text-[10px] text-ash-dim">
+                <span>0</span>
+                <span>100</span>
+              </div>
               <div className="mt-4 space-y-1 text-left text-[11px] text-ash">
                 <div className="flex justify-between">
                   <span>Findings</span>
@@ -380,7 +400,7 @@ export function Dragnet({
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder="Filter findings"
                     aria-label="Filter findings"
-                    className="h-8 w-52 rounded-md border border-seam bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash-dim focus:border-gold/60 focus:outline-none"
+                    className="h-8 w-52 rounded-md border border-ash/40 bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash"
                   />
                 </div>
 
@@ -411,7 +431,7 @@ export function Dragnet({
                         const open = expanded === f.id
                         return (
                           <Fragment key={f.id}>
-                            <tr className="hover:bg-raised/40">
+                            <tr className="even:bg-white/[0.015] hover:bg-raised/40">
                               <td className="relative px-4 py-2.5">
                                 <span
                                   aria-hidden
@@ -419,8 +439,8 @@ export function Dragnet({
                                 />
                                 <span
                                   className={cn(
-                                    'rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide',
-                                    severityTone[f.severity],
+                                    'text-[10px] uppercase tracking-[0.08em]',
+                                    severityText[f.severity],
                                   )}
                                 >
                                   {f.severity}
@@ -433,7 +453,7 @@ export function Dragnet({
                               >
                                 {shortLocation(f)}
                               </td>
-                              <td className="px-4 py-2.5 text-right">
+                              <td className="px-4 py-1.5 text-right">
                                 <button
                                   type="button"
                                   aria-expanded={open}

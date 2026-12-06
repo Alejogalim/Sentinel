@@ -54,12 +54,6 @@ export function Settings({
     timer.current = window.setTimeout(() => setCopied(false), 1600)
   }
 
-  const tiles: [string, string][] = [
-    ['Events', String(eventCount)],
-    ['Services', '4'],
-    ['Version', version ?? '—'],
-  ]
-
   const groups: { title: string; note: string; rows: [string, string][] }[] = [
     {
       title: 'Core',
@@ -79,6 +73,12 @@ export function Settings({
         ['Nucleus', 'http://localhost:7700'],
       ],
     },
+  ]
+
+  const tiles: [string, string][] = [
+    ['Events', String(eventCount)],
+    ['Services', String(groups[1].rows.length)],
+    ['Version', version ?? '—'],
   ]
 
   return (
@@ -146,14 +146,14 @@ export function Settings({
           <CardBody>
             <div
               className="inline-flex rounded-md border border-seam/60 p-0.5"
-              role="tablist"
+              role="radiogroup"
               aria-label="Detail level"
             >
               {(['simple', 'advanced'] as Mode[]).map((m) => (
                 <button
                   key={m}
-                  role="tab"
-                  aria-selected={mode === m}
+                  role="radio"
+                  aria-checked={mode === m}
                   onClick={() => onModeChange(m)}
                   className={cn(
                     'rounded px-3 py-1 text-[12px] capitalize transition-colors',
@@ -205,6 +205,17 @@ export function Settings({
                   : `The core has no AI client: ${ai.message} The core reads SENTINEL_AI_* from its environment.`}
               </p>
             )}
+          </CardBody>
+        </Card>
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle>Diagnostics</CardTitle>
+            <span className="text-[11px] text-ash-dim">what Copy diagnostics copies</span>
+          </CardHeader>
+          <CardBody>
+            <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-void/60 p-3 font-mono text-[11px] leading-relaxed text-ash">
+              {diagnostics}
+            </pre>
           </CardBody>
         </Card>
       </div>

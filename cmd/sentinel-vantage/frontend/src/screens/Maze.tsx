@@ -499,7 +499,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                           role="tab"
                           id={tabId(name)}
                           aria-selected={name === activeName}
-                          aria-controls={panelId(name)}
                           tabIndex={name === activeName ? 0 : -1}
                           onClick={() => setFileTab(name)}
                           onKeyDown={(e) => onTabKey(e, i, files.map(([n]) => n), setFileTab)}
@@ -760,7 +759,7 @@ function LinterPanel({
                 <p className="mt-1 text-xs leading-snug text-ash">
                   {p.detail || 'The linter gave no detail for this warning.'}
                 </p>
-                {p.rule && <p className="mt-1 font-mono text-[10px] text-ash/70">{p.rule}</p>}
+                {p.rule && <p className="mt-1 font-mono text-[10px] text-ash">{p.rule}</p>}
               </li>
             ))}
           </ul>
@@ -781,12 +780,8 @@ function LinterPanel({
       <div className="mt-4 pt-3">
         <Button
           type="button"
-          variant="secondary"
-          className={cn(
-            'w-full',
-            blockedReason === null &&
-              'border-gold/40 text-gold hover:bg-raised hover:text-gold-bright',
-          )}
+          variant={blockedReason === null ? 'primary' : 'secondary'}
+          className="w-full"
           onClick={onApprove}
           disabled={blockedReason !== null || approving}
           aria-describedby={blockedReason ? 'maze-approve-why' : undefined}
@@ -853,6 +848,7 @@ function TwoTiers() {
               <button
                 type="button"
                 aria-expanded={isOpen}
+                aria-controls={`tier-${tier.key}`}
                 onClick={() => setOpen(isOpen ? null : tier.key)}
                 className="flex w-full items-center justify-between gap-3 rounded py-3 pl-4 pr-1 text-left transition-colors hover:bg-raised/30"
               >
@@ -873,7 +869,10 @@ function TwoTiers() {
               </button>
 
               {isOpen && (
-                <div className="pb-4 pl-4 pr-1 [animation:fade-in_140ms_ease-out]">
+                <div
+                  id={`tier-${tier.key}`}
+                  className="pb-4 pl-4 pr-1 [animation:fade-in_140ms_ease-out]"
+                >
                   <p className="max-w-[78ch] text-[12px] leading-[1.55] text-ash">{tier.body}</p>
                   {'files' in tier && (
                     <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[10px] text-ash-dim">

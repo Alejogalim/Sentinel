@@ -53,13 +53,13 @@ export function AddAppDialog({
         </DialogDescription>
 
         <form onSubmit={submit} className="mt-5 space-y-4">
-          <div role="tablist" aria-label="App source" className="flex gap-1 rounded-md border border-seam p-1">
+          <div role="radiogroup" aria-label="App source" className="flex gap-1 rounded-md border border-seam p-1">
             {(['url', 'folder'] as Kind[]).map((k) => (
               <button
                 key={k}
                 type="button"
-                role="tab"
-                aria-selected={kind === k}
+                role="radio"
+                aria-checked={kind === k}
                 onClick={() => setKind(k)}
                 className={cn(
                   'flex-1 rounded px-3 py-1.5 text-sm',
@@ -81,20 +81,20 @@ export function AddAppDialog({
               value={target}
               onChange={(e) => setTarget(e.target.value)}
               placeholder={kind === 'url' ? 'http://localhost:8000' : '/Users/you/code/my-app'}
-              className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+              className="h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-sm text-ivory placeholder:text-ash"
             />
           </div>
 
           <div>
             <label htmlFor="name" className="mb-1.5 block text-xs font-medium text-ash">
-              Name <span className="text-ash/60">(optional)</span>
+              Name <span className="text-ash">(optional)</span>
             </label>
             <input
               id="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={deriveName(target, kind)}
-              className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+              className="h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-sm text-ivory placeholder:text-ash"
             />
           </div>
 

@@ -334,22 +334,15 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
               // Recorded halves only earn "Verified" until a verify says otherwise.
               const verified = missing.length === 0 && !failed
               return (
-                <li key={b.id} className="relative">
-                  <span
-                    aria-hidden
-                    className={cn(
-                      'absolute -left-[25px] top-6 size-2 rounded-full',
-                      verified ? 'bg-verdigris' : 'bg-ash/50',
-                    )}
-                  />
+                <li key={b.id}>
                   <Card>
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-ivory">
-                          {b.subjectName || app?.name || 'Snapshot'}
+                        <h3 className="font-mono text-[13px] font-normal text-ivory">
+                          <time dateTime={b.created}>{stamp(b.created)}</time>
                         </h3>
                         <p className="mt-0.5 text-xs text-ash">
-                          <time dateTime={b.created}>{stamp(b.created)}</time>
+                          {b.subjectName || app?.name || 'Snapshot'}
                           <span aria-hidden> · </span>
                           {b.kind === 'url' ? 'live URL' : 'source folder'}
                           <span aria-hidden> · </span>

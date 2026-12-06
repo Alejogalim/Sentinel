@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
-import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
+import { Card, CardBody, CardTitle } from '../components/ui/card'
 import { api } from '../lib/api'
 import { openExternal } from '../lib/openExternal'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
 import { cn } from '../lib/utils'
+
+type Filter = 'all' | 'attention' | 'unscanned'
 
 export function Apps({
   apps,
@@ -17,7 +19,7 @@ export function Apps({
   coreError,
   onAdd,
   onRemove,
-  onScan,
+  onReview,
   onRestore,
 }: {
   apps: AppView[]
@@ -26,12 +28,19 @@ export function Apps({
   coreError?: string | null
   onAdd: () => void
   onRemove: (id: number) => void
-  onScan: (id: number) => void
+  onReview: (id: number) => void
   onRestore: (app: AppView) => void
 }) {
   const [removing, setRemoving] = useState<AppView | null>(null)
+  const [filter, setFilter] = useState<Filter>('all')
+  const [scanningId, setScanningId] = useState<number | null>(null)
+  const [scanError, setScanError] = useState<string | null>(null)
   /** Last scan per app id, or null when the app was never scanned. */
   const [summaries, setSummaries] = useState<Record<number, ScanSummary | null>>({})
+  const [ready, setReady] = useState(false)
+  const cache = useRef<{ key: string; at: number; data: Record<number, ScanSummary | null> } | null>(
+    null,
+  )
   /** The app removed in this session, held just long enough to undo it. */
   const [undo, setUndo] = useState<AppView | null>(null)
   const undoTimer = useRef<number | undefined>(undefined)
@@ -43,34 +52,87 @@ export function Apps({
     [],
   )
 
+  const loadSummaries = useCallback(
+    async (force = false) => {
+      if (apps.length === 0) {
+        setSummaries({})
+        setReady(true)
+        return
+      }
+      const key = apps.map((a) => a.id).join(',')
+      if (!force && cache.current?.key === key && Date.now() - cache.current.at < 30_000) {
+        setSummaries(cache.current.data)
+        setReady(true)
+        return
+      }
+      const entries = await Promise.all(
+        apps.map(async (app) => {
+          try {
+            const report = await api.report(app.id)
+            const critical = report.findings.filter((f) => f.severity === 'critical').length
+            const high = report.findings.filter((f) => f.severity === 'high').length
+            return [
+              app.id,
+              {
+                score: report.score,
+                scannedAt: report.scannedAt,
+                critical,
+                high,
+                total: report.findings.length,
+              },
+            ] as const
+          } catch {
+            return [app.id, null] as const
+          }
+        }),
+      )
+      const data = Object.fromEntries(entries)
+      cache.current = { key, at: Date.now(), data }
+      setSummaries(data)
+      setReady(true)
+    },
+    [apps],
+  )
+
+  // Refresh when the set of apps changes, and after a scan. The 5s app poll
+  // rebuilds the array every tick; the 30s cache keeps that from becoming a
+  // report request storm.
   useEffect(() => {
-    let alive = true
-    if (apps.length === 0) {
-      setSummaries({})
-      return
+    void loadSummaries()
+  }, [loadSummaries])
+
+  async function scan(app: AppView) {
+    setScanningId(app.id)
+    setScanError(null)
+    try {
+      await api.scan(app.id)
+      await loadSummaries(true)
+    } catch (e) {
+      setScanError((e as Error).message)
+    } finally {
+      setScanningId(null)
     }
-    Promise.all(
-      apps.map(async (app) => {
-        try {
-          const report = await api.report(app.id)
-          const critical = report.findings.filter((f) => f.severity === 'critical').length
-          const high = report.findings.filter((f) => f.severity === 'high').length
-          return [app.id, { score: report.score, scannedAt: report.scannedAt, critical, high }] as const
-        } catch {
-          return [app.id, null] as const
-        }
-      }),
-    ).then((entries) => {
-      if (alive) setSummaries(Object.fromEntries(entries))
-    })
-    return () => {
-      alive = false
-    }
-  }, [apps])
+  }
+
+  const attention = Object.values(summaries).filter((s) => s && (s.critical > 0 || s.high > 0))
+  const unscanned = apps.filter((a) => summaries[a.id] === null)
+  const openFindings = Object.values(summaries).reduce((n, s) => n + (s ? s.total : 0), 0)
+  const tiles: { key: Filter; label: string; value: number | string; on: boolean }[] = [
+    { key: 'attention', label: 'Needs attention', value: ready ? attention.length : '—', on: filter === 'attention' },
+    { key: 'unscanned', label: 'Never scanned', value: ready ? unscanned.length : '—', on: filter === 'unscanned' },
+    { key: 'all', label: 'Open findings', value: ready ? openFindings : '—', on: filter === 'all' },
+  ]
+
+  const shown = apps.filter((a) => {
+    const s = summaries[a.id]
+    if (filter === 'attention') return Boolean(s && (s.critical > 0 || s.high > 0))
+    if (filter === 'unscanned') return s === null
+    return true
+  })
 
   return (
     <>
-      <div className="mb-6">
+      <div className="mb-5">
         <p className="text-[13px] leading-[1.55] text-ash">
           Everything Sentinel protects. Add a link for a zero-setup scan, a folder for the full pass.
         </p>
@@ -81,33 +143,36 @@ export function Apps({
           <span className="font-medium text-ivory">Vantage core is not running.</span> The app list
           lives in the core's store on <code className="font-mono text-ivory">:7710</code>; start the
           app with <code className="font-mono text-ivory">make dev</code> and this screen fills in.
-          {coreError && <div className="mt-1 font-mono text-[11px] text-ash-dim">{coreError}</div>}
+          {coreError && <div className="mt-1 font-mono text-[11px] text-ash">{coreError}</div>}
         </div>
       )}
 
-      {error && (
+      {(error || scanError) && (
         <div className="mb-5 rounded-md bg-basalt px-4 py-3 text-[13px] text-ember ring-1 ring-inset ring-ember/40">
-          {error}
+          {error || scanError}
         </div>
       )}
 
       {status === 'online' && apps.length > 0 && (
-        <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-4">
-          {[
-            ['Apps protected', apps.length],
-            ['Live URLs', apps.filter((a) => a.isURL).length],
-            ['Source folders', apps.filter((a) => !a.isURL).length],
-            [
-              'Needs attention',
-              Object.values(summaries).filter((s) => s && (s.critical > 0 || s.high > 0)).length,
-            ],
-          ].map(([label, value]) => (
-            <div key={label} className="rounded-lg bg-panel p-4">
-              <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{label}</div>
-              <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
-                {value}
+        <div className="mb-5 grid grid-cols-3 gap-4">
+          {tiles.map((tile) => (
+            <button
+              key={tile.label}
+              type="button"
+              aria-pressed={tile.on}
+              onClick={() => setFilter(tile.key)}
+              className={cn(
+                'rounded-lg p-4 text-left transition-colors',
+                tile.on ? 'bg-raised/70' : 'bg-panel hover:bg-raised/40',
+              )}
+            >
+              <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
+                {tile.label}
               </div>
-            </div>
+              <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
+                {tile.value}
+              </div>
+            </button>
           ))}
         </div>
       )}
@@ -123,59 +188,103 @@ export function Apps({
             Add your first app
           </Button>
         </Card>
+      ) : shown.length === 0 ? (
+        <Card className="py-12 text-center">
+          <CardTitle className="text-[15px]">
+            {filter === 'attention'
+              ? 'Nothing needs attention'
+              : filter === 'unscanned'
+                ? 'Every app has been scanned'
+                : 'No apps'}
+          </CardTitle>
+          <CardBody className="mx-auto mt-2 max-w-[46ch] text-[13px]">
+            {filter === 'all' ? 'Add an app to get started.' : 'Clear the filter to see every app.'}
+          </CardBody>
+          {filter !== 'all' && (
+            <Button variant="secondary" size="sm" className="mt-4" onClick={() => setFilter('all')}>
+              Show all
+            </Button>
+          )}
+        </Card>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <AnimatePresence initial={false}>
-            {apps.map((app) => (
-              <motion.div
-                key={app.id}
-                layout
-                exit={{ opacity: 0, scale: 0.98 }}
-                transition={{ duration: 0.16, ease: 'easeOut' }}
-                className="min-w-0"
-              >
-            <Card>
-              <CardHeader>
-                <div className="min-w-0">
-                  <CardTitle>{app.name}</CardTitle>
-                  <p className="mt-1 truncate font-mono text-[11px] text-ash" title={app.target}>
-                    {app.target}
-                  </p>
-                </div>
-                <Badge tone="ash">{app.kindLabel}</Badge>
-              </CardHeader>
-              <CardBody>
-                <ScanState summary={summaries[app.id]} />
-                <p className="mb-4 mt-2 text-[11px] text-ash-dim">
-                  Recommended: Dragnet · Perimeter · Tripwire
-                </p>
-                <div className="flex gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={status !== 'online'}
-                    onClick={() => onScan(app.id)}
-                  >
-                    Scan
-                  </Button>
-                  {app.isURL && (
-                    <Button variant="secondary" size="sm" onClick={() => openExternal(app.target)}>
-                      Open
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="sm" onClick={() => setRemoving(app)}>
-                    Remove
-                  </Button>
-                </div>
-                <p className="mt-3 text-[11px] text-ash-dim">
-                  {app.isURL
-                    ? 'Open jumps to the live app.'
-                    : 'Stored from the core, nothing leaves this machine.'}
-                </p>
-              </CardBody>
-            </Card>
-              </motion.div>
-            ))}
+            {shown.map((app) => {
+              const summary = summaries[app.id]
+              const open = summary ? summary.critical + summary.high : 0
+              const tone = !summary
+                ? 'ash'
+                : open > 0
+                  ? 'ember'
+                  : 'verdigris'
+              const stateLabel = !summary ? 'Not scanned' : open > 0 ? 'Needs review' : 'Clean'
+              return (
+                <motion.div
+                  key={app.id}
+                  layout
+                  exit={{ opacity: 0, scale: 0.98 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  className="min-w-0"
+                >
+                  <Card>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-[15px] font-semibold text-ivory">{app.name}</div>
+                        <p className="mt-1 truncate font-mono text-[11px] text-ash" title={app.target}>
+                          {app.target}
+                          <span className="text-ash-dim"> · {app.kindLabel}</span>
+                        </p>
+                      </div>
+                      <Badge tone={tone}>{stateLabel}</Badge>
+                    </div>
+
+                    <div className="mt-4 flex items-end justify-between gap-3">
+                      <div>
+                        <div className="font-mono text-[22px] leading-none tabular-nums text-ivory">
+                          {summary ? summary.score : '—'}
+                        </div>
+                        <div className="mt-1 text-[11px] text-ash">
+                          {summary
+                            ? open > 0
+                              ? `${open} to review · ${summary.total} findings`
+                              : `No critical findings · ${summary.total} total`
+                            : 'Never scanned'}
+                        </div>
+                      </div>
+                      <div className="text-right text-[11px] text-ash-dim">
+                        {summary ? `Scanned ${ago(summary.scannedAt)}` : 'No scan yet'}
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex items-center gap-2">
+                      {open > 0 ? (
+                        <Button variant="primary" size="sm" onClick={() => onReview(app.id)}>
+                          Review {open}
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={scanningId === app.id}
+                          disabled={status !== 'online'}
+                          onClick={() => void scan(app)}
+                        >
+                          {summary ? 'Re-scan' : 'Scan'}
+                        </Button>
+                      )}
+                      {app.isURL && (
+                        <Button variant="secondary" size="sm" onClick={() => openExternal(app.target)}>
+                          Open
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="sm" onClick={() => setRemoving(app)}>
+                        Remove
+                      </Button>
+                    </div>
+                  </Card>
+                </motion.div>
+              )
+            })}
           </AnimatePresence>
         </div>
       )}
@@ -211,7 +320,7 @@ export function Apps({
           <span>{undo.name} removed</span>
           <button
             type="button"
-            className="rounded text-[13px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+            className="min-h-6 rounded px-1 text-[13px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
             onClick={() => {
               if (undoTimer.current) window.clearTimeout(undoTimer.current)
               onRestore(undo)
@@ -226,8 +335,13 @@ export function Apps({
   )
 }
 
-
-type ScanSummary = { score: number; scannedAt: string; critical: number; high: number }
+type ScanSummary = {
+  score: number
+  scannedAt: string
+  critical: number
+  high: number
+  total: number
+}
 
 /** How long ago a scan ran, in the smallest useful unit. */
 function ago(iso: string): string {
@@ -239,27 +353,4 @@ function ago(iso: string): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
-}
-
-function ScanState({ summary }: { summary: ScanSummary | null | undefined }) {
-  if (summary === null) {
-    return <p className="text-[11px] text-ash-dim">Never scanned</p>
-  }
-  if (summary === undefined) {
-    return <p className="text-[11px] text-ash-dim">Checking last scan…</p>
-  }
-  const open = summary.critical + summary.high
-  return (
-    <p className="flex items-center gap-2 text-[11px] text-ash">
-      <span
-        aria-hidden
-        className={cn(
-          'size-1.5 rounded-full',
-          summary.critical > 0 ? 'bg-ember' : summary.high > 0 ? 'bg-ember/70' : 'bg-ash/40',
-        )}
-      />
-      {open > 0 ? `${open} to review` : 'No critical findings'}
-      <span className="text-ash-dim">· score {summary.score} · scanned {ago(summary.scannedAt)}</span>
-    </p>
-  )
 }

@@ -22,7 +22,7 @@ const LEVEL_TONES = [
   'border-seam text-ash',
   'border-gold/60 text-gold',
   'border-ember/70 text-ember',
-  'border-ember bg-ember text-void',
+  'border-ember text-ember',
 ] as const
 
 // FEED_KINDS are the event kinds the Monitor shows in its live feed.
@@ -225,10 +225,17 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
         </dl>
       </div>
 
+      {config && (
+        <p className="text-[11px] text-ash-dim">
+          Suspicious ≥ {config.thresholds[0].toFixed(2)} · Agent ≥ {config.thresholds[1].toFixed(2)} ·
+          Tarpit ≥ {config.thresholds[2].toFixed(2)}
+        </p>
+      )}
+
       {offline && (
         <p
           role="status"
-          className="rounded-md bg-basalt px-4 py-2 font-mono text-[12px] text-ember ring-1 ring-inset ring-ember/40"
+          className="rounded-md bg-basalt px-4 py-2 font-mono text-[12px] text-ash"
         >
           Perimeter offline — start it with make dev
         </p>
@@ -266,7 +273,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
                     aria-hidden
                     className={cn(
                       'relative h-4 w-7 shrink-0 rounded-full transition-colors',
-                      on ? 'bg-gold' : 'bg-seam',
+                      on ? 'bg-gold' : 'bg-ash/50 ring-1 ring-ash/40',
                     )}
                   >
                     <span
@@ -293,7 +300,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
             <button
               type="button"
               onClick={onOpenMaze}
-              className="rounded text-[11px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+              className="min-h-6 rounded px-1 text-[11px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
             >
               Open Maze
             </button>
@@ -324,31 +331,31 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
               return (
                 <tr
                   key={s.id}
-                  className="transition-colors hover:bg-raised/40"
+                  className="transition-colors even:bg-white/[0.015] hover:bg-raised/40"
                 >
-                  <td className="whitespace-nowrap px-4 py-2">
+                  <td className="whitespace-nowrap px-4 py-1.5">
                     <button
                       type="button"
                       onClick={() => setDetail(s)}
-                      className="rounded font-mono text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                      className="min-h-6 rounded px-1 font-mono text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
                     >
                       {s.id}
                     </button>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-2">
-                    <span className="mr-2.5 font-mono tabular-nums text-ivory">
+                  <td className="whitespace-nowrap px-4 py-1.5">
+                    <span className={cn('mr-2.5 font-mono tabular-nums', alert ? 'text-ember' : s.level === 1 ? 'text-gold' : 'text-ivory')}>
                       {s.risk.toFixed(2)}
                     </span>
                     <Sparkline history={s.history} alert={alert} />
                   </td>
-                  <td className="px-4 py-2">
+                  <td className="px-4 py-1.5">
                     <Badge className={LEVEL_TONES[level]}>{LEVEL_LABELS[level]}</Badge>
                   </td>
-                  <td className="px-4 py-2 font-mono tabular-nums text-ivory">{s.requests}</td>
-                  <td className="px-4 py-2 font-mono tabular-nums text-ivory">
+                  <td className="px-4 py-1.5 font-mono tabular-nums text-ivory">{s.requests}</td>
+                  <td className="px-4 py-1.5 font-mono tabular-nums text-ivory">
                     {fmtSeconds(s.latency_ms)}
                   </td>
-                  <td className="max-w-[42ch] truncate px-4 py-2 text-ash">{s.reason || '—'}</td>
+                  <td className="max-w-[42ch] truncate px-4 py-1.5 text-ash" title={s.reason || undefined}>{s.reason || '—'}</td>
                 </tr>
               )
             })}
