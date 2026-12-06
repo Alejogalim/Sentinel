@@ -874,7 +874,7 @@ function StagePrimer() {
     },
     {
       n: '3',
-      dot: 'bg-ember',
+      dot: 'bg-gold-bright',
       title: 'Decoy files',
       audience: 'flagged sessions only',
       body: 'A session that already misbehaved finds fake routes and rows carrying a canary. Nothing destructive, nothing hidden from a person reading the same page.',
@@ -944,7 +944,7 @@ function Absorbed({ stats }: { stats: MazeStats }) {
     cells.push({
       value: agents,
       label: 'agent requests',
-      dot: 'bg-gold',
+      dot: 'bg-ash',
       body: 'Every request the core has counted from an agent session.',
     })
   }
@@ -952,7 +952,7 @@ function Absorbed({ stats }: { stats: MazeStats }) {
     cells.push({
       value: humans,
       label: 'human requests',
-      dot: 'bg-ash',
+      dot: 'bg-ash-dim',
       body: 'A person is never served a decoy — only a session that already misbehaved is.',
     })
   }
