@@ -383,10 +383,12 @@ export function Dragnet({
                           aria-pressed={active}
                           onClick={() => setSeverityFilter(sev)}
                           className={cn(
-                            'rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide transition-colors',
+                            'btn-fill rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide',
+                            '[--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)]',
+                            '[--btn-hover-color:var(--color-gold-bright)]',
                             active
                               ? 'border-gold/60 bg-raised text-ivory'
-                              : 'border-seam text-ash hover:text-ivory',
+                              : 'border-seam text-ash',
                           )}
                         >
                           {sev}
