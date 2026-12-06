@@ -238,11 +238,13 @@ export function Dragnet({
     }
     if (expanded === f.id) {
       setClosing(f.id)
+      // Fallback only: the animation's own end event unmounts the row, so a
+      // slow frame can never cut the slide short.
       closeTimer.current = window.setTimeout(() => {
         setExpanded(null)
         setClosing(null)
         closeTimer.current = undefined
-      }, 180)
+      }, 400)
       return
     }
     setClosing(null)
@@ -680,14 +682,24 @@ export function Dragnet({
                                         <tr id={`finding-${f.id}`} className="bg-void/40">
                                           <td colSpan={4} className="p-0">
                                             <div
+                                              onAnimationEnd={() => {
+                                                if (closing !== f.id) return
+                                                if (closeTimer.current) {
+                                                  window.clearTimeout(closeTimer.current)
+                                                  closeTimer.current = undefined
+                                                }
+                                                setExpanded(null)
+                                                setClosing(null)
+                                              }}
                                               className={cn(
                                                 'grid grid-rows-[1fr] overflow-hidden',
                                                 isOpen
-                                                  ? '[animation:detail-open_180ms_cubic-bezier(0.23,1,0.32,1)]'
-                                                  : '[animation:detail-close_180ms_cubic-bezier(0.23,1,0.32,1)_forwards]',
+                                                  ? '[animation:detail-open_170ms_cubic-bezier(0.23,1,0.32,1)]'
+                                                  : '[animation:detail-close_160ms_cubic-bezier(0.45,0,0.9,1)_forwards]',
                                               )}
                                             >
-                                              <div className="min-h-0 px-4 py-4">
+                                              <div className="min-h-0">
+                                                <div className="px-4 py-4">
                                             <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
                                               {f.evidence}
                                             </p>
@@ -747,6 +759,7 @@ export function Dragnet({
                                                 </div>
                                               )
                                             )}
+                                                </div>
                                               </div>
                                             </div>
                                           </td>
