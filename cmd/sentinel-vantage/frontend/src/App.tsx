@@ -5,6 +5,7 @@ import {
   KeyRound,
   LayoutGrid,
   Moon,
+  Plus,
   Radar,
   Route,
   Rows3,
@@ -262,8 +263,14 @@ function Shell({
             <BrandToggle brand={brand} onChange={changeBrand} />
             <ModeToggle mode={mode} onChange={changeMode} />
             {!inSetup && (
-              <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
-                Add app
+              <Button
+                variant="primary"
+                size="icon"
+                aria-label="Add app"
+                title="Add app"
+                onClick={() => setAddOpen(true)}
+              >
+                <Plus />
               </Button>
             )}
           </div>
