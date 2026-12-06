@@ -263,18 +263,26 @@ export function AsciiRain() {
       raf = 0
     }
     const onVisibility = () => (document.hidden ? stop() : start())
+    // Sentinel gold and Vantage red: the static layer is painted once, so a
+    // brand switch has to repaint it.
+    const onBrand = () => {
+      gold = readGold()
+      starLayer = buildStarLayer(width, height, Math.min(window.devicePixelRatio || 1, MAX_DPR), gold)
+    }
 
     const observer = new ResizeObserver(resize)
     observer.observe(canvas)
     resize()
 
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('sentinel:brand', onBrand)
     start()
 
     return () => {
       stop()
       observer.disconnect()
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('sentinel:brand', onBrand)
     }
   }, [])
 

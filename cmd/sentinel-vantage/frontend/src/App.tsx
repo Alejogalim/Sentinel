@@ -19,6 +19,7 @@ import { AddAppDialog } from './components/AddAppDialog'
 import { AsciiRain } from './components/AsciiRain'
 import { Button } from './components/ui/button'
 import lockup from './Logo/sentinel-lockup.png'
+import vantageLockup from './Logo/vantage-lockup.png'
 import { Apps } from './screens/Apps'
 import { Carbon } from './screens/Carbon'
 import { Dragnet } from './screens/Dragnet'
@@ -39,6 +40,8 @@ import { useEvents } from './lib/useEvents'
 import { cn } from './lib/utils'
 
 type Mode = 'simple' | 'advanced'
+/** Two products, one window: Sentinel defends (gold), Vantage attacks (red). */
+type Brand = 'sentinel' | 'vantage'
 type ScreenId =
   | 'apps'
   | 'vantage'
@@ -61,7 +64,7 @@ type NavItem = {
 
 const nav: NavItem[] = [
   { id: 'apps', label: 'Apps', icon: LayoutGrid },
-  { id: 'vantage', label: 'Vantage', icon: Crosshair },
+  { id: 'vantage', label: 'Attack simulation', icon: Crosshair },
   { id: 'dragnet', label: 'Dragnet', icon: ScanSearch },
   { id: 'perimeter', label: 'Perimeter', icon: Radar },
   { id: 'tripwire', label: 'Tripwire', icon: Waypoints },
@@ -84,6 +87,9 @@ const simpleScreens: ScreenId[] = [
   'witness',
   'overclock',
 ]
+
+/** Vantage is the attack product: the app list and the simulator. */
+const vantageNav: ScreenId[] = ['apps', 'vantage']
 
 export default function App() {
   const core = useCore()
@@ -128,6 +134,13 @@ function Shell({
       return 'simple'
     }
   })
+  const [brand, setBrand] = useState<Brand>(() => {
+    try {
+      return localStorage.getItem('sentinel.brand.v1') === 'vantage' ? 'vantage' : 'sentinel'
+    } catch {
+      return 'sentinel'
+    }
+  })
   const [screen, setScreen] = useState<ScreenId>('apps')
   const [addOpen, setAddOpen] = useState(false)
   /** Simple mode opens on the three-step setup until it has been finished or skipped. */
@@ -141,8 +154,13 @@ function Shell({
   }, [screen])
 
   const visible = useMemo(
-    () => nav.filter((n) => mode === 'advanced' || simpleScreens.includes(n.id)),
-    [mode],
+    () =>
+      nav.filter(
+        (n) =>
+          (mode === 'advanced' || simpleScreens.includes(n.id)) &&
+          (brand === 'vantage' ? vantageNav.includes(n.id) : n.id !== 'vantage'),
+      ),
+    [mode, brand],
   )
   const title = screen === 'settings' ? 'Settings' : nav.find((n) => n.id === screen)?.label ?? 'Settings'
   const showApps = screen !== 'apps' && screen !== 'settings'
@@ -161,6 +179,22 @@ function Shell({
       setWizardDone(true)
     }
   }
+
+  function changeBrand(next: Brand) {
+    setBrand(next)
+    try {
+      localStorage.setItem('sentinel.brand.v1', next)
+    } catch {
+      /* storage disabled: the session keeps the brand in memory */
+    }
+    // Land on the product's own screen, so the switch is visible immediately.
+    setScreen(next === 'vantage' ? 'vantage' : 'apps')
+  }
+
+  // The canvas reads --color-gold when it paints; tell it the accent moved.
+  useEffect(() => {
+    window.dispatchEvent(new Event('sentinel:brand'))
+  }, [brand])
 
   function finishSetup() {
     markWizardCompleted()
@@ -182,7 +216,7 @@ function Shell({
   }
 
   return (
-    <div className="relative min-h-screen text-ivory">
+    <div className="relative min-h-screen text-ivory" data-brand={brand}>
       <AsciiRain />
       <a
         href="#main"
@@ -193,7 +227,11 @@ function Shell({
 
       <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
         <header className="sticky top-0 z-30 flex flex-wrap items-center gap-x-7 gap-y-4 bg-void py-5">
-          <img src={lockup} alt="Sentinel" className="h-8 w-auto shrink-0" />
+          <img
+            src={brand === 'vantage' ? vantageLockup : lockup}
+            alt={brand === 'vantage' ? 'Vantage' : 'Sentinel'}
+            className="h-8 w-auto shrink-0"
+          />
 
           <nav
             className="flex flex-1 flex-wrap items-center justify-center gap-0.5"
@@ -221,6 +259,7 @@ function Shell({
                 offline
               </span>
             )}
+            <BrandToggle brand={brand} onChange={changeBrand} />
             <ModeToggle mode={mode} onChange={changeMode} />
             {!inSetup && (
               <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
@@ -337,6 +376,32 @@ function Shell({
       </div>
 
       <AddAppDialog open={addOpen} onOpenChange={setAddOpen} onAdd={addApp} />
+    </div>
+  )
+}
+
+function BrandToggle({ brand, onChange }: { brand: Brand; onChange: (b: Brand) => void }) {
+  return (
+    <div className="flex border border-seam p-0.5" role="tablist" aria-label="Product">
+      {(['sentinel', 'vantage'] as Brand[]).map((b) => (
+        <button
+          key={b}
+          type="button"
+          role="tab"
+          aria-selected={brand === b}
+          onClick={() => onChange(b)}
+          className={cn(
+            'flex items-center gap-1.5 px-2.5 py-1 text-xs capitalize',
+            brand === b ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
+          )}
+        >
+          <span
+            aria-hidden
+            className={cn('size-1.5 rounded-full', brand === b ? 'bg-gold' : 'bg-ash/40')}
+          />
+          {b}
+        </button>
+      ))}
     </div>
   )
 }
