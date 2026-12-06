@@ -170,7 +170,7 @@ POST   /api/license { token }             -> same; 422 on expired/tampered/malfo
 DELETE /api/license                      -> same, Free
 // app = { id, name, kind:"web|desktop", root?, url?, created }
 // canary = { value, kind:"function|field|endpoint|sku", where, created }
-//   value is shaped like the app's own naming (resolveTenantLedgerAliasV7, BM-7741-Q); where is the
+//   value is shaped like the app's own naming (a function name, a field, a route, a SKU code); where is the
 //   file or route the patch plants it in. Canaries live only in SQLite, never in a committed file.
 // report = { target, kind:"url|folder", score, findings[], scannedAt, files, bytes, duration, notes? }
 ```
@@ -189,7 +189,7 @@ func Decode(in io.Reader, canaries []string, ledger string) (Decoded, error)   /
 func DecodePath(p string, canaries []string, ledger string) (Decoded, error)   // file or folder walk
 // Decoded = { hits:[Hit], sessions:[SessionMatch], candidates?:[SessionMatch], skipped?:[string] }
 // Hit = { canary, kind, mark?, where }  // where is "input" or "file:line"; mark is 8 chars [A-Z2-7]
-// SessionMatch = { session, evidence[], firstSeen? }  // "mark BM-7741-Q-K3PZ8XYW", "key order of {..} records";
+// SessionMatch = { session, evidence[], firstSeen? }  // "mark <canary>-<8-char watermark>", "key order of {..} records";
 //   firstSeen is the session's earliest ledger line, RFC 3339 (the Lineup report cites it)
 // Key-order evidence needs >= 6 keys, exactly one ledger session and a non-sorted order; anything
 // else is a candidate. A replaced canary set stays in the store retired, so old marks still decode.
@@ -229,6 +229,43 @@ GET  /api/lineup/export?id=     -> application/zip evidence pack
 // screens the two sides share.
 // CLI: sentinel-vantage lineup run --app <id|name> (--url <u> | --root <dir>) [--original <u>] [--ai]
 //        [--export <file.zip>]
+```
+
+```jsonc
+// Nightscope — the clone radar (m4). The sweep runs in Nucleus (:7700, loopback for these
+// routes); the core reads the shared store and proxies only what needs the scheduler.
+// Core routes (127.0.0.1:7710)
+GET  /api/nightscope/hits?appId=&limit=   -> [ hit ]        // canary hits first, newest first
+GET  /api/nightscope/runs?appId=&limit=   -> [ run ]
+GET  /api/nightscope/status               -> { sources, apps:[{appId,app,lastRun?,due}], intervalHours }
+                                             // relayed from Nucleus; 502 when it is down
+POST /api/nightscope/run    { appId }     -> RunResult (synchronous; 502 when Nucleus is down)
+GET  /api/nightscope/settings             -> settings view (the webhook URL is never returned)
+PUT  /api/nightscope/settings { webhookURL?, clearWebhook?, ignoreRepos?, sources?, intervalHours? }
+                                             // an empty webhookURL keeps the stored one; a new URL
+                                             // must be http(s); intervalHours >= 1
+POST /api/nightscope/test-webhook         -> { ok, webhookHost } (409: no webhook configured)
+POST /api/nightscope/open-in-lineup { hitId } -> { suspect:{root?,url?} }
+                                             // GitHub hit: shallow clone into
+                                             // ~/.local/share/sentinel/nightscope/clones/<owner>__<repo>,
+                                             // refreshed if present; other sources answer their url
+// Nucleus routes — loopback only
+POST /nightscope/run    { appId }  -> RunResult
+GET  /nightscope/status            -> { sources, apps, intervalHours }
+// hit = { id, appId, source:"github|itunes|web", kind:"canary|lookalike", canary?, url, title?,
+//         repo?, path?, snippet?, score?, firstSeen, lastSeen }
+// run = { id, appId, started, finished, status:"ok|partial|error", error?, newHits, totalHits,
+//         sources:[{name, enabled, reason?, hits, error?}] }
+// RunResult = run + { app, hits:[hit], notified, notifyError? }
+// settings view = { webhookHost, hasWebhook, ignoreRepos[], sources[], intervalHours }
+// A hit is unique per (app, source, url, canary): a repo that keeps a mark is bumped, not
+// re-alerted, and the webhook is posted only for hits a run added. Discord gets {content, embeds},
+// Slack {text}, chosen from the URL host. Sweeps run every `intervalHours` (default 6), one app at
+// a time; the scheduler checks every 5 minutes.
+// Env: SENTINEL_GITHUB_TOKEN or GITHUB_TOKEN (code search; no token = source disabled with a reason),
+//      SENTINEL_BRAVE_KEY (web search; absent = source disabled), SENTINEL_NUCLEUS_URL
+//      (default http://127.0.0.1:7700).
+// CLI: sentinel-vantage nightscope run --app <id|name>  prints RunResult JSON
 ```
 
 ```go
@@ -343,7 +380,7 @@ tripwire:
 // Witness bundle — <app>.witness.json
 { "v": 1, "subject": { "kind": "folder|url", "name": "tradequote",
     "files": [{ "path": "...", "sha256": "..." }], "screenshots": [{ "name": "...", "sha256": "..." }] },
-  "canaries": ["resolveTenantLedgerAliasV7", "SKU BM-7741-Q"],
+  "canaries": ["<function canary>", "<sku canary>"],
   "created": "...", "digest": "sha256 of RFC 8785 canonical subject+canaries",
   "tsa": { "url": "https://freetsa.org/tsr", "token": "base64" },
   "rekor": { "uuid": "...", "logIndex": 0, "inclusionProof": {} } }

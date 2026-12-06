@@ -30,6 +30,21 @@ import { cn } from '../lib/utils'
 
 type Problem = { message: string; hint: string; unavailable: boolean }
 
+/**
+ * A suspect another screen hands to Lineup, plus the app it was found against.
+ * Nightscope's "Open in Lineup" clones a repo and lands here: the module-level
+ * box avoids routing state through App, and it is consumed by the mount that
+ * follows the hand-off.
+ */
+type LineupPrefill = { appId?: number } & LineupSuspect
+
+let pendingPrefill: LineupPrefill | null = null
+
+/** prefillLineupSuspect hands Lineup a target; the next mount consumes it. */
+export function prefillLineupSuspect(prefill: LineupPrefill) {
+  pendingPrefill = prefill
+}
+
 type SuspectKind = 'url' | 'folder'
 
 /**
@@ -255,9 +270,17 @@ function AiJudgeToggle({
 }
 
 export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
-  const [kind, setKind] = useState<SuspectKind>('url')
-  const [target, setTarget] = useState('')
+  /**
+   * State, not a read with a side effect: React may run a render twice
+   * (StrictMode) and a take-once accessor would hand the second pass nothing.
+   * The effect clears the box after this mount has taken it.
+   */
+  const [prefill] = useState(pendingPrefill)
+  const [selected, setSelected] = useState<number | null>(
+    () => prefill?.appId ?? apps[0]?.id ?? null,
+  )
+  const [kind, setKind] = useState<SuspectKind>(() => (prefill?.root ? 'folder' : 'url'))
+  const [target, setTarget] = useState(() => prefill?.root ?? prefill?.url ?? '')
   /** The original's live address, for an app stored as a folder with no url. */
   const [originalUrl, setOriginalUrl] = useState('')
   /** A suspect folder's running address: the core needs it to capture. */
@@ -288,6 +311,10 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
   /** The app on screen, so an answer for a previous app is never shown as this one's. */
   const selectedRef = useRef<number | null>(selected)
   const listSeq = useRef(0)
+
+  useEffect(() => {
+    pendingPrefill = null
+  }, [])
 
   useEffect(() => {
     if (selected === null && apps.length > 0) setSelected(apps[0].id)

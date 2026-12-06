@@ -38,6 +38,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "lineup" {
 		os.Exit(runLineupCLI(os.Args[2:]))
 	}
+	// `sentinel-vantage nightscope run --app ...` sweeps once in this process,
+	// which is how the pass test can be run from a shell.
+	if len(os.Args) > 1 && os.Args[1] == "nightscope" {
+		os.Exit(runNightscopeCLI(os.Args[2:]))
+	}
 	// `sentinel-vantage core` serves the same API and the same built UI as the
 	// window, with no window: the screens are designed to work in a Chromium tab
 	// too, and the e2e harness needs the core without a desktop session.

@@ -95,28 +95,58 @@ func migrate(db *sql.DB) error {
 	}
 
 	for i, name := range names {
-		if i < version {
-			continue
-		}
 		body, err := migrations.ReadFile(migrationsDir + "/" + name)
 		if err != nil {
 			return fmt.Errorf("store: read migration %s: %w", name, err)
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("store: begin %s: %w", name, err)
+		if err := applyMigration(db, i, name, string(body)); err != nil {
+			return err
 		}
-		if _, err := tx.Exec(string(body)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("store: apply %s: %w", name, err)
-		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("store: record %s: %w", name, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("store: commit %s: %w", name, err)
-		}
+	}
+	return nil
+}
+
+// applyMigration applies one file on its own connection under BEGIN IMMEDIATE,
+// re-reading user_version inside the write lock.
+//
+// The re-read is what makes two processes starting together (the core and
+// Nucleus) safe: both would otherwise see the old version, both would try to
+// apply the same file, and the loser would fail on a table that already exists.
+// With the lock held first, the second one sees the new version and skips.
+func applyMigration(db *sql.DB, index int, name, body string) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: conn for %s: %w", name, err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("store: begin %s: %w", name, err)
+	}
+	rollback := func() { _, _ = conn.ExecContext(ctx, "ROLLBACK") }
+
+	var current int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		rollback()
+		return fmt.Errorf("store: read user_version in %s: %w", name, err)
+	}
+	if index < current {
+		// Another process applied it while this one waited for the lock.
+		rollback()
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, body); err != nil {
+		rollback()
+		return fmt.Errorf("store: apply %s: %w", name, err)
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", index+1)); err != nil {
+		rollback()
+		return fmt.Errorf("store: record %s: %w", name, err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		rollback()
+		return fmt.Errorf("store: commit %s: %w", name, err)
 	}
 	return nil
 }

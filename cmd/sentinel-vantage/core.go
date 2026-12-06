@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/lineup"
 	"github.com/Alejogalim/sentinel/internal/maze"
+	"github.com/Alejogalim/sentinel/internal/nightscope"
 	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
@@ -1545,6 +1547,342 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fmt.Sprintf("lineup-evidence-%d.zip", id)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(pack)
+	})
+
+	// ---- Nightscope ----
+	// The radar runs in Nucleus, not here: it sweeps on a schedule and one
+	// scheduler is enough. The core reads the hits and runs from the shared
+	// store (so the screen works with Nucleus down) and proxies only "run now"
+	// and "test webhook", which need Nucleus' network.
+	nucleusURL := func() *url.URL {
+		raw := strings.TrimSpace(os.Getenv("SENTINEL_NUCLEUS_URL"))
+		if raw == "" {
+			raw = defaultNucleusURL
+		}
+		target, err := url.Parse(raw)
+		if err != nil || target.Scheme == "" || target.Host == "" {
+			target, _ = url.Parse(defaultNucleusURL)
+		}
+		return target
+	}
+
+	// nightscopeSettings is the stored configuration with defaults applied.
+	nightscopeSettings := func(ctx context.Context) (nightscope.Settings, error) {
+		return nightscope.LoadSettings(ctx, st)
+	}
+
+	mux.HandleFunc("GET /api/nightscope/hits", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		hits, err := st.ListNightscopeHits(r.Context(), id, limit)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, hits)
+	})
+
+	mux.HandleFunc("GET /api/nightscope/runs", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		runs, err := st.ListNightscopeRuns(r.Context(), id, limit)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, runs)
+	})
+
+	// nightscopeStatus relays Nucleus' own view: which sources are enabled and
+	// why not, plus each app's last run. The core could derive most of it, but
+	// the answer must agree with the process that actually sweeps.
+	mux.HandleFunc("GET /api/nightscope/status", func(w http.ResponseWriter, r *http.Request) {
+		u := *nucleusURL()
+		u.Path = "/nightscope/status"
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Errorf("nucleus offline: %w", err))
+			return
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		if res.StatusCode != http.StatusOK {
+			writeError(w, http.StatusBadGateway, errors.New(oneLineJSON(body)))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	})
+
+	mux.HandleFunc("POST /api/nightscope/run", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if body.AppID == 0 {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		target, err := st.GetApp(r.Context(), body.AppID)
+		if err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return
+		}
+
+		u := *nucleusURL()
+		u.Path = "/nightscope/run"
+		payload, _ := json.Marshal(map[string]int64{"appId": body.AppID})
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, u.String(), bytes.NewReader(payload))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		// The sweep itself is bounded in Nucleus; this only has to outlast a
+		// slow source set, so it sits just above Nucleus' own limit.
+		res, err := (&http.Client{Timeout: 6 * time.Minute}).Do(req)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Errorf("Nucleus is offline, so nothing was searched: %w", err))
+			return
+		}
+		defer res.Body.Close()
+		bodyBytes, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		if res.StatusCode != http.StatusOK {
+			writeError(w, http.StatusBadGateway, errors.New(oneLineJSON(bodyBytes)))
+			return
+		}
+		var result nightscope.RunResult
+		if err := json.Unmarshal(bodyBytes, &result); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Errorf("unreadable answer from Nucleus: %w", err))
+			return
+		}
+		if len(result.Hits) > 0 {
+			// A canary hit is a mark off this app, which is as close to a
+			// confirmed copy as the radar gets; a lookalike is a lead. Risk says
+			// which one the stream is reporting.
+			risk := 0.5
+			for _, h := range result.Hits {
+				if h.Kind == nightscope.KindCanary {
+					risk = 1
+				}
+			}
+			bus.Publish(events.Event{
+				TS:      time.Now().UTC(),
+				Session: "nightscope",
+				Kind:    events.KindScore,
+				Path:    firstNonEmpty(result.Hits[0].URL),
+				Risk:    risk,
+				Reason:  fmt.Sprintf("nightscope: %s run %d found %d new hit(s)", target.Name, result.RunID, len(result.Hits)),
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bodyBytes)
+	})
+
+	// nightscopeView is what GET/PUT /api/nightscope/settings answer. The
+	// webhook URL is a credential, so it is never returned: the screen gets
+	// whether one is set and the host it points at.
+	type nightscopeView struct {
+		WebhookHost   string   `json:"webhookHost"`
+		HasWebhook    bool     `json:"hasWebhook"`
+		IgnoreRepos   []string `json:"ignoreRepos"`
+		OwnListings   []string `json:"ownListings"`
+		Sources       []string `json:"sources"`
+		IntervalHours int      `json:"intervalHours"`
+	}
+	renderNightscope := func(set nightscope.Settings) nightscopeView {
+		return nightscopeView{
+			WebhookHost:   nightscope.MaskWebhookURL(set.WebhookURL),
+			HasWebhook:    strings.TrimSpace(set.WebhookURL) != "",
+			IgnoreRepos:   set.IgnoreRepos,
+			OwnListings:   set.OwnListings,
+			Sources:       set.Enabled,
+			IntervalHours: set.IntervalHours,
+		}
+	}
+
+	mux.HandleFunc("GET /api/nightscope/settings", func(w http.ResponseWriter, r *http.Request) {
+		set, err := nightscopeSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, renderNightscope(set))
+	})
+
+	mux.HandleFunc("PUT /api/nightscope/settings", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+		var body struct {
+			// WebhookURL is write-only: absent or empty keeps the stored value,
+			// because the screen never has the old one to send back. To clear
+			// it, send the clear flag.
+			WebhookURL    string    `json:"webhookURL"`
+			ClearWebhook  bool      `json:"clearWebhook"`
+			IgnoreRepos   *[]string `json:"ignoreRepos"`
+			OwnListings   *[]string `json:"ownListings"`
+			Sources       *[]string `json:"sources"`
+			IntervalHours *int      `json:"intervalHours"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		current, err := nightscopeSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		next := nightscope.Settings{
+			WebhookURL:    current.WebhookURL,
+			IgnoreRepos:   current.IgnoreRepos,
+			OwnListings:   current.OwnListings,
+			Enabled:       current.Enabled,
+			IntervalHours: current.IntervalHours,
+		}
+		switch {
+		case body.ClearWebhook:
+			next.WebhookURL = ""
+		case strings.TrimSpace(body.WebhookURL) != "":
+			if err := validWebhookURL(body.WebhookURL); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			next.WebhookURL = strings.TrimSpace(body.WebhookURL)
+		}
+		if body.IgnoreRepos != nil {
+			for _, repo := range *body.IgnoreRepos {
+				if err := validRepoName(repo); err != nil {
+					writeError(w, http.StatusBadRequest, err)
+					return
+				}
+			}
+			next.IgnoreRepos = *body.IgnoreRepos
+		}
+		if body.OwnListings != nil {
+			next.OwnListings = *body.OwnListings
+		}
+		if body.Sources != nil {
+			// A source name is a contract, not a label: an unknown one would be
+			// stored and never match a source, so it is refused here. An empty
+			// list would fall back to the defaults on read, which is not what
+			// "disable everything" means.
+			if len(*body.Sources) == 0 {
+				writeError(w, http.StatusBadRequest, errors.New("keep at least one source enabled"))
+				return
+			}
+			for _, name := range *body.Sources {
+				switch name {
+				case nightscope.SourceGitHub, nightscope.SourceITunes, nightscope.SourceWeb:
+				default:
+					writeError(w, http.StatusBadRequest, fmt.Errorf("unknown source %q", name))
+					return
+				}
+			}
+			next.Enabled = *body.Sources
+		}
+		if body.IntervalHours != nil {
+			if *body.IntervalHours < 1 || *body.IntervalHours > nightscope.MaxIntervalHours {
+				writeError(w, http.StatusBadRequest, fmt.Errorf(
+					"intervalHours must be between 1 and %d", nightscope.MaxIntervalHours))
+				return
+			}
+			next.IntervalHours = *body.IntervalHours
+		}
+		if err := st.SaveNightscopeSettings(r.Context(), store.NightscopeSettings{
+			WebhookURL:    next.WebhookURL,
+			IgnoreRepos:   nightscope.JoinList(next.IgnoreRepos),
+			OwnListings:   nightscope.JoinList(next.OwnListings),
+			Sources:       nightscope.JoinList(next.Enabled),
+			IntervalHours: next.IntervalHours,
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		stored, err := nightscopeSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, renderNightscope(stored))
+	})
+
+	mux.HandleFunc("POST /api/nightscope/test-webhook", func(w http.ResponseWriter, r *http.Request) {
+		set, err := nightscopeSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if strings.TrimSpace(set.WebhookURL) == "" {
+			writeError(w, http.StatusConflict, nightscope.ErrNoWebhook)
+			return
+		}
+		appName := "Sentinel"
+		if apps, err := st.ListApps(r.Context()); err == nil && len(apps) > 0 {
+			appName = apps[0].Name
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		n := nightscope.NewWebhook(set.WebhookURL)
+		if err := n.NotifyText(ctx, fmt.Sprintf("Nightscope test alert for %s — delivery works.", appName)); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "webhookHost": nightscope.MaskWebhookURL(set.WebhookURL)})
+	})
+
+	// openInLineup clones a GitHub hit shallowly and answers the suspect
+	// Lineup takes: a folder for a repo, a URL for anything else.
+	mux.HandleFunc("POST /api/nightscope/open-in-lineup", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+		var body struct {
+			HitID int64 `json:"hitId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		hit, err := st.GetNightscopeHit(r.Context(), body.HitID)
+		if err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return
+		}
+		if hit.Source != nightscope.SourceGitHub || strings.TrimSpace(hit.Repo) == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"suspect": map[string]string{"url": hit.URL}})
+			return
+		}
+		root, err := cloneSuspect(r.Context(), hit.Repo)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"suspect": map[string]string{"root": root}})
 	})
 
 	mux.Handle("/", uiHandler{ui: ui})

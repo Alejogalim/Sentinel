@@ -22,7 +22,7 @@ func postLicense(t *testing.T, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/license", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	routes().ServeHTTP(rec, req)
+	routes(nil, nil).ServeHTTP(rec, req)
 	return rec
 }
 
@@ -160,7 +160,7 @@ func TestIssueLicenseOversizedBody(t *testing.T) {
 
 func TestHealthzStillWorks(t *testing.T) {
 	rec := httptest.NewRecorder()
-	routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	routes(nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}

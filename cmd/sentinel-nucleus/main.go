@@ -3,17 +3,21 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/overclock"
+	"github.com/Alejogalim/sentinel/internal/store"
 )
 
 // defaultLicenseDays is how long a licence lasts when the request does not say.
@@ -144,7 +148,12 @@ func issueLicense(w http.ResponseWriter, r *http.Request) {
 
 // routes is the Nucleus mux. Tests exercise it directly, so the handlers never
 // need a live listener to be checked.
-func routes() *http.ServeMux {
+//
+// st and r may be nil: licenses need no store, and a test that only exercises
+// them should not open the operator's database. With a store, the Nightscope
+// routes are registered on r, so a "Run now" and a scheduled sweep share the one
+// lock that serialises sweeps.
+func routes(st *store.Store, r *radar) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -152,16 +161,56 @@ func routes() *http.ServeMux {
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("POST /license", issueLicense)
+	if st != nil {
+		if r == nil {
+			r = newRadar(st)
+		}
+		nightscopeRoutes(mux, r)
+	} else {
+		// Registered anyway, so a client sees "the radar is unavailable" and
+		// not "there is no radar in this build".
+		mux.HandleFunc("GET /nightscope/status", radarUnavailable)
+		mux.HandleFunc("POST /nightscope/run", radarUnavailable)
+	}
 	return mux
 }
 
 func main() {
 	listen := env("NUCLEUS_LISTEN", ":7700")
 
+	// Nucleus opens the same SQLite store the core does: the radar stores its
+	// hits where the UI reads them, and the two processes coexist because the
+	// store's DSN sets WAL and a busy timeout.
+	//
+	// A store it cannot open must not take licensing down with it: the licence
+	// endpoint needs no database, and an install whose data directory is on a
+	// full disk still has to be able to activate. The radar answers 503 instead.
+	st, err := store.Open(store.DefaultPath())
+	if err != nil {
+		log.Printf("nucleus: store unavailable, radar disabled: %v", err)
+		st = nil
+	}
+	if st != nil {
+		defer st.Close()
+	}
+
+	var r *radar
+	if st != nil {
+		r = newRadar(st)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		startScheduler(ctx, r)
+	}
+
 	log.Printf("nucleus: listening on %s", listen)
-	if err := http.ListenAndServe(listen, routes()); err != nil {
+	if err := http.ListenAndServe(listen, routes(st, r)); err != nil {
 		log.Fatalf("nucleus: %v", err)
 	}
+}
+
+// radarUnavailable answers the radar routes when Nucleus has no store.
+func radarUnavailable(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, http.StatusServiceUnavailable, errors.New("nightscope is unavailable: the store could not be opened"))
 }
 
 // writeJSON writes v as a JSON response with the given status.

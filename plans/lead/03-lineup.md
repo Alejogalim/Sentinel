@@ -70,7 +70,9 @@ capture-failure path staying inconclusive (the earlier review fix, unchanged).
     **0.6800**, a11y 0.2207, steps 2/2/4/6/64; stage 2 `deepseek/deepseek-v4.1-flash`, 2 runs,
     **16 claims kept / 9 dropped** (order-swapped matching now keeps claims).
   - Session: **`s_eb73fae708c32817`** — matches `demo/clone/data/session.txt`; mark
-    **`BM-9124-Q-PUUFZKE5`** in `data/materials.json:3027`; `firstSeen 2026-12-06T12:51:11Z`;
+    **`BM-<sku canary>-<8-char watermark>`** (the value and its suffix stay out of this public doc
+    by design; the clone fixture under `demo/clone/data/` carries the real one) in
+    `data/materials.json:3027`; `firstSeen 2026-12-06T12:51:11Z`;
     evidence = mark + key order of the 8-field material record.
 - **Unrelated** — same original vs StudyForge `http://127.0.0.1:5174`: report **id 18** (and 15),
   200 in ~11 s, **0 hits**, similarity **0.0318**, a11y Jaccard 0.0636, steps 38/64/64/64/64,

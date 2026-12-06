@@ -8,6 +8,7 @@ import { FeatureScreen } from './screens/features'
 import { Dragnet } from './screens/Dragnet'
 import { Lineup } from './screens/Lineup'
 import { Maze } from './screens/Maze'
+import { Nightscope } from './screens/Nightscope'
 import { Overclock } from './screens/Overclock'
 import { Tripwire } from './screens/Tripwire'
 import { Witness } from './screens/Witness'
@@ -230,6 +231,13 @@ export default function App() {
               {screen === 'witness' && <Witness apps={apps} status={core.status} />}
               {screen === 'tripwire' && <Tripwire apps={apps} status={core.status} />}
               {screen === 'lineup' && <Lineup apps={apps} status={core.status} />}
+              {screen === 'nightscope' && (
+                <Nightscope
+                  apps={apps}
+                  status={core.status}
+                  onOpenLineup={() => setScreen('lineup')}
+                />
+              )}
               {screen === 'perimeter' && <Monitor status={core.status} />}
               {screen === 'overclock' && <Overclock status={core.status} />}
               {screen === 'settings' && (
@@ -249,6 +257,7 @@ export default function App() {
                 screen !== 'witness' &&
                 screen !== 'tripwire' &&
                 screen !== 'lineup' &&
+                screen !== 'nightscope' &&
                 screen !== 'perimeter' &&
                 screen !== 'overclock' && <FeatureScreen screenKey={screen} />}
             </motion.div>

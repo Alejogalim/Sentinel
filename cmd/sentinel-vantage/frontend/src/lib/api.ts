@@ -399,6 +399,104 @@ export type LineupSummary = {
 }
 
 /**
+ * One Nightscope hit: a Tripwire mark found in public code (`canary`) or an
+ * app-store listing that resembles the app (`lookalike`). A canary hit is the
+ * one worth acting on, and the only one the UI tints.
+ */
+export type NightscopeHit = {
+  id: number
+  appId: number
+  source: 'github' | 'itunes' | 'web'
+  kind: 'canary' | 'lookalike'
+  canary?: string
+  url: string
+  title?: string
+  repo?: string
+  path?: string
+  snippet?: string
+  score?: number
+  firstSeen: string
+  lastSeen: string
+}
+
+/** One source's outcome for a run: why a disabled source cannot search. */
+export type NightscopeSourceStatus = {
+  name: string
+  enabled: boolean
+  reason?: string
+  hits: number
+  error?: string
+}
+
+/** What one sweep did; POST /api/nightscope/run and the CLI both return it. */
+export type NightscopeRunResult = {
+  runId: number
+  appId: number
+  app: string
+  started: string
+  finished: string
+  status: 'ok' | 'partial' | 'error'
+  error?: string
+  newHits: number
+  totalHits: number
+  hits: NightscopeHit[]
+  sources: NightscopeSourceStatus[]
+  notified: boolean
+  notifyError?: string
+}
+
+/** One stored run, as GET /api/nightscope/runs returns it. */
+export type NightscopeRun = {
+  id: number
+  appId: number
+  started: string
+  finished: string
+  status: 'ok' | 'partial' | 'error'
+  error?: string
+  newHits: number
+  totalHits: number
+  sources: NightscopeSourceStatus[]
+  notifyError?: string
+}
+
+/** GET /api/nightscope/status: what Nucleus would search, and each app's last run. */
+export type NightscopeStatus = {
+  sources: NightscopeSourceStatus[]
+  apps: { appId: number; app: string; lastRun?: NightscopeRun; due: boolean }[]
+  intervalHours: number
+}
+
+/**
+ * The settings view. The webhook URL is a credential, so the core answers
+ * whether one is set and the host it points at, never the URL.
+ */
+export type NightscopeSettings = {
+  webhookHost: string
+  hasWebhook: boolean
+  ignoreRepos: string[]
+  /** The app's own store listings (track ids or seller names). */
+  ownListings: string[]
+  sources: string[]
+  intervalHours: number
+}
+
+/**
+ * The PUT body. An empty or absent webhookURL keeps the stored one (the screen
+ * never receives it); clearWebhook removes it.
+ */
+export type NightscopeSettingsUpdate = {
+  webhookURL?: string
+  clearWebhook?: boolean
+  ignoreRepos?: string[]
+  ownListings?: string[]
+  sources?: string[]
+  intervalHours?: number
+}
+
+/** What POST /api/nightscope/open-in-lineup returns: where Lineup should look. */
+export type NightscopeSuspect = { suspect: { root?: string; url?: string } }
+
+/**
  * What GET /api/license reports. A licence is a signed token, checked with a
  * key embedded in the build: `active` is an offline answer, not a round trip to
  * Nucleus. The core names which gated features are open; the UI never infers it.
@@ -704,6 +802,41 @@ export const api = {
   // Screenshots are served by the core for one report; the <img> uses this URL.
   lineupShotURL: (id: number, name: string) =>
     `${CORE}/api/lineup/shot?id=${id}&name=${encodeURIComponent(name)}`,
+
+  // Nightscope routes are newer than the shell: a core built before them
+  // answers 404, and Nightscope.tsx says so inline instead of failing.
+  // Hits and runs come from the store, so they load with Nucleus down; only
+  // run and status need the scheduler process.
+  nightscopeHits: (appId: number, limit?: number) =>
+    request<NightscopeHit[]>(
+      `/api/nightscope/hits?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
+    ),
+  nightscopeRuns: (appId: number, limit?: number) =>
+    request<NightscopeRun[]>(
+      `/api/nightscope/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
+    ),
+  nightscopeStatus: () => request<NightscopeStatus>('/api/nightscope/status'),
+  nightscopeRun: (appId: number) =>
+    request<NightscopeRunResult>('/api/nightscope/run', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  nightscopeSettings: () => request<NightscopeSettings>('/api/nightscope/settings'),
+  nightscopeSave: (input: NightscopeSettingsUpdate) =>
+    request<NightscopeSettings>('/api/nightscope/settings', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  nightscopeTestWebhook: () =>
+    request<{ ok: boolean; webhookHost: string }>('/api/nightscope/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  nightscopeOpenInLineup: (hitId: number) =>
+    request<NightscopeSuspect>('/api/nightscope/open-in-lineup', {
+      method: 'POST',
+      body: JSON.stringify({ hitId }),
+    }),
 
   license: () => request<LicenseStatus>('/api/license'),
   // 422 means the token is expired, tampered with or malformed; the core's
