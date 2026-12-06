@@ -249,7 +249,7 @@ function Shell({
                 )}
                 {screen === 'maze' && <Maze apps={apps} status={core.status} />}
                 {screen === 'witness' && <Witness apps={apps} status={core.status} />}
-                {screen === 'perimeter' && <Monitor />}
+                {screen === 'perimeter' && <Monitor onOpenMaze={() => setScreen('maze')} />}
               {screen === 'settings' && (
                 <Settings
                   status={core.status}

@@ -33,6 +33,12 @@ const FEED_KINDS: Record<string, true> = {
   tarpit: true,
 }
 
+/** The app name the gateway's bundle belongs to, from its file name. */
+function bundleName(path: string): string {
+  const base = path.split('/').pop() ?? path
+  return base.replace(/\.bundle\.json$/i, '')
+}
+
 // clampLevel folds an out-of-range level into 0..3.
 function clampLevel(level: number): number {
   if (!Number.isFinite(level)) return 0
@@ -126,7 +132,7 @@ function Sparkline({ history, alert }: { history: number[]; alert: boolean }) {
   )
 }
 
-export function Monitor() {
+export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
   const [snapshot, setSnapshot] = useState<PerimeterSnapshot | null>(null)
   const [offline, setOffline] = useState(false)
   const [feed, setFeed] = useState<SentinelEvent[]>([])
@@ -238,7 +244,7 @@ export function Monitor() {
             {(
               [
                 ['decoy_links', 'Decoy links', 'Offer fake routes to flagged sessions'],
-                ['maze', 'Maze', 'Serve decoy content instead of the app'],
+                ['maze', 'Serve decoys', 'Serve the approved bundle to flagged sessions'],
                 ['tarpit', 'Tarpit', 'Slow the session down'],
               ] as [keyof PerimeterLadder, string, string][]
             ).map(([key, label, hint]) => {
@@ -273,6 +279,24 @@ export function Monitor() {
                 </button>
               )
             })}
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-seam/40 pt-3 text-[11px]">
+            <span className="text-ash-dim">
+              {config.maze_bundle ? (
+                <>
+                  Serving <span className="text-ivory">{bundleName(config.maze_bundle)}</span> · signed
+                </>
+              ) : (
+                <>Serving the built-in stub bundle — approve one in Maze</>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenMaze}
+              className="rounded text-[11px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+            >
+              Open Maze
+            </button>
           </div>
         </section>
       )}
