@@ -294,16 +294,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, appIds])
 
-  const autoOpened = useRef(false)
-  useEffect(() => {
-    if (autoOpened.current || bundle || loadingStored) return
-    if (status !== 'online' || bundleApps.length === 0) return
-    if (bundleApps.some((a) => a.id === selected)) return
-    autoOpened.current = true
-    setSelected(bundleApps[0].id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bundle, loadingStored, status, bundleApps, selected])
-
   const app = apps.find((a) => a.id === selected)
   const files = filesOf(bundle)
   const decoys = decoysOf(bundle)
