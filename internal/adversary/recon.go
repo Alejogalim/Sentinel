@@ -1,0 +1,504 @@
+package adversary
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	// maxBodyBytes bounds every response the simulation reads. A page bigger
+	// than this is evidence enough; the rest cannot change a finding.
+	maxBodyBytes = 2 << 20
+	// maxPages is how many same-origin pages recon walks.
+	maxPages = 15
+	// maxScripts is how many same-origin scripts recon reads for endpoints.
+	maxScripts = 6
+	// userAgent looks like a browser because a real attacker's does, and names
+	// this tool so a server operator can see what it was.
+	userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+		"Chrome/131.0.0.0 Safari/537.36 SentinelVantage/0.1"
+)
+
+// errBudget stops a run cleanly when its request allowance is spent.
+var errBudget = errors.New("request budget spent")
+
+// sim is one run's state: the two clients, the request counter and everything
+// the agents collect.
+type sim struct {
+	target Target
+	base   *url.URL
+	opts   Options
+	max    int
+
+	follow *http.Client // follows redirects: crawling
+	raw    *http.Client // does not: a redirect is an observation
+
+	requests int
+
+	rootStatus int
+	rootHeader http.Header
+	rootBody   []byte
+
+	robots    []string
+	endpoints map[string]map[string]bool // path -> param names
+
+	steps      []Step
+	findings   []Finding
+	notes      []string
+	pageBodies map[string][]byte  // crawled pages, for the deep form checks
+	samples    map[string]jsonDoc // API GETs a deep run read, for IDOR
+	protected  map[string]int     // route -> 401/403 status seen while sampling
+
+	openapiPOST []string // documented create collections that also document a delete
+
+	// summary and model are the judge's output, filled at the end of a run.
+	summary string
+	model   string
+}
+
+func newSim(t Target, opts Options) *sim {
+	max := opts.MaxRequests
+	if max <= 0 {
+		switch {
+		case opts.Intrusive:
+			max = IntrusiveMaxRequests
+		case opts.Deep:
+			max = DeepMaxRequests
+		default:
+			max = DefaultMaxRequests
+		}
+	}
+	s := &sim{
+		target:     t,
+		opts:       opts,
+		max:        max,
+		endpoints:  map[string]map[string]bool{},
+		pageBodies: map[string][]byte{},
+		samples:    map[string]jsonDoc{},
+		protected:  map[string]int{},
+	}
+	if strings.TrimSpace(t.URL) != "" {
+		if u, err := url.Parse(t.URL); err == nil {
+			s.base = u
+		}
+	}
+	s.follow = &http.Client{Timeout: 12 * time.Second}
+	s.follow.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return http.ErrUseLastResponse
+		}
+		// A redirect is a new target. Re-check it, or a loopback app could
+		// bounce the crawler onto a public host the scope guard never saw.
+		if _, err := CheckURL(req.Context(), req.URL.String(), s.opts.AllowRemote); err != nil {
+			return err
+		}
+		return nil
+	}
+	s.raw = &http.Client{Timeout: 12 * time.Second}
+	s.raw.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return s
+}
+
+// step records one agent's result and hands it to the live transcript.
+func (s *sim) step(agent, title, detail string, findings int) {
+	st := Step{Agent: agent, Title: title, Detail: detail, At: time.Now().UTC(), Findings: findings}
+	s.steps = append(s.steps, st)
+	if s.opts.OnStep != nil {
+		s.opts.OnStep(st)
+	}
+}
+
+// note records something the report should say but that is not a finding.
+func (s *sim) note(n string) { s.notes = append(s.notes, n) }
+
+// add appends a finding and returns it so a caller can adjust one field.
+func (s *sim) add(f Finding) { s.findings = append(s.findings, f) }
+
+// fetch performs one bounded GET with the given client. Every request the
+// simulation makes goes through send, so the budget is exact.
+func (s *sim) fetch(ctx context.Context, c *http.Client, method, target string, hdr map[string]string) (int, http.Header, []byte, error) {
+	return s.send(ctx, c, method, target, "", nil, hdr)
+}
+
+// send is the one place a request is built: it applies the budget, the UA, an
+// optional Host override (deep mode's host-header check) and a body.
+func (s *sim) send(ctx context.Context, c *http.Client, method, target, host string, body io.Reader, hdr map[string]string) (int, http.Header, []byte, error) {
+	if s.requests >= s.max {
+		return 0, nil, nil, errBudget
+	}
+	s.requests++
+
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	if host != "" {
+		req.Host = host
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer res.Body.Close()
+	out, err := io.ReadAll(io.LimitReader(res.Body, maxBodyBytes))
+	if err != nil {
+		return res.StatusCode, res.Header, nil, err
+	}
+	return res.StatusCode, res.Header, out, nil
+}
+
+// get follows redirects; probe does not.
+func (s *sim) get(ctx context.Context, target string) (int, http.Header, []byte, error) {
+	return s.fetch(ctx, s.follow, http.MethodGet, target, nil)
+}
+
+func (s *sim) probeGet(ctx context.Context, target string, hdr map[string]string) (int, http.Header, []byte, error) {
+	return s.fetch(ctx, s.raw, http.MethodGet, target, hdr)
+}
+
+// postJSON sends one JSON body without following a redirect: a deep check reads
+// the answer, and a 302 is itself an answer.
+func (s *sim) postJSON(ctx context.Context, target string, payload []byte) (int, http.Header, []byte, error) {
+	return s.send(ctx, s.raw, http.MethodPost, target, "", bytes.NewReader(payload),
+		map[string]string{"Content-Type": "application/json"})
+}
+
+// --- URL helpers -----------------------------------------------------------
+
+var (
+	linkRe     = regexp.MustCompile(`(?is)href\s*=\s*["']([^"'>]+)`)
+	scriptRe   = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc\s*=\s*["']([^"'>]+)`)
+	formRe     = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
+	actionRe   = regexp.MustCompile(`(?is)\baction\s*=\s*["']([^"']*)`)
+	methodRe   = regexp.MustCompile(`(?is)\bmethod\s*=\s*["']([^"']*)`)
+	inputRe    = regexp.MustCompile(`(?is)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']([^"']+)`)
+	quotedPath = regexp.MustCompile("[\"'`](/[A-Za-z0-9._~!$&'()*+,;=:@%/?{}-]{1,160})[\"'`]")
+	assetExt   = regexp.MustCompile(`(?i)\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm|pdf|zip|map)$`)
+)
+
+// resolve turns a reference into an absolute same-origin URL, dropping the
+// fragment. An empty string means "not ours" or "not a request".
+func (s *sim) resolve(ref string) string {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "#") {
+		return ""
+	}
+	low := strings.ToLower(ref)
+	for _, p := range []string{"javascript:", "mailto:", "tel:", "data:", "blob:"} {
+		if strings.HasPrefix(low, p) {
+			return ""
+		}
+	}
+	u, err := url.Parse(ref)
+	if err != nil || s.base == nil {
+		return ""
+	}
+	abs := s.base.ResolveReference(u)
+	abs.Fragment = ""
+	if abs.Scheme != "http" && abs.Scheme != "https" {
+		return ""
+	}
+	if !strings.EqualFold(abs.Scheme, s.base.Scheme) || !strings.EqualFold(abs.Host, s.base.Host) {
+		return ""
+	}
+	return abs.String()
+}
+
+// pageLike reports whether a same-origin URL is worth crawling as a page.
+func pageLike(u string) bool {
+	p, err := url.Parse(u)
+	if err != nil {
+		return false
+	}
+	if strings.HasPrefix(p.Path, "/api/") {
+		return false
+	}
+	if assetExt.MatchString(p.Path) {
+		return false
+	}
+	low := strings.ToLower(p.Path)
+	for _, bad := range []string{"/logout", "/signout", "/login?"} {
+		if strings.HasPrefix(low, bad) {
+			return false
+		}
+	}
+	return true
+}
+
+// endpoint records one discovered route and the parameter names it accepts.
+func (s *sim) endpoint(raw string, params []string) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return
+	}
+	key := u.Scheme + "://" + u.Host + u.EscapedPath()
+	if key == "" {
+		return
+	}
+	if s.endpoints[key] == nil {
+		s.endpoints[key] = map[string]bool{}
+	}
+	for _, p := range params {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			s.endpoints[key][p] = true
+		}
+	}
+}
+
+// endpointFromLiteral records a quoted path found in a script. Placeholders in
+// a template literal become "1" so the route can be requested at all.
+func (s *sim) endpointFromLiteral(lit string) {
+	lit = strings.TrimSpace(lit)
+	if lit == "" || s.base == nil {
+		return
+	}
+	lit = strings.NewReplacer("${", "", "}", "").Replace(lit)
+	if !strings.HasPrefix(lit, "/") {
+		return
+	}
+	u, err := url.Parse(lit)
+	if err != nil {
+		return
+	}
+	params := []string{}
+	for k := range u.Query() {
+		params = append(params, k)
+	}
+	s.endpoint(s.base.Scheme+"://"+s.base.Host+u.EscapedPath(), params)
+}
+
+// --- recon agent -----------------------------------------------------------
+
+// recon fetches the target, walks its same-origin pages and scripts, and
+// records the routes and parameters the probe agent will exercise.
+func (s *sim) recon(ctx context.Context) {
+	status, hdr, body, err := s.get(ctx, s.target.URL)
+	if err != nil {
+		s.note("recon: could not fetch the target: " + err.Error())
+		s.step("recon", "Target unreachable", err.Error(), 0)
+		return
+	}
+	s.rootStatus, s.rootHeader, s.rootBody = status, hdr, body
+	s.pageBodies[s.target.URL] = body
+	s.step("recon", "Reached the target",
+		fmt.Sprintf("GET %s → %d, %d bytes", s.target.URL, status, len(body)), 0)
+
+	s.endpoint(s.target.URL, nil)
+
+	seenPage := map[string]bool{canonicalPath(s.target.URL): true}
+	var queue []string
+	enqueue := func(ref string) {
+		u := s.resolve(ref)
+		if u == "" || !pageLike(u) {
+			return
+		}
+		key := canonicalPath(u)
+		if seenPage[key] {
+			return
+		}
+		seenPage[key] = true
+		queue = append(queue, u)
+	}
+
+	seenScript := map[string]bool{}
+	var scripts []string
+	scanPage := func(pageURL string, pageBody []byte) {
+		for _, m := range linkRe.FindAllStringSubmatch(string(pageBody), -1) {
+			if abs := s.resolve(m[1]); abs != "" {
+				if u, err := url.Parse(abs); err == nil {
+					params := []string{}
+					for k := range u.Query() {
+						params = append(params, k)
+					}
+					s.endpoint(u.Scheme+"://"+u.Host+u.EscapedPath(), params)
+				}
+				enqueue(m[1])
+			}
+		}
+		for _, m := range formRe.FindAllStringSubmatch(string(pageBody), -1) {
+			attrs, inner := m[1], m[2]
+			action := ""
+			if a := actionRe.FindStringSubmatch(attrs); a != nil {
+				action = a[1]
+			}
+			if action == "" {
+				action = pageURL
+			}
+			method := "GET"
+			if mm := methodRe.FindStringSubmatch(attrs); mm != nil {
+				method = strings.ToUpper(mm[1])
+			}
+			var names []string
+			for _, in := range inputRe.FindAllStringSubmatch(inner, -1) {
+				names = append(names, in[1])
+			}
+			if abs := s.resolve(action); abs != "" {
+				if method == "GET" {
+					s.endpoint(abs, names)
+				} else {
+					// Recorded for the transcript, never submitted: a POST could
+					// change data, and the simulation does not write.
+					s.endpoint(abs, nil)
+				}
+			}
+		}
+		for _, m := range scriptRe.FindAllStringSubmatch(string(pageBody), -1) {
+			u := s.resolve(m[1])
+			if u == "" || seenScript[u] {
+				continue
+			}
+			seenScript[u] = true
+			if len(scripts) < maxScripts {
+				scripts = append(scripts, u)
+			}
+		}
+	}
+
+	scanPage(s.target.URL, body)
+
+	// robots.txt is a map of what the app would rather nobody read.
+	if robots := s.resolve("/robots.txt"); robots != "" {
+		if status, _, rb, err := s.get(ctx, robots); err == nil && status == 200 {
+			var allowed []string
+			for _, line := range strings.Split(string(rb), "\n") {
+				line = strings.TrimSpace(line)
+				low := strings.ToLower(line)
+				if strings.HasPrefix(low, "disallow:") {
+					p := strings.TrimSpace(line[len("disallow:"):])
+					if p != "" && p != "/" {
+						s.robots = append(s.robots, p)
+						allowed = append(allowed, p)
+					}
+				}
+			}
+			if len(allowed) > 0 {
+				s.step("recon", "Read robots.txt",
+					fmt.Sprintf("%d disallowed path(s), e.g. %s", len(allowed), strings.Join(head(allowed, 3), ", ")), 0)
+			}
+		}
+	}
+
+	// A sitemap lists routes a link crawl may miss.
+	if sm := s.resolve("/sitemap.xml"); sm != "" {
+		if status, _, sb, err := s.get(ctx, sm); err == nil && status == 200 {
+			for _, m := range regexp.MustCompile(`(?is)<loc>\s*([^<\s]+)\s*</loc>`).FindAllStringSubmatch(string(sb), -1) {
+				enqueue(m[1])
+			}
+		}
+	}
+
+	pages := 0
+	for len(queue) > 0 && pages < maxPages {
+		if ctx.Err() != nil || s.requests >= s.max {
+			break
+		}
+		u := queue[0]
+		queue = queue[1:]
+		status, _, pb, err := s.get(ctx, u)
+		if err != nil || status >= 400 {
+			continue
+		}
+		pages++
+		s.pageBodies[u] = pb
+		scanPage(u, pb)
+		if s.requests >= s.max {
+			break
+		}
+	}
+
+	// Scripts map the API the page calls, which is the surface worth probing.
+	found := 0
+	for _, u := range scripts {
+		if ctx.Err() != nil || s.requests >= s.max {
+			break
+		}
+		status, _, body, err := s.get(ctx, u)
+		if err != nil || status != 200 {
+			continue
+		}
+		before := s.endpointCount()
+		for _, m := range quotedPath.FindAllStringSubmatch(string(body), -1) {
+			lit := strings.ReplaceAll(m[1], "${", "")
+			lit = strings.ReplaceAll(lit, "}", "")
+			if !looksLikeEndpoint(lit) {
+				continue
+			}
+			s.endpointFromLiteral(lit)
+		}
+		if n := s.endpointCount() - before; n > 0 {
+			found += n
+		}
+	}
+
+	s.step("recon", "Mapped the app",
+		fmt.Sprintf("%d page(s) crawled, %d script(s) read, %d route(s) recorded, %d disallowed path(s) in robots.txt",
+			pages+1, len(scripts), s.endpointCount(), len(s.robots)), 0)
+	if found > 0 {
+		s.note(fmt.Sprintf("recon: scripts named %d additional API route(s)", found))
+	}
+}
+
+// endpointCount is how many routes recon recorded, for the transcript.
+func (s *sim) endpointCount() int { return len(s.endpoints) }
+
+// looksLikeEndpoint keeps quoted imports and asset paths out of the route map.
+func looksLikeEndpoint(lit string) bool {
+	if !strings.HasPrefix(lit, "/") || len(lit) < 3 {
+		return false
+	}
+	if assetExt.MatchString(lit) {
+		return false
+	}
+	low := strings.ToLower(lit)
+	if strings.HasPrefix(low, "/assets/") || strings.HasPrefix(low, "/static/") ||
+		strings.HasPrefix(low, "/node_modules/") || strings.HasPrefix(low, "/@") {
+		return false
+	}
+	if strings.HasPrefix(lit, "/api/") {
+		return true
+	}
+	// A path with a query or a segment after a known verb is worth a request.
+	return strings.Contains(lit, "?")
+}
+
+// canonicalPath dedupes crawl candidates by origin+path, ignoring the query.
+func canonicalPath(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Scheme + "://" + u.Host + path.Clean("/"+u.Path)
+}
+
+func head(xs []string, n int) []string {
+	if len(xs) <= n {
+		return xs
+	}
+	return xs[:n]
+}
+
+// sortedKeys returns a map's keys in a stable order.
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

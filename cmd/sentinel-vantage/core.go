@@ -400,6 +400,11 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		return app, true
 	}
 
+	// ---- Vantage ----
+	// The attack simulation is its own section: it shares the app list, the
+	// store and the AI settings, and none of the routes above.
+	newVantageAPI(st, bus, loadAISettings).register(mux, appByID)
+
 	// ---- Witness ----
 	// A snapshot is hashes + a digest + two external proofs. Nothing about the
 	// user's code leaves the machine.

@@ -1,0 +1,268 @@
+// Package adversary runs a bounded, evidence-first attack simulation against an
+// app the operator is allowed to test: loopback or a private network by default,
+// and a public target only behind both an explicit consent flag and
+// SENTINEL_VANTAGE_ALLOW_REMOTE=1.
+//
+// The simulation is a small swarm of deterministic agents (recon, surface,
+// probe, static, judge). An agent is a stage with a name and a transcript, not a
+// free-running model: every check a stage runs is a fixed probe whose result is
+// recorded. A model, when one is configured, only writes the remediation
+// narrative — it never decides whether a finding exists.
+package adversary
+
+import (
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Alejogalim/sentinel/internal/ai"
+)
+
+// Severity is how much one finding matters to the person running the app.
+type Severity string
+
+const (
+	Critical Severity = "critical"
+	High     Severity = "high"
+	Medium   Severity = "medium"
+	Low      Severity = "low"
+)
+
+// Category groups findings by the layer that failed.
+type Category string
+
+const (
+	CatHeaders    Category = "headers"
+	CatCookies    Category = "cookies"
+	CatTLS        Category = "tls"
+	CatCORS       Category = "cors"
+	CatInjection  Category = "injection"
+	CatRedirect   Category = "redirect"
+	CatTraversal  Category = "traversal"
+	CatExposure   Category = "exposure"
+	CatDisclosure Category = "disclosure"
+	CatMethods    Category = "methods"
+	CatRateLimit  Category = "rate_limit"
+
+	// Deep-mode classes: the checks that need an active probe, not a header.
+	CatAuthz   Category = "authz"
+	CatCSRF    Category = "csrf"
+	CatSSRF    Category = "ssrf"
+	CatJWT     Category = "jwt"
+	CatHost    Category = "host_header"
+	CatGraphQL Category = "graphql"
+
+	// Intrusive-mode classes: the checks that create and delete a test record.
+	CatMassAssign Category = "mass_assignment"
+	CatStoredXSS  Category = "stored_xss"
+	CatLogin      Category = "login"
+
+	// The static half, bridged from Dragnet: what the client bundle leaks.
+	CatSecret    Category = "client_secret"
+	CatLogic     Category = "logic_in_client"
+	CatSourcemap Category = "sourcemap"
+	CatEndpoints Category = "endpoint_map"
+	CatPrompt    Category = "prompt_leak"
+	CatDebug     Category = "debug_artifact"
+)
+
+// Location says where a finding was seen. URL and File are mutually exclusive;
+// Param names the input the probe exercised, when there is one.
+type Location struct {
+	URL   string `json:"url,omitempty"`
+	File  string `json:"file,omitempty"`
+	Line  int    `json:"line,omitempty"`
+	Param string `json:"param,omitempty"`
+}
+
+// Finding is one proven or strongly indicated weakness. Confidence is
+// "confirmed" when a probe produced the evidence in the same run, and "likely"
+// when the signal is an absence (a missing header, no rate limit observed).
+type Finding struct {
+	ID         string   `json:"id"`
+	Severity   Severity `json:"severity"`
+	Category   Category `json:"category"`
+	Title      string   `json:"title"`
+	Evidence   string   `json:"evidence"`
+	Impact     string   `json:"impact"`
+	Fix        string   `json:"fix"`
+	Location   Location `json:"location"`
+	Confidence string   `json:"confidence"`
+	CWE        string   `json:"cwe,omitempty"`
+	Autofix    bool     `json:"autofix"`
+	// OriginID is Dragnet's finding id for bridged static findings, so the
+	// patch Dragnet suggests can be traced back to this row.
+	OriginID string `json:"originId,omitempty"`
+}
+
+// Step is one agent's contribution to the run, streamed to the screen and kept
+// in the report so a completed run still reads as a transcript.
+type Step struct {
+	Agent    string    `json:"agent"`
+	Title    string    `json:"title"`
+	Detail   string    `json:"detail"`
+	At       time.Time `json:"at"`
+	Findings int       `json:"findings"`
+}
+
+// Report is the result of one simulation.
+type Report struct {
+	Target   string        `json:"target"`
+	Kind     string        `json:"kind"` // "url" | "folder"
+	Started  time.Time     `json:"started"`
+	Finished time.Time     `json:"finished"`
+	Duration time.Duration `json:"duration"`
+	Requests int           `json:"requests"`
+	Steps    []Step        `json:"steps"`
+	Findings []Finding     `json:"findings"`
+	// Mode is "standard" or "deep": how hard the run attacked.
+	Mode string `json:"mode"`
+	// Score is 100 for a run that proved nothing, lower as findings accumulate.
+	Score int `json:"score"`
+	// Summary is the judge agent's prioritized plan. Rules-only runs get a
+	// deterministic summary, so this is never empty.
+	Summary string   `json:"summary"`
+	Model   string   `json:"model,omitempty"`
+	Notes   []string `json:"notes,omitempty"`
+}
+
+// Target is what a run points at.
+type Target struct {
+	Kind string // "url" | "folder"
+	URL  string
+	Root string
+}
+
+// Options tunes a run. The zero value is a rules-only run with default bounds.
+type Options struct {
+	// AllowRemote must be set, together with SENTINEL_VANTAGE_ALLOW_REMOTE=1,
+	// before a public address is touched. Both are checked again in CheckScope.
+	AllowRemote bool
+	// AI, when set, writes the remediation narrative. It never receives raw
+	// evidence: the judge is handed ids, titles and locations only.
+	AI ai.Client
+	// Model names the model for the report; empty means rules-only.
+	Model string
+	// OnStep, when set, is called once per step as it completes.
+	OnStep func(Step)
+	// MaxRequests caps HTTP requests. Zero uses DefaultMaxRequests, or
+	// DeepMaxRequests when Deep is set.
+	MaxRequests int
+	// Deep turns on the exploitation checks: forced browsing, IDOR, SSRF
+	// callback, blind SQL injection, host-header injection, JWT analysis,
+	// GraphQL introspection and form CSRF. Still read-only, but active.
+	Deep bool
+	// Intrusive turns on the checks that write: mass assignment, stored XSS and
+	// a login rate-limit probe. Every record it creates carries a marker and is
+	// deleted again; a write is only attempted where a DELETE route exists.
+	// Implies Deep.
+	Intrusive bool
+}
+
+// DefaultMaxRequests bounds a standard run, whatever the target says.
+const DefaultMaxRequests = 80
+
+// DeepMaxRequests bounds a deep run: the extra checks cost more requests, and a
+// budget is what keeps "harder" from becoming a load test.
+const DeepMaxRequests = 220
+
+// IntrusiveMaxRequests bounds a run that writes: two test records, at most five
+// login attempts, and the deep pass that found the endpoints.
+const IntrusiveMaxRequests = 320
+
+// penalty converts a severity into score points. A run that proves a critical
+// weakness cannot read as mostly safe.
+func penalty(s Severity) int {
+	switch s {
+	case Critical:
+		return 30
+	case High:
+		return 18
+	case Medium:
+		return 8
+	case Low:
+		return 3
+	}
+	return 0
+}
+
+// score is 100 minus every finding's penalty, floored at 0.
+func score(findings []Finding) int {
+	n := 100
+	for _, f := range findings {
+		n -= penalty(f.Severity)
+	}
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// rank orders severities worst-first for the UI and for numbering.
+func rank(s Severity) int {
+	switch s {
+	case Critical:
+		return 0
+	case High:
+		return 1
+	case Medium:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// number sorts findings worst-first (stable within a severity) and assigns the
+// V-001 ids the screen and the fix routes use. Sorting first keeps ids stable
+// across reruns of the same target.
+func number(fs []Finding) {
+	sort.SliceStable(fs, func(i, j int) bool {
+		if rank(fs[i].Severity) != rank(fs[j].Severity) {
+			return rank(fs[i].Severity) < rank(fs[j].Severity)
+		}
+		if fs[i].Category != fs[j].Category {
+			return fs[i].Category < fs[j].Category
+		}
+		return fs[i].Title < fs[j].Title
+	})
+	for i := range fs {
+		fs[i].ID = "V-" + pad3(i+1)
+	}
+}
+
+func pad3(n int) string {
+	s := itoa(n)
+	for len(s) < 3 {
+		s = "0" + s
+	}
+	return s
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
+// clean trims and collapses whitespace in evidence taken from a page, so a
+// finding stays one readable line in the transcript.
+func clean(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > max {
+		cut := max
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
+	}
+	return s
+}

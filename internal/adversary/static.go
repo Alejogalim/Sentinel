@@ -1,0 +1,120 @@
+package adversary
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/Alejogalim/sentinel/internal/dragnet"
+)
+
+// staticAgent bridges Dragnet's exposure rules into the report: the half of an
+// attack that never touches the network, because the app already told everyone
+// what it knows.
+func (s *sim) static(ctx context.Context) {
+	var (
+		rep dragnet.Report
+		err error
+	)
+	switch {
+	case strings.TrimSpace(s.target.Root) != "":
+		rep, err = dragnet.ScanFolder(ctx, s.target.Root)
+	case strings.TrimSpace(s.target.URL) != "":
+		rep, err = dragnet.ScanURL(ctx, s.target.URL)
+	default:
+		return
+	}
+	if err != nil {
+		s.note("static: Dragnet could not read the target: " + err.Error())
+		s.step("static", "Could not read the static surface", err.Error(), 0)
+		return
+	}
+
+	seen := map[string]bool{}
+	added := 0
+	for _, f := range rep.Findings {
+		cat, ok := bridgeCategory(f.Category)
+		if !ok {
+			continue
+		}
+		key := string(cat) + "\x00" + f.Evidence + "\x00" + f.Location.String()
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		s.add(Finding{
+			Severity:   severityOf(f.Severity),
+			Category:   cat,
+			Title:      bridgeTitle(f.Category),
+			Evidence:   f.Evidence,
+			Impact:     f.Why,
+			Fix:        f.Fix,
+			Location:   Location{URL: f.Location.URL, File: f.Location.File, Line: f.Location.Line},
+			Confidence: "confirmed",
+			Autofix:    f.Autofix && strings.TrimSpace(s.target.Root) != "",
+			OriginID:   f.ID,
+		})
+		added++
+	}
+
+	where := s.target.Root
+	if where == "" {
+		where = s.target.URL
+	}
+	s.step("static", "Read the shipped code and bundle",
+		fmt.Sprintf("%d file(s), %d byte(s) read in %s; %d static finding(s)", rep.Files, rep.Bytes, where, added), added)
+	for _, n := range rep.Notes {
+		s.note("static: " + n)
+	}
+}
+
+// bridgeCategory maps Dragnet's categories onto the report's.
+func bridgeCategory(c dragnet.Category) (Category, bool) {
+	switch c {
+	case dragnet.CatSecret:
+		return CatSecret, true
+	case dragnet.CatLogic:
+		return CatLogic, true
+	case dragnet.CatSourcemap:
+		return CatSourcemap, true
+	case dragnet.CatEndpoints:
+		return CatEndpoints, true
+	case dragnet.CatPrompt:
+		return CatPrompt, true
+	case dragnet.CatDebug:
+		return CatDebug, true
+	}
+	return "", false
+}
+
+// bridgeTitle is the sentence a finding row leads with.
+func bridgeTitle(c dragnet.Category) string {
+	switch c {
+	case dragnet.CatSecret:
+		return "Secret in the client bundle"
+	case dragnet.CatLogic:
+		return "Business logic shipped to the client"
+	case dragnet.CatSourcemap:
+		return "Source map is published"
+	case dragnet.CatEndpoints:
+		return "API map exposed"
+	case dragnet.CatPrompt:
+		return "Model prompt leaked"
+	case dragnet.CatDebug:
+		return "Debug artifact left in place"
+	}
+	return "Static exposure"
+}
+
+func severityOf(s dragnet.Severity) Severity {
+	switch s {
+	case dragnet.Critical:
+		return Critical
+	case dragnet.High:
+		return High
+	case dragnet.Medium:
+		return Medium
+	default:
+		return Low
+	}
+}

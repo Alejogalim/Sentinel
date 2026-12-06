@@ -1,0 +1,821 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  api,
+  type VantageCategory,
+  type VantageFinding,
+  type VantageFix,
+  type VantageFixResult,
+  type VantageReport,
+  type VantageRunSummary,
+  type VantageSeverity,
+  type VantageStep,
+} from '../lib/api'
+import type { AppView } from '../lib/useApps'
+import type { CoreStatus } from '../lib/useCore'
+import { useAIStatus } from '../lib/useAIStatus'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
+import { Diff } from '../components/Diff'
+import { cn } from '../lib/utils'
+
+const categoryLabel: Record<VantageCategory, string> = {
+  headers: 'Response headers',
+  cookies: 'Cookies',
+  tls: 'TLS',
+  cors: 'CORS',
+  injection: 'Injection',
+  redirect: 'Redirect',
+  traversal: 'Path traversal',
+  exposure: 'Exposed file',
+  disclosure: 'Information disclosure',
+  methods: 'HTTP methods',
+  rate_limit: 'Rate limiting',
+  client_secret: 'Secret in bundle',
+  logic_in_client: 'Logic in client',
+  sourcemap: 'Source map',
+  endpoint_map: 'Endpoint map',
+  prompt_leak: 'Prompt leak',
+  debug_artifact: 'Debug artifact',
+  authz: 'Access control',
+  csrf: 'CSRF',
+  ssrf: 'SSRF',
+  jwt: 'JWT',
+  host_header: 'Host header',
+  graphql: 'GraphQL',
+  mass_assignment: 'Mass assignment',
+  stored_xss: 'Stored XSS',
+  login: 'Login',
+}
+
+const severityTone: Record<VantageSeverity, string> = {
+  critical: 'text-ember border-ember/50',
+  high: 'text-ember border-ember/35',
+  medium: 'text-gold border-gold/35',
+  low: 'text-ash border-seam',
+}
+
+const severityLabel: Record<VantageSeverity, string> = {
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+}
+
+const agentLabel: Record<string, string> = {
+  recon: 'Recon',
+  surface: 'Surface',
+  probe: 'Probe',
+  static: 'Static',
+  judge: 'Judge',
+  done: 'Done',
+}
+
+function scoreTone(score: number) {
+  if (score >= 80) return 'text-verdigris'
+  if (score >= 50) return 'text-gold'
+  return 'text-ember'
+}
+
+function whereOf(f: VantageFinding) {
+  const l = f.location
+  const place = l.file || l.url || ''
+  const line = l.line ? `:${l.line}` : ''
+  const param = l.param ? ` (${l.param})` : ''
+  return place + line + param
+}
+
+/** A target counts as local when its host is loopback or a private range. */
+function isLocalTarget(target: string) {
+  const t = target.trim().toLowerCase()
+  if (!t) return true
+  if (t.startsWith('/') || t.startsWith('~')) return true // a source folder
+  if (t.includes('localhost') || t.includes('127.0.0.1') || t.includes('[::1]')) return true
+  return /^https?:\/\/(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0)/.test(t)
+}
+
+function duration(ms: number) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(1)} s`
+}
+
+function when(iso: string) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+function messageOf(e: unknown) {
+  const err = e as { status?: number; message?: string } | null
+  const text = err?.message?.trim() || 'The core did not answer.'
+  if (err?.status === 404) return `${text} This core build has no Vantage route yet.`
+  return text
+}
+
+export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
+  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const [running, setRunning] = useState(false)
+  const [runId, setRunId] = useState<string | null>(null)
+  const [steps, setSteps] = useState<VantageStep[]>([])
+  const [report, setReport] = useState<VantageReport | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [history, setHistory] = useState<VantageRunSummary[]>([])
+  const [announcement, setAnnouncement] = useState('')
+  const [consent, setConsent] = useState(true)
+  const [aiOn, setAiOn] = useState(false)
+  const [deep, setDeep] = useState(false)
+  const [intrusive, setIntrusive] = useState(false)
+  const [fixOpen, setFixOpen] = useState(false)
+
+  const ai = useAIStatus(status)
+  const app = apps.find((a) => a.id === selected)
+  const local = app ? isLocalTarget(app.url || app.target) : true
+
+  useEffect(() => {
+    if (selected === null && apps.length > 0) setSelected(apps[0].id)
+  }, [apps, selected])
+
+  // A report and its transcript belong to one app: switching starts clean.
+  useEffect(() => {
+    setReport(null)
+    setSteps([])
+    setRunId(null)
+    setRunning(false)
+    setError(null)
+    setHistory([])
+  }, [selected])
+
+  // A public target starts un-authorized: the box is the operator's word.
+  // Deps are primitives, because the app list is re-fetched every few seconds
+  // and a new array must not reset a run that is still going.
+  useEffect(() => {
+    setConsent(local)
+  }, [selected, local])
+
+  // Deep checks are active exploitation; the authorization box is what makes
+  // them allowed, so turning it off turns them off.
+  useEffect(() => {
+    if (!consent) setDeep(false)
+  }, [consent])
+
+  // Controlled writes sit on top of deep, and the authorization is what allows
+  // either. Turning either off turns the writes off.
+  useEffect(() => {
+    if (!deep || !consent) setIntrusive(false)
+  }, [deep, consent])
+
+  const loadHistory = useCallback(async () => {
+    if (selected === null || status !== 'online') return
+    try {
+      setHistory(await api.vantageRuns(selected, 8))
+    } catch {
+      setHistory([]) // a core without the route: the screen still runs
+    }
+  }, [selected, status])
+
+  useEffect(() => {
+    void loadHistory()
+  }, [loadHistory])
+
+  // Poll the run while it is going. Steps arrive as the agents finish; the
+  // report arrives once, at the end.
+  useEffect(() => {
+    if (!runId || !running) return
+    let alive = true
+    const tick = async () => {
+      try {
+        const st = await api.vantageStatus(runId)
+        if (!alive) return
+        setSteps(st.steps)
+        if (st.status !== 'running') {
+          setRunning(false)
+          if (st.report) setReport(st.report)
+          if (st.error) setError(st.error)
+          setAnnouncement(
+            st.report
+              ? `Simulation complete: ${st.report.findings.length} finding(s), score ${st.report.score} out of 100.`
+              : 'The simulation stopped.',
+          )
+          void loadHistory()
+        }
+      } catch (e) {
+        if (!alive) return
+        setRunning(false)
+        setError(messageOf(e))
+      }
+    }
+    void tick()
+    const timer = window.setInterval(() => void tick(), 700)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [runId, running, loadHistory])
+
+  async function start() {
+    if (selected === null || running) return
+    setRunning(true)
+    setError(null)
+    setReport(null)
+    setSteps([])
+    setRunId(null)
+    setAnnouncement('Simulation started. The agents are working.')
+    try {
+      const st = await api.vantageRun(selected, { ai: aiOn, consent, deep, intrusive })
+      setRunId(st.id)
+      setSteps(st.steps)
+      if (st.status !== 'running' && st.report) {
+        setReport(st.report)
+        setRunning(false)
+      }
+    } catch (e) {
+      setRunning(false)
+      setError(messageOf(e))
+    }
+  }
+
+  async function openRun(id: number) {
+    setError(null)
+    setRunning(false)
+    setRunId(null)
+    setSteps([])
+    setReport(null)
+    try {
+      const st = await api.vantageStatus(String(id))
+      setSteps(st.steps)
+      setReport(st.report ?? null)
+      setRunId(st.id)
+    } catch (e) {
+      setError(messageOf(e))
+    }
+  }
+
+  const autofixable = useMemo(
+    () => (report?.findings ?? []).filter((f) => f.autofix).length,
+    [report],
+  )
+  const canPatch = Boolean(app?.root) && autofixable > 0
+
+  return (
+    <>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold">Vantage</h1>
+          <p className="mt-1 max-w-2xl text-sm text-ash">
+            An authorized attacker&rsquo;s view of your app. Agents map it, probe it, and hand back
+            every weakness they can prove — with the fix, and a button that applies the ones your
+            source folder can take.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <label className="flex items-center gap-1.5 text-xs text-ash">
+            <input
+              type="checkbox"
+              className="accent-gold"
+              checked={deep}
+              disabled={running || !consent}
+              onChange={(e) => setDeep(e.target.checked)}
+            />
+            Deep attack
+          </label>
+          <label className="flex items-center gap-1.5 text-xs text-ash">
+            <input
+              type="checkbox"
+              className="accent-gold"
+              checked={intrusive}
+              disabled={running || !deep || !consent}
+              onChange={(e) => setIntrusive(e.target.checked)}
+            />
+            Controlled writes
+          </label>
+          {ai.state === 'ready' && ai.ai.configured && (
+            <label className="flex items-center gap-1.5 text-xs text-ash">
+              <input
+                type="checkbox"
+                className="accent-gold"
+                checked={aiOn}
+                disabled={running}
+                onChange={(e) => setAiOn(e.target.checked)}
+              />
+              AI remediation plan
+            </label>
+          )}
+          <Button
+            variant="primary"
+            onClick={() => void start()}
+            disabled={status !== 'online' || selected === null || running}
+          >
+            {running ? 'Attacking…' : 'Run simulation'}
+          </Button>
+        </div>
+      </div>
+
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+
+      {apps.length === 0 && (
+        <Card className="py-10 text-center">
+          <CardTitle className="text-base">Nothing to test yet</CardTitle>
+          <CardBody className="mx-auto mt-2 max-w-md">
+            Add an app on the Apps screen first. A link is enough for the live attack; add the
+            source folder too when you want Vantage to patch what it finds.
+          </CardBody>
+        </Card>
+      )}
+
+      {apps.length > 0 && (
+        <>
+          <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="App to test">
+            {apps.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                aria-pressed={a.id === selected}
+                disabled={running}
+                onClick={() => setSelected(a.id)}
+                className={cn(
+                  'rounded-md border px-3 py-1.5 text-xs disabled:opacity-60',
+                  a.id === selected
+                    ? 'border-gold/50 bg-raised font-medium text-ivory'
+                    : 'border-seam text-ash hover:text-ivory',
+                )}
+              >
+                {a.id === selected && (
+                  <span aria-hidden className="mr-1.5 text-gold">
+                    ✓
+                  </span>
+                )}
+                {a.name}
+                <span className="ml-2 text-ash">{a.kindLabel}</span>
+              </button>
+            ))}
+          </div>
+
+          <Card className="mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs uppercase tracking-widest text-ash">Target</p>
+                <p className="mt-0.5 truncate font-mono text-xs text-ivory" title={app?.target}>
+                  {app?.target || 'no address'}
+                </p>
+              </div>
+              <label className="flex max-w-sm items-start gap-2 text-xs text-ash">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 accent-gold"
+                  checked={consent}
+                  disabled={running}
+                  onChange={(e) => setConsent(e.target.checked)}
+                />
+                <span>
+                  I own this target and authorize read-only attack probes against it.
+                  {!local && (
+                    <span className="mt-1 block text-gold">
+                      Public address: the core must also run with SENTINEL_VANTAGE_ALLOW_REMOTE=1.
+                    </span>
+                  )}
+                </span>
+              </label>
+            </div>
+            <p className="mt-3 border-t border-seam pt-3 text-xs leading-snug text-ash">
+              {intrusive ? (
+                <>
+                  Controlled writes creates one or two records tagged{' '}
+                  <span className="font-mono">vantage-…</span> through the app&apos;s own create
+                  endpoints, proves mass assignment or stored XSS, and deletes them again. It
+                  never writes where no DELETE route exists, and never tries a real password.
+                </>
+              ) : deep ? (
+                <>
+                  Deep mode also runs forced browsing, object enumeration, an SSRF callback,
+                  boolean SQL checks, JWT analysis, GraphQL introspection and CRLF injection —
+                  up to ~220 requests. It is still read-only: the only side effect is a test
+                  request on the target's own server.
+                </>
+              ) : (
+                <>
+                  A standard run sends about 30–40 requests: the page, its scripts, well-known
+                  files like <span className="font-mono">/.git/HEAD</span>, and a handful of
+                  parameter probes. Deep mode attacks harder.
+                </>
+              )}
+            </p>
+          </Card>
+
+          {error && (
+            <div
+              role="alert"
+              className="mb-4 rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember"
+            >
+              <p className="font-medium">The simulation did not finish.</p>
+              <p className="mt-1 break-words">{error}</p>
+            </div>
+          )}
+
+          {(steps.length > 0 || running) && (
+            <Card className="mb-4">
+              <CardHeader>
+                <CardTitle>Agent transcript</CardTitle>
+                <Badge tone={running ? 'gold' : report ? 'verdigris' : 'ash'}>
+                  {running ? 'running' : report ? 'complete' : 'stopped'}
+                </Badge>
+              </CardHeader>
+              <ol className="space-y-2" aria-label="Agent steps">
+                {steps.map((s, i) => (
+                  <li key={`${s.agent}-${s.at}-${i}`} className="flex gap-3 text-sm">
+                    <span
+                      className={cn(
+                        'mt-1.5 size-1.5 shrink-0 rounded-full',
+                        running && i === steps.length - 1 ? 'bg-ember' : 'bg-gold/60',
+                      )}
+                      aria-hidden
+                    />
+                    <div className="min-w-0">
+                      <p className="text-ivory">
+                        <span className="font-mono text-[11px] uppercase tracking-wider text-ash">
+                          {agentLabel[s.agent] ?? s.agent}
+                        </span>{' '}
+                        {s.title}
+                        {s.findings > 0 && (
+                          <span className="ml-2 text-xs text-ember">
+                            {s.findings} finding{s.findings === 1 ? '' : 's'}
+                          </span>
+                        )}
+                      </p>
+                      {s.detail && <p className="mt-0.5 break-words text-xs text-ash">{s.detail}</p>}
+                    </div>
+                  </li>
+                ))}
+                {running && (
+                  <li className="flex items-center gap-3 text-sm text-ash">
+                    <span className="mt-0.5 size-1.5 shrink-0 animate-pulse rounded-full bg-ember" aria-hidden />
+                    working…
+                  </li>
+                )}
+              </ol>
+            </Card>
+          )}
+
+          {report && (
+            <ReportView
+              report={report}
+              canPatch={canPatch}
+              autofixable={autofixable}
+              hasRoot={Boolean(app?.root)}
+              onFixAll={() => setFixOpen(true)}
+            />
+          )}
+
+          {history.length > 0 && (
+            <Card className="mt-4">
+              <CardHeader>
+                <CardTitle>Previous runs</CardTitle>
+                <span className="text-xs text-ash">{history.length} stored</span>
+              </CardHeader>
+              <ul className="divide-y divide-seam">
+                {history.map((h) => (
+                  <li key={h.id}>
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => void openRun(h.id)}
+                      className="flex w-full items-center justify-between gap-3 py-2 text-left text-xs hover:text-ivory disabled:opacity-60"
+                    >
+                      <span className="text-ash">{when(h.created)}</span>
+                      <span className="truncate font-mono text-ivory/80">{h.target}</span>
+                      <span className={cn('font-mono', scoreTone(h.score))}>{h.score}/100</span>
+                      <span className="text-ash">
+                        {h.findings} finding{h.findings === 1 ? '' : 's'}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
+        </>
+      )}
+
+      {app && runId && (
+        <FixAllDialog
+          open={fixOpen}
+          onOpenChange={setFixOpen}
+          appId={app.id}
+          runId={runId}
+          canBranch={Boolean(app.root)}
+          count={autofixable}
+        />
+      )}
+    </>
+  )
+}
+
+function ReportView({
+  report,
+  canPatch,
+  autofixable,
+  hasRoot,
+  onFixAll,
+}: {
+  report: VantageReport
+  canPatch: boolean
+  autofixable: number
+  hasRoot: boolean
+  onFixAll: () => void
+}) {
+  const counts = report.findings.reduce(
+    (acc, f) => ({ ...acc, [f.severity]: (acc[f.severity] ?? 0) + 1 }),
+    {} as Partial<Record<VantageSeverity, number>>,
+  )
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs uppercase tracking-widest text-ash">Security score</p>
+            <p className={cn('font-display text-4xl', scoreTone(report.score))}>
+              {report.score}
+              <span className="ml-1 text-base text-ash">/100</span>
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(['critical', 'high', 'medium', 'low'] as const).map((s) =>
+              counts[s] ? (
+                <Badge key={s} tone={s === 'critical' || s === 'high' ? 'ember' : s === 'medium' ? 'gold' : 'ash'}>
+                  {counts[s]} {severityLabel[s].toLowerCase()}
+                </Badge>
+              ) : null,
+            )}
+          </div>
+          <div className="text-right text-xs text-ash">
+            <p>
+              {report.requests} request{report.requests === 1 ? '' : 's'} · {duration(report.duration / 1e6)}
+            </p>
+            <p className="mt-0.5">
+              {report.mode === 'intrusive'
+                ? 'intrusive attack'
+                : report.mode === 'deep'
+                  ? 'deep attack'
+                  : 'standard'}{' '}
+              ·{' '}
+              {report.kind === 'url+folder' ? 'live app + source' : report.kind}
+            </p>
+            {report.model && <p className="mt-0.5">plan by {report.model}</p>}
+          </div>
+        </div>
+
+        <p className="mt-4 border-t border-seam pt-4 text-sm leading-relaxed text-ivory/85">
+          {report.summary}
+        </p>
+
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button variant="primary" onClick={onFixAll} disabled={!canPatch}>
+            Fix all{autofixable ? ` ${autofixable}` : ''}
+          </Button>
+          <p className="text-xs text-ash">
+            {!hasRoot
+              ? 'This app has no source folder, so Vantage can only explain the fixes. Add the folder to patch it.'
+              : autofixable === 0
+                ? 'No finding in this run has a patch Vantage can build. The fixes below are still yours to make.'
+                : 'Reviews every patch before anything is written, then commits the batch on a branch or in place.'}
+          </p>
+        </div>
+      </Card>
+
+      {report.findings.length === 0 && (
+        <Card>
+          <CardTitle>Nothing was proved</CardTitle>
+          <CardBody className="mt-1">
+            No header, cookie, exposure or input check produced evidence. That is a result, not a
+            promise: this run tested a fixed list of weaknesses.
+          </CardBody>
+        </Card>
+      )}
+
+      {report.findings.map((f) => (
+        <FindingCard key={f.id} finding={f} />
+      ))}
+
+      {report.notes && report.notes.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Notes</CardTitle>
+          </CardHeader>
+          <ul className="space-y-1 text-xs text-ash">
+            {report.notes.map((n, i) => (
+              <li key={i} className="break-words">
+                {n}
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+    </div>
+  )
+}
+
+function FindingCard({ finding: f }: { finding: VantageFinding }) {
+  return (
+    <details className="group rounded-lg border border-seam bg-basalt/80 px-5 py-4">
+      <summary className="flex cursor-pointer flex-wrap items-center gap-3 marker:content-none">
+        <span className={cn('rounded-full border px-2 py-0.5 text-[11px] font-medium', severityTone[f.severity])}>
+          {severityLabel[f.severity]}
+        </span>
+        <span className="min-w-0 flex-1 text-sm text-ivory">{f.title}</span>
+        <span className="text-[11px] uppercase tracking-wider text-ash">
+          {categoryLabel[f.category] ?? f.category}
+        </span>
+        <span className="font-mono text-[11px] text-ash">{f.id}</span>
+        <span aria-hidden className="text-ash group-open:rotate-180">
+          ▾
+        </span>
+      </summary>
+
+      <div className="mt-3 space-y-3 border-t border-seam pt-3 text-sm">
+        <p className="break-words font-mono text-[11px] text-ash">{whereOf(f)}</p>
+        <div>
+          <p className="text-xs uppercase tracking-widest text-ash">Evidence</p>
+          <p className="mt-0.5 break-words font-mono text-xs text-ivory/85">{f.evidence}</p>
+        </div>
+        <div>
+          <p className="text-xs uppercase tracking-widest text-ash">Why it matters</p>
+          <p className="mt-0.5 text-ivory/80">{f.impact}</p>
+        </div>
+        <div>
+          <p className="text-xs uppercase tracking-widest text-ash">Fix</p>
+          <p className="mt-0.5 text-ivory/80">{f.fix}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ash">
+          <Badge tone={f.confidence === 'confirmed' ? 'verdigris' : 'ash'}>{f.confidence}</Badge>
+          {f.cwe && <span className="font-mono">{f.cwe}</span>}
+          {f.autofix && <Badge tone="gold">one-click fix</Badge>}
+        </div>
+      </div>
+    </details>
+  )
+}
+
+function FixAllDialog({
+  open,
+  onOpenChange,
+  appId,
+  runId,
+  canBranch,
+  count,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  appId: number
+  runId: string
+  canBranch: boolean
+  count: number
+}) {
+  const [fixes, setFixes] = useState<VantageFix[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [applying, setApplying] = useState(false)
+  const [result, setResult] = useState<VantageFixResult | null>(null)
+  const [branch, setBranch] = useState(canBranch)
+  const seq = useRef(0)
+
+  useEffect(() => {
+    if (!open) {
+      seq.current++
+      return
+    }
+    const mine = ++seq.current
+    setLoading(true)
+    setFixes([])
+    setError(null)
+    setResult(null)
+    api
+      .vantageFixPreview(appId, runId)
+      .then((r) => {
+        if (seq.current === mine) setFixes(r.fixes)
+      })
+      .catch((e) => {
+        if (seq.current === mine) setError(messageOf(e))
+      })
+      .finally(() => {
+        if (seq.current === mine) setLoading(false)
+      })
+  }, [open, appId, runId])
+
+  async function apply() {
+    if (applying || fixes.length === 0) return
+    setApplying(true)
+    setError(null)
+    try {
+      const res = await api.vantageFixApply(appId, runId, { branch })
+      setResult(res)
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  function changeOpen(next: boolean) {
+    if (!next && applying) return
+    onOpenChange(next)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogContent
+        aria-describedby="vantage-fix-desc"
+        className="w-[min(820px,calc(100vw-2rem))] max-h-[85vh] overflow-y-auto scroll-thin"
+      >
+        <DialogTitle>
+          {result
+            ? 'Fixes applied'
+            : loading
+              ? 'Building the patches'
+              : `Review ${fixes.length || count} fix${(fixes.length || count) === 1 ? '' : 'es'}`}
+        </DialogTitle>
+        <DialogDescription id="vantage-fix-desc">
+          {result
+            ? result.branch
+              ? 'The batch is committed on the branch below. Your own branch is untouched.'
+              : 'The batch is on disk. Re-run the simulation to confirm it closed.'
+            : 'Nothing is written until you apply. Each patch was rebuilt against the files as they are now.'}
+        </DialogDescription>
+
+        {error && (
+          <div role="alert" className="mt-4 rounded-md border border-ember/40 px-4 py-3 text-sm text-ember">
+            <p className="break-words">{error}</p>
+            <p className="mt-1 text-xs text-ash">Nothing on disk was changed.</p>
+          </div>
+        )}
+
+        {result && (
+          <div className="mt-4 rounded-md border border-verdigris/40 px-4 py-3 text-sm">
+            <p className="text-verdigris">
+              {result.applied
+                ? `${result.fixes.length} fix${result.fixes.length === 1 ? '' : 'es'} applied to ${result.files.length} file${result.files.length === 1 ? '' : 's'}.`
+                : 'Nothing needed to change: the files already match every patch.'}
+            </p>
+            <ul className="mt-2 space-y-0.5 font-mono text-[11px] text-ash">
+              {result.files.map((f) => (
+                <li key={f}>{f}</li>
+              ))}
+            </ul>
+            {result.branch && (
+              <p className="mt-2 font-mono text-xs text-ivory/85">
+                git diff {result.from}..{result.branch}
+              </p>
+            )}
+            <div className="mt-3 flex justify-end">
+              <Button variant="secondary" onClick={() => changeOpen(false)}>
+                Done
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!result && loading && <p className="mt-4 text-sm text-ash">Reading findings and files…</p>}
+
+        {!result &&
+          fixes.map((fx) => (
+            <div key={fx.id} className="mt-4 rounded-md border border-seam p-4">
+              <p className="text-sm text-ivory">{fx.title}</p>
+              <p className="mt-0.5 text-xs text-ash">{fx.summary}</p>
+              <Diff diff={fx.diff} files={fx.files} />
+            </div>
+          ))}
+
+        {!result && fixes.length > 0 && (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-seam pt-4">
+            <label className="flex items-center gap-2 text-xs text-ash">
+              <input
+                type="checkbox"
+                className="accent-gold"
+                checked={branch}
+                disabled={!canBranch || applying}
+                onChange={(e) => setBranch(e.target.checked)}
+              />
+              Commit on a branch of its own (needs a git work tree)
+            </label>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" onClick={() => changeOpen(false)} disabled={applying}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={() => void apply()} disabled={applying}>
+                {applying ? 'Applying…' : `Apply ${fixes.length} fix${fixes.length === 1 ? '' : 'es'}`}
+              </Button>
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}

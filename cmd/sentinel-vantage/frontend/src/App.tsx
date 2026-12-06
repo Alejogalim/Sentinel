@@ -12,6 +12,7 @@ import { Maze } from './screens/Maze'
 import { Nightscope } from './screens/Nightscope'
 import { Overclock } from './screens/Overclock'
 import { Tripwire } from './screens/Tripwire'
+import { Vantage } from './screens/Vantage'
 import { Witness } from './screens/Witness'
 import Monitor from './screens/Monitor'
 import { Settings } from './screens/Settings'
@@ -29,6 +30,7 @@ import { cn } from './lib/utils'
 type Mode = 'simple' | 'advanced'
 type Screen =
   | { id: 'apps' }
+  | { id: 'vantage' }
   | { id: 'dragnet' }
   | { id: 'perimeter' }
   | { id: 'tripwire' }
@@ -43,21 +45,30 @@ type Screen =
 const nav: {
   id: Screen['id']
   label: string
-  section: 'overview' | 'protect' | 'account'
+  section: 'overview' | 'vantage' | 'sentinel' | 'account'
 }[] = [
   { id: 'apps', label: 'Apps', section: 'overview' },
-  { id: 'dragnet', label: 'Dragnet', section: 'protect' },
-  { id: 'perimeter', label: 'Perimeter', section: 'protect' },
-  { id: 'tripwire', label: 'Tripwire', section: 'protect' },
-  { id: 'maze', label: 'Maze', section: 'protect' },
-  { id: 'witness', label: 'Witness', section: 'protect' },
-  { id: 'lineup', label: 'Lineup', section: 'protect' },
-  { id: 'nightscope', label: 'Nightscope', section: 'protect' },
-  { id: 'carbon', label: 'Carbon', section: 'protect' },
+  // Two features, two groups: Vantage attacks the app, Sentinel defends it.
+  { id: 'vantage', label: 'Attack simulation', section: 'vantage' },
+  { id: 'dragnet', label: 'Dragnet', section: 'sentinel' },
+  { id: 'perimeter', label: 'Perimeter', section: 'sentinel' },
+  { id: 'tripwire', label: 'Tripwire', section: 'sentinel' },
+  { id: 'maze', label: 'Maze', section: 'sentinel' },
+  { id: 'witness', label: 'Witness', section: 'sentinel' },
+  { id: 'lineup', label: 'Lineup', section: 'sentinel' },
+  { id: 'nightscope', label: 'Nightscope', section: 'sentinel' },
+  { id: 'carbon', label: 'Carbon', section: 'sentinel' },
   { id: 'overclock', label: 'Overclock', section: 'account' },
 ]
 
-const simpleScreens: Screen['id'][] = ['apps', 'dragnet', 'perimeter', 'overclock', 'settings']
+const simpleScreens: Screen['id'][] = [
+  'apps',
+  'vantage',
+  'dragnet',
+  'perimeter',
+  'overclock',
+  'settings',
+]
 
 export default function App() {
   const [mode, setMode] = useState<Mode>(() => {
@@ -137,7 +148,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 space-y-6 px-3 py-2">
-          {(['overview', 'protect', 'account'] as const).map((section) => {
+          {(['overview', 'vantage', 'sentinel', 'account'] as const).map((section) => {
             const items = visible.filter((n) => n.section === section)
             if (items.length === 0) return null
             return (
@@ -145,9 +156,11 @@ export default function App() {
                 <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-ash">
                   {section === 'overview'
                     ? 'Overview'
-                    : section === 'protect'
-                      ? 'Protect'
-                      : 'Account'}
+                    : section === 'vantage'
+                      ? 'Vantage'
+                      : section === 'sentinel'
+                        ? 'Sentinel'
+                        : 'Account'}
                 </div>
                 <div className="space-y-0.5">
                   {items.map((item) => (
@@ -250,6 +263,7 @@ export default function App() {
                   onRemove={removeApp}
                 />
               )}
+              {screen === 'vantage' && <Vantage apps={apps} status={core.status} />}
               {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
               {screen === 'maze' && <Maze apps={apps} status={core.status} />}
               {screen === 'witness' && <Witness apps={apps} status={core.status} />}

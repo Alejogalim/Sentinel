@@ -51,6 +51,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "carbon" {
 		os.Exit(runCarbonCLI(os.Args[2:]))
 	}
+	// `sentinel-vantage vantage run --app ...` runs the attack simulation with
+	// no window, so the pass test can be reproduced from a shell.
+	if len(os.Args) > 1 && os.Args[1] == "vantage" {
+		os.Exit(runVantageCLI(os.Args[2:]))
+	}
 	// `sentinel-vantage core` serves the same API and the same built UI as the
 	// window, with no window: the screens are designed to work in a Chromium tab
 	// too, and the e2e harness needs the core without a desktop session.

@@ -31,6 +31,12 @@ Start here. This file says **who does what, in which order, and where our work m
 | Carbon | Hardening + measurement | Lead |
 | Nucleus | Server (licenses, Nightscope, hosted Perimeter) | Lead creates it; teammate adds license endpoint |
 
+The bundle is **Sentinel Vantage**. Its screens are grouped into two features: **Sentinel** defends
+(Dragnet, Perimeter, Tripwire, Maze, Witness, Lineup, Nightscope, Carbon) and **Vantage** attacks
+(one screen, Attack simulation). They share the app list, the store and the AI settings, and no
+route above changes. The engine is `internal/adversary`, a package with no UI dependency, so the
+offense side can become its own binary later without moving code.
+
 ## Order of work
 
 ```mermaid
@@ -315,6 +321,88 @@ POST /api/carbon/run { kind:"go"|"js", target?, pkg?, runs?, model?, consent? }
 //      sentinel-vantage carbon js [--runs 5] [--model name] [--consent]  (same provider and
 //      consent predicate as the route; --consent plus consentPreview for a cloud model)
 //      sentinel-vantage carbon summary [--json]
+```
+
+```jsonc
+// Vantage — the attack simulation. The bounds are the feature: loopback and private
+// targets only, read-only requests (GET/HEAD/OPTIONS/TRACE, plus one read-only
+// GraphQL introspection POST in deep mode), ≤80 standard / ≤220 deep requests, and a
+// finding exists only when a probe's own response proves it. A public target needs
+// both SENTINEL_VANTAGE_ALLOW_REMOTE=1 in the core's environment and consent:true;
+// deep:true needs consent:true too, even for a local target. intrusive:true needs
+// deep:true and consent:true and is the only mode that writes (see below).
+// Model use follows Dragnet's one predicate: a local model needs nothing, a cloud one
+// needs this request's consent and the install's consentPreview; the model writes only
+// the plan, and receives ids, titles and locations, never evidence.
+POST /api/vantage/run    { appId, ai?, consent?, deep?, intrusive? } -> 202 vantageStatus
+                                             (id is a run token; 400: deep without consent, or
+                                             intrusive without deep+consent; 409: three runs live)
+GET  /api/vantage/run?id=                     -> vantageStatus          (404 unknown; a stored
+                                                 numeric id reads back after a restart)
+GET  /api/vantage/runs?appId=&limit=          -> [ vantageRun ]         (limit default 20)
+POST /api/vantage/fix/preview { appId, runId } -> { fixes:[vantageFix] } (409: app has no folder)
+POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
+                                             (409: no folder, no automatic fix, or a patch no
+                                             longer matches; branch: committed on
+                                             sentinel/fix-vantage, from: the branch left behind)
+// vantageStatus = { id, appId, status:"running|done|error", steps:[step], report?, error?, storedId? }
+// step   = { agent:"recon|surface|probe|static|judge|done", title, detail, at, findings }
+// report = { target, kind:"url|folder|url+folder", mode:"standard|deep|intrusive", started, finished,
+//            duration, requests, steps[], findings[], score, summary, model?, notes? }
+// finding = { id:"V-001", severity:"critical|high|medium|low",
+//   category:"headers|cookies|tls|cors|injection|redirect|traversal|exposure|disclosure|
+//             methods|rate_limit|authz|csrf|ssrf|jwt|host_header|graphql|mass_assignment|
+//             stored_xss|login|client_secret|logic_in_client|sourcemap|endpoint_map|
+//             prompt_leak|debug_artifact",
+//   title, evidence, impact, fix, location:{url?,file?,line?,param?},
+//   confidence:"confirmed|likely", cwe?, autofix, originId? }
+//   originId is Dragnet's id for a static finding bridged into the report, which is how
+//   the fix route hands it back to Dragnet.Suggest.
+// score = 100 − 30·critical − 18·high − 8·medium − 3·low, floored at 0 (higher is better).
+// vantageRun = { id, appId, target, kind, created, score, findings }
+// vantageFix = { id:"FX-001", title, kind, summary, findingIds[], path, files[], diff }
+// vantageFixResult = { applied, files[], branch?, from?, fixes[] }
+// A batch is all-or-nothing: every patch is replayed on a temporary copy first, the
+// original→final text becomes one diff, and the same applier Dragnet uses writes it once.
+// Deep mode (deep:true) adds: forced browsing of 28 paths an SPA fallback is told apart
+// from; object enumeration at id±1 where a record carries sensitive fields; an SSRF
+// callback on a loopback listener (proof is the server connecting back); boolean SQL
+// injection on stable pages; Host / X-Forwarded-Host reflection; CRLF in a parameter;
+// JWT alg:none and a short list of common HMAC secrets; GraphQL introspection; and
+// token-less POST forms while a cookie is set. It writes nothing to the target.
+// Intrusive mode (intrusive:true) is the one that writes, under its own consent:
+// mass assignment (extra role/isAdmin fields against a POST form or a documented
+// create), stored XSS (a harmless <svg/onload=vantage-…> marker read back through
+// an HTML GET), and a login rate-limit probe (five wrong credentials, never a real
+// password, never user enumeration). A write happens only where a DELETE route was
+// proven first (OPTIONS allows DELETE, or the OpenAPI document says so); every record
+// carries a vantage- marker and is deleted again, and a refused DELETE is reported
+// with the URL that remains. Budget: 320 requests.
+// CLI: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]
+//      sentinel-vantage vantage run --app <id|name> --fix-all [--branch]
+```
+
+```go
+// internal/adversary — the engine behind the Vantage section
+type Target struct{ Kind, URL, Root string } // Kind is the app's "web"|"desktop"; URL and Root may both be set
+type Options struct {
+    AllowRemote bool
+    AI          ai.Client // writes the plan only
+    Model       string
+    OnStep      func(Step) // the live transcript
+    MaxRequests int        // 0 = DefaultMaxRequests (80), or DeepMaxRequests (220) when Deep
+    Deep        bool       // active exploitation checks; see the contract above
+    Intrusive   bool       // controlled writes (implies Deep); see the contract above
+}
+func CheckTarget(ctx context.Context, t Target, allowRemote bool) error // scope guard: loopback/private
+func Run(ctx context.Context, t Target, opts Options) (Report, error)
+func Suggest(root string, rep Report) ([]Fix, error)      // folder only; empty for a URL-only report
+func ApplyAll(root string, fixes []Fix, branch bool) (FixResult, error)
+// Agents are stages with fixed probes, not free-running models: recon maps pages,
+// scripts, robots and routes; surface reads headers, cookies, TLS, CORS, methods,
+// well-known paths and error bodies; probe exercises discovered parameters for
+// reflected markup, SQL errors, open redirects and traversal; static bridges
+// Dragnet; judge writes the plan. Every request is counted against MaxRequests.
 ```
 
 ```go

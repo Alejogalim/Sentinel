@@ -708,6 +708,125 @@ export type PerimeterSnapshot = {
   sessions: PerimeterSession[]
 }
 
+
+/** One agent's line in the attack transcript: who acted, and what it proved. */
+export type VantageStep = {
+  agent: string
+  title: string
+  detail: string
+  at: string
+  findings: number
+}
+
+export type VantageSeverity = 'critical' | 'high' | 'medium' | 'low'
+
+/** The layers the simulation reports on; the first eleven are live probes. */
+export type VantageCategory =
+  | 'headers'
+  | 'cookies'
+  | 'tls'
+  | 'cors'
+  | 'injection'
+  | 'redirect'
+  | 'traversal'
+  | 'exposure'
+  | 'disclosure'
+  | 'methods'
+  | 'rate_limit'
+  | 'client_secret'
+  | 'logic_in_client'
+  | 'sourcemap'
+  | 'endpoint_map'
+  | 'prompt_leak'
+  | 'debug_artifact'
+  | 'authz'
+  | 'csrf'
+  | 'ssrf'
+  | 'jwt'
+  | 'host_header'
+  | 'graphql'
+  | 'mass_assignment'
+  | 'stored_xss'
+  | 'login'
+
+/** One weakness. "confirmed" came from a probe's own response; "likely" is an absence. */
+export type VantageFinding = {
+  id: string
+  severity: VantageSeverity
+  category: VantageCategory
+  title: string
+  evidence: string
+  impact: string
+  fix: string
+  location: { url?: string; file?: string; line?: number; param?: string }
+  confidence: 'confirmed' | 'likely'
+  cwe?: string
+  /** True when a folder app has a patch the core can build for this finding. */
+  autofix: boolean
+  /** Dragnet's id for a static finding the simulation borrowed. */
+  originId?: string
+}
+
+export type VantageReport = {
+  target: string
+  /** How the run looked at the app: live url, source folder, or both. */
+  kind: 'url' | 'folder' | 'url+folder'
+  /** "standard" reads the surface; "deep" also runs active exploitation checks. */
+  mode?: 'standard' | 'deep' | 'intrusive'
+  started: string
+  finished: string
+  duration: number
+  requests: number
+  steps: VantageStep[]
+  findings: VantageFinding[]
+  score: number
+  summary: string
+  model?: string
+  notes?: string[]
+}
+
+/** The polling answer: steps stream while running, report appears at the end. */
+export type VantageStatus = {
+  id: string
+  appId: number
+  status: 'running' | 'done' | 'error'
+  steps: VantageStep[]
+  report?: VantageReport
+  error?: string
+  storedId?: number
+}
+
+export type VantageRunSummary = {
+  id: number
+  appId: number
+  target: string
+  kind: string
+  created: string
+  score: number
+  findings: number
+}
+
+/** One patch the core built for a finding, before anything is written. */
+export type VantageFix = {
+  id: string
+  title: string
+  kind: string
+  summary: string
+  findingIds: string[]
+  path: string
+  files: string[]
+  diff: string
+}
+
+export type VantageFixResult = {
+  applied: boolean
+  files: string[]
+  /** Present only when the batch was committed on a branch of its own. */
+  branch?: string
+  from?: string
+  fixes: VantageFix[]
+}
+
 export class CoreError extends Error {
   status: number
   constructor(status: number, message: string, path: string) {
@@ -920,6 +1039,32 @@ export const api = {
     request<CarbonResults>('/api/carbon/run', {
       method: 'POST',
       body: JSON.stringify(input),
+    }),
+
+
+  // Vantage routes are newer than the shell: a core built before them answers
+  // 404, and the screen says so inline. A run is asynchronous, so the UI polls
+  // its status; steps stream into the transcript as the agents finish.
+  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean }) =>
+    request<VantageStatus>('/api/vantage/run', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  vantageStatus: (id: string) =>
+    request<VantageStatus>(`/api/vantage/run?id=${encodeURIComponent(id)}`),
+  vantageRuns: (appId: number, limit?: number) =>
+    request<VantageRunSummary[]>(
+      `/api/vantage/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
+    ),
+  vantageFixPreview: (appId: number, runId: string) =>
+    request<{ fixes: VantageFix[] }>('/api/vantage/fix/preview', {
+      method: 'POST',
+      body: JSON.stringify({ appId, runId }),
+    }),
+  vantageFixApply: (appId: number, runId: string, opts?: { branch?: boolean }) =>
+    request<VantageFixResult>('/api/vantage/fix/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, runId, ...opts }),
     }),
 
   license: () => request<LicenseStatus>('/api/license'),

@@ -9,6 +9,10 @@ export type AppView = {
   kindLabel: 'live URL' | 'source folder'
   target: string
   isURL: boolean
+  /** The live address, when the app has one (a web app may also have a root). */
+  url?: string
+  /** The source folder, when the app has one: the only apps Vantage can patch. */
+  root?: string
   created: string
 }
 
@@ -19,6 +23,8 @@ function toView(a: CoreApp): AppView {
     kindLabel: a.kind === 'web' ? 'live URL' : 'source folder',
     target: a.url || a.root || '',
     isURL: a.kind === 'web',
+    url: a.url,
+    root: a.root,
     created: a.created,
   }
 }
