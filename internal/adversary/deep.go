@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -104,11 +105,23 @@ func pageTitle(body []byte) string {
 
 // visibleText is the body text with tags and scripts removed: the words a
 // reader sees, which differ between a 404 and a page inside the same layout.
+//
+// RE2 has no backreferences, so a script and a style block are stripped by two
+// explicit patterns. They are compiled once, at package level: compiling a regex
+// inside a function that runs per response is both wasteful and, as this line
+// proved the first time it ran in parallel, a panic waiting to happen.
 func visibleText(body []byte) string {
-	b := regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</\1>`).ReplaceAll(body, nil)
-	b = regexp.MustCompile(`(?s)<[^>]*>`).ReplaceAll(b, []byte(" "))
+	b := scriptBlockRe.ReplaceAll(body, nil)
+	b = styleBlockRe.ReplaceAll(b, nil)
+	b = tagRe.ReplaceAll(b, []byte(" "))
 	return strings.ToLower(strings.Join(strings.Fields(string(b)), " "))
 }
+
+var (
+	scriptBlockRe = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	styleBlockRe  = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
+	tagRe         = regexp.MustCompile(`(?s)<[^>]*>`)
+)
 
 // bodySkeleton keeps only the tag names of an HTML document, which is what stays
 // the same across two renders of one shell.
@@ -256,60 +269,97 @@ func (s *sim) checkForcedBrowsing(ctx context.Context) {
 		{"/staging", "Staging area is publicly reachable", Medium, "CWE-284", true},
 	}
 
+	// Force-browsing is a list of independent probes: the answer to one path does
+	// not depend on any other, so they run with bounded parallelism. A real app
+	// answers in tens of milliseconds; doing this serially made the scan feel
+	// slow for no reason, and "slow" reads as "loading" on a demo screen.
 	found := 0
+	var mu sync.Mutex // guards found, the findings slice, and the maps below
+	work := make(chan deepPath)
+	var wg sync.WaitGroup
+	workers := forceBrowseWorkers
+	if remain := s.max - s.spent(); remain < workers*(len(paths)/4) {
+		// A small remaining budget is spent serially: a burst of workers would
+		// just race to the budget and none of them would learn anything.
+		workers = 1
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range work {
+				if ctx.Err() != nil || s.spent() >= s.max {
+					continue // drain: the producer is not to be blocked
+				}
+				u := s.base.Scheme + "://" + s.base.Host + p.path
+				status, hdr, body, err := s.probeGet(ctx, u, nil)
+				if err != nil {
+					continue
+				}
+				if status == http.StatusUnauthorized || status == http.StatusForbidden {
+					mu.Lock()
+					s.protected[u] = status
+					mu.Unlock()
+					continue
+				}
+				if status != http.StatusOK || len(body) == 0 {
+					continue
+				}
+				// A single-page app answers 200 for every path with the same
+				// shell, and a JSON catch-all answers 200 with an error
+				// envelope. Both are compared against the path nothing serves.
+				if bytes.Equal(body, s.rootBody) || s.isFallback(status, hdr, body) {
+					continue
+				}
+				sensitive := sensitiveKeyRe.Match(body)
+				if !sensitive && !p.adminish {
+					continue
+				}
+				sev := p.severity
+				title := p.title
+				if sensitive {
+					sev = High
+					title = "Data records are readable without a session (" + p.path + ")"
+				}
+				evidence := fmt.Sprintf("GET %s → 200, %d bytes", u, len(body))
+				if sensitive {
+					evidence += "; the body carries fields named in " + firstSensitiveField(body)
+				}
+				mu.Lock()
+				found++
+				s.add(Finding{
+					Severity:   sev,
+					Category:   CatAuthz,
+					Title:      title,
+					Evidence:   evidence,
+					Impact:     "A route the app never links to is reachable by anyone who guesses its name. Force-browsing a few dozen common names is the first minute of a real attack.",
+					Fix:        "Require authentication and an authorisation check on the route itself, not only on the link to it; answer 404 (not 403) to someone who should not know it exists.",
+					Location:   Location{URL: u},
+					Confidence: "confirmed",
+					CWE:        p.cwe,
+				})
+				mu.Unlock()
+			}
+		}()
+	}
 	for _, p := range paths {
-		if ctx.Err() != nil || s.requests >= s.max {
+		if ctx.Err() != nil || s.spent() >= s.max {
 			break
 		}
-		u := s.base.Scheme + "://" + s.base.Host + p.path
-		status, hdr, body, err := s.probeGet(ctx, u, nil)
-		if err != nil {
-			continue
-		}
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			s.protected[u] = status
-			continue
-		}
-		if status != http.StatusOK || len(body) == 0 {
-			continue
-		}
-		// A single-page app answers 200 for every path with the same shell,
-		// and a JSON catch-all answers 200 with an error envelope. Both are
-		// compared against the path nothing serves.
-		if bytes.Equal(body, s.rootBody) || s.isFallback(status, hdr, body) {
-			continue
-		}
-		sensitive := sensitiveKeyRe.Match(body)
-		if !sensitive && !p.adminish {
-			continue
-		}
-		found++
-		sev := p.severity
-		title := p.title
-		if sensitive {
-			sev = High
-			title = "Data records are readable without a session (" + p.path + ")"
-		}
-		evidence := fmt.Sprintf("GET %s → 200, %d bytes", u, len(body))
-		if sensitive {
-			evidence += "; the body carries fields named in " + firstSensitiveField(body)
-		}
-		s.add(Finding{
-			Severity:   sev,
-			Category:   CatAuthz,
-			Title:      title,
-			Evidence:   evidence,
-			Impact:     "A route the app never links to is reachable by anyone who guesses its name. Force-browsing a few dozen common names is the first minute of a real attack.",
-			Fix:        "Require authentication and an authorisation check on the route itself, not only on the link to it; answer 404 (not 403) to someone who should not know it exists.",
-			Location:   Location{URL: u},
-			Confidence: "confirmed",
-			CWE:        p.cwe,
-		})
+		work <- p
 	}
+	close(work)
+	wg.Wait()
 	if found > 0 {
 		s.note(fmt.Sprintf("exploit: %d forced-browsing path(s) answered with content", found))
 	}
 }
+
+// forceBrowseWorkers is how many force-browsing probes run at once. It is small
+// on purpose: this is a simulation against the operator's own app, and a burst of
+// thirty parallel requests is a load test, not a check. Four is enough to make
+// the scan feel instant without ever being the busiest client the app sees.
+const forceBrowseWorkers = 4
 
 // firstSensitiveField names one field for the evidence line, so the report
 // shows what leaked without pasting the record.
