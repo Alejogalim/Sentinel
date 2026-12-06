@@ -24,19 +24,19 @@ export function SentinelMark({ className }: { className?: string }) {
            L102 26
            L94 50
            L94 118
-           L114 136
-           L135 118
-           L135 50
-           L154 28
+           L116 136
+           L138 118
+           L138 50
+           L151 28
            L165 40
            L165 136
            L85 199
            L2 136
            L2 40
-           L14 28
-           L35 50
-           L35 118
-           L55 136
+           L15 28
+           L29 50
+           L29 118
+           L52 136
            L75 118
            L75 50
            L68 26
