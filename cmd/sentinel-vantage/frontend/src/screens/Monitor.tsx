@@ -13,6 +13,7 @@ const FEED_KINDS: Record<string, true> = {
     score: true,
     decoy_hit: true,
     tarpit: true,
+    attack: true,
 }
 
 // clampLevel folds an out-of-range level into 0..3.
@@ -102,6 +103,9 @@ export default function Monitor({status}: {status: CoreStatus}) {
     const [snapshot, setSnapshot] = useState<PerimeterSnapshot | null>(null)
     const [offline, setOffline] = useState(false)
     const [feed, setFeed] = useState<CoreEvent[]>([])
+    // Sessions whose address is still pinned after a session reset: the row offers a
+    // second click that releases the address instead of quietly snapping back to L3.
+    const [ipPinned, setIpPinned] = useState<Record<string, boolean>>({})
     // Every frame, not the newest render state: a burst within one render tick
     // would otherwise collapse into a single feed entry.
     useEvents(status, '/api/perimeter/events', (e) => {
@@ -133,8 +137,46 @@ export default function Monitor({status}: {status: CoreStatus}) {
 
     const sessions = snapshot?.sessions ?? []
     const absorbed = snapshot?.absorbed ?? 0
+    const blocked = snapshot?.blocked ?? 0
     const agents = sessions.filter((s) => s.level >= 2).length
     const fastest = fastestDetection(sessions)
+
+    // resetSession clears one session's ladder state optimistically; the next poll
+    // corrects it if Perimeter answers 404 (the session expired) or fails. When the
+    // core answers {ipPinned:true} the address is still pinned, so the row keeps a
+    // "Release address" click that repeats the reset with ?scope=ip.
+    const resetSession = (id: string, scope?: 'ip') => {
+        if (scope !== 'ip') {
+            setSnapshot((prev) =>
+                prev === null
+                    ? prev
+                    : {
+                        ...prev,
+                        sessions: prev.sessions.map((s) =>
+                            s.id === id ? {...s, level: 0, risk: 0, reason: '', signals: [], history: []} : s,
+                        ),
+                    },
+            )
+        }
+        void api
+            .resetSession(id, scope)
+            .then((res) => {
+                setIpPinned((prev) => {
+                    const next = {...prev}
+                    if (res?.ipPinned) next[id] = true
+                    else delete next[id]
+                    return next
+                })
+            })
+            .catch(() => {
+                // The session is gone, or the core is unreachable; the poll resyncs.
+                setIpPinned((prev) => {
+                    const next = {...prev}
+                    delete next[id]
+                    return next
+                })
+            })
+    }
 
     return (
         <section className="monitor" aria-labelledby="monitor-title">
@@ -154,6 +196,10 @@ export default function Monitor({status}: {status: CoreStatus}) {
                         <div>
                             <dt>Requests absorbed by Maze</dt>
                             <dd>{absorbed}</dd>
+                        </div>
+                        <div>
+                            <dt>Attacks blocked</dt>
+                            <dd>{blocked}</dd>
                         </div>
                         <div>
                             <dt>Fastest detection</dt>
@@ -179,7 +225,9 @@ export default function Monitor({status}: {status: CoreStatus}) {
                         <th scope="col">Level</th>
                         <th scope="col">Requests</th>
                         <th scope="col">Detected in</th>
+                        <th scope="col">Signals</th>
                         <th scope="col">Reason</th>
+                        <th scope="col"><span className="sr-only">Actions</span></th>
                     </tr>
                     </thead>
                     <tbody>
@@ -197,7 +245,38 @@ export default function Monitor({status}: {status: CoreStatus}) {
                             </td>
                             <td className="mono num">{s.requests}</td>
                             <td className="mono num">{fmtSeconds(s.latency_ms)}</td>
+                            <td className="signals">
+                                {/* Go marshals an empty string slice as null. */}
+                                {(s.signals ?? []).length === 0 && <span className="signal-none">—</span>}
+                                {(s.signals ?? []).map((sig) => (
+                                    <span
+                                        key={sig}
+                                        className={sig.startsWith('shield:') ? 'signal is-attack' : 'signal'}
+                                    >
+                                        {sig}
+                                    </span>
+                                ))}
+                            </td>
                             <td className="reason">{s.reason || '—'}</td>
+                            <td className="row-actions">
+                                <button
+                                    type="button"
+                                    className="reset-btn"
+                                    onClick={() => resetSession(s.id)}
+                                >
+                                    Reset<span className="sr-only"> session {s.id}</span>
+                                </button>
+                                {ipPinned[s.id] && (
+                                    <button
+                                        type="button"
+                                        className="reset-btn release-btn"
+                                        onClick={() => resetSession(s.id, 'ip')}
+                                        title="Also clear this address's record budget and cookie-less counters"
+                                    >
+                                        Release address<span className="sr-only"> for session {s.id}</span>
+                                    </button>
+                                )}
+                            </td>
                         </tr>
                     ))}
                     </tbody>
@@ -211,11 +290,19 @@ export default function Monitor({status}: {status: CoreStatus}) {
                 <h3 id="feed-title">Live feed</h3>
                 <ul className="feed-list">
                     {feed.map((e, i) => (
-                        <li className="feed-item" key={`${e.ts}-${e.session}-${e.kind}-${i}`}>
+                        <li
+                            className={e.kind === 'attack' ? 'feed-item is-attack' : 'feed-item'}
+                            key={`${e.ts}-${e.session}-${e.kind}-${i}`}
+                        >
                             <time className="mono feed-time" dateTime={e.ts}>{clock(e.ts)}</time>
                             <span className="mono feed-session">{e.session}</span>
                             <span className="feed-kind">{e.kind}</span>
-                            <span className="feed-reason">{e.reason || '—'}</span>
+                            <span className="feed-reason">
+                                {e.reason || '—'}
+                                {e.kind === 'attack' && e.path && (
+                                    <span className="feed-path mono"> {e.path}</span>
+                                )}
+                            </span>
                         </li>
                     ))}
                     {feed.length === 0 && (

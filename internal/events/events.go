@@ -19,6 +19,7 @@ const (
 	KindDecoyHit     Kind = "decoy_hit"
 	KindCanaryServed Kind = "canary_served"
 	KindTarpit       Kind = "tarpit"
+	KindAttack       Kind = "attack"
 )
 
 // Event is one Perimeter event, as streamed over SSE (WORKFLOW.md contract).

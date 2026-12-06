@@ -59,28 +59,25 @@ func TestScoreAndContributions(t *testing.T) {
 
 func TestDefaultModelLoads(t *testing.T) {
 	m := DefaultModel()
-	if m.N != 0 || m.AUC != 0 {
-		t.Fatalf("prior N=%d AUC=%v, want 0/0", m.N, m.AUC)
+	if m.N <= 0 || m.AUC <= 0 {
+		t.Fatalf("embedded model N=%d AUC=%v, want a trained model", m.N, m.AUC)
 	}
 	for i, name := range FeatureNames {
 		if name == "" {
 			t.Fatalf("feature %d unnamed", i)
 		}
 	}
-	// Required sign structure of the prior: rpm, seq_enum, missing_referer_ratio,
-	// decoy_hits and headless_hints push up; backtrack_ratio and asset_ratio push down;
-	// the ambiguous shape features carry no weight.
-	for i, want := range [NumFeatures]int{1, 0, 0, 0, -1, 1, -1, 1, 1, 1} {
-		got := 0
-		switch {
-		case m.W[i] > 0:
-			got = 1
-		case m.W[i] < 0:
-			got = -1
-		}
-		if got != want {
-			t.Errorf("weight %q = %v, want sign %d", FeatureNames[i], m.W[i], want)
-		}
+	// Behavioral shape, not individual weights (the trained vector carries the data's own
+	// signs): a session with throughput, sequential paging, no assets, no beacon and a
+	// headless fingerprint scores at the top of the ladder; an ordinary human page view
+	// stays far below the first threshold.
+	agent := Features{20, 0.5, 2, 0.4, 0, 1, 0, 1, 0, 1}
+	if s := m.Score(agent); s < 0.9 {
+		t.Fatalf("agent-like features score %v, want ≥0.9", s)
+	}
+	human := Features{1, 1, 0, 0.6, 0, 0, 0.8, 0, 0, 0}
+	if s := m.Score(human); s >= DefaultThresholds[0] {
+		t.Fatalf("human-like features score %v, want below %v", s, DefaultThresholds[0])
 	}
 }
 

@@ -164,5 +164,10 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .shell { grid-template-columns: 1fr; }
   .sidebar { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
   .grid-2 { grid-template-columns: 1fr; }
-  .content { padding: 20px; }
+  /* The six-column table is wider than a phone. Without these two lines the
+     grid column grows to the table's min-content width, the page overflows the
+     viewport, and the pager's Next button ends up under the table cells
+     (unclickable at 390px). Shrink the column and scroll the table instead. */
+  .content { padding: 20px; min-width: 0; }
+  .card { overflow-x: auto; }
 }

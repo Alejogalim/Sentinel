@@ -314,6 +314,67 @@
     border-color: var(--ember);
 }
 
+/* Signals: why a session is flagged; a shield attack reads ember. */
+
+.signals {
+    max-width: 34ch;
+}
+
+.signal {
+    display: inline-block;
+    margin: 1px 4px 1px 0;
+    padding: 1px 6px;
+    border: 1px solid var(--seam);
+    border-radius: 2px;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    color: var(--ash);
+    white-space: nowrap;
+}
+
+.signal.is-attack {
+    color: var(--ember);
+    border-color: var(--ember);
+}
+
+.signal-none {
+    color: var(--ash);
+}
+
+.row-actions {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.reset-btn {
+    padding: 2px 10px;
+    border: 1px solid var(--seam);
+    border-radius: 2px;
+    background: transparent;
+    color: var(--gold);
+    font: inherit;
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+}
+
+.reset-btn:hover {
+    border-color: var(--gold);
+    color: var(--gold-bright);
+}
+
+.release-btn {
+    margin-left: 6px;
+    border-color: var(--ember);
+    color: var(--ember);
+}
+
+.release-btn:hover {
+    border-color: var(--ember);
+    color: var(--ivory);
+}
+
 /* Live feed. */
 
 .feed {
@@ -372,6 +433,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.feed-item.is-attack .feed-kind,
+.feed-item.is-attack .feed-reason {
+    color: var(--ember);
+}
+
+.feed-item.is-attack .feed-time,
+.feed-item.is-attack .feed-session {
+    color: var(--ember);
+}
+
+.feed-path {
+    color: var(--ash);
 }
 
 .feed-empty {

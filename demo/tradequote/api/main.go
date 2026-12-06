@@ -11,6 +11,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -77,6 +79,7 @@ type Line struct {
 
 type Quote struct {
 	ID        string    `json:"id"`
+	Owner     string    `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	Customer  string    `json:"customer"`
 	Region    string    `json:"region"`
@@ -147,6 +150,25 @@ type server struct {
 	quotes   []Quote
 	seq      int
 	web      string
+}
+
+const ownerCookie = "tq_owner"
+
+// validOwner reports whether v is one of our 128-bit hex owner tokens.
+func validOwner(v string) bool {
+	if len(v) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil
+}
+
+// ownerFrom returns the caller's owner token, or "" when it has none.
+func ownerFrom(r *http.Request) string {
+	if c, err := r.Cookie(ownerCookie); err == nil && validOwner(c.Value) {
+		return c.Value
+	}
+	return ""
 }
 
 func (s *server) region(id string) (Region, bool) {
@@ -271,6 +293,22 @@ func (s *server) handleCreateQuote(w http.ResponseWriter, r *http.Request) {
 	quote.Region = reg.ID
 	quote.Notes = strings.TrimSpace(req.Notes)
 	quote.CreatedAt = time.Now().UTC()
+	quote.Owner = ownerFrom(r)
+	if quote.Owner == "" {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not mint owner token"})
+			return
+		}
+		quote.Owner = hex.EncodeToString(b)
+		http.SetCookie(w, &http.Cookie{
+			Name:     ownerCookie,
+			Value:    quote.Owner,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 
 	s.quotesMu.Lock()
 	s.seq++
@@ -282,22 +320,25 @@ func (s *server) handleCreateQuote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleQuotes(w http.ResponseWriter, r *http.Request) {
+	owner := ownerFrom(r)
 	s.quotesMu.Lock()
-	out := make([]Quote, len(s.quotes))
-	copy(out, s.quotes)
-	s.quotesMu.Unlock()
-	if out == nil {
-		out = []Quote{}
+	out := make([]Quote, 0, len(s.quotes))
+	for _, q := range s.quotes {
+		if owner != "" && q.Owner == owner {
+			out = append(out, q)
+		}
 	}
+	s.quotesMu.Unlock()
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/quotes/")
+	owner := ownerFrom(r)
 	s.quotesMu.Lock()
 	defer s.quotesMu.Unlock()
 	for _, q := range s.quotes {
-		if q.ID == id {
+		if q.ID == id && owner != "" && q.Owner == owner {
 			writeJSON(w, http.StatusOK, q)
 			return
 		}

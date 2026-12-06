@@ -118,6 +118,8 @@ Ports: Tradequote `:8080` · Perimeter proxy `:8000`, admin `:7701` · Nucleus `
 
 ## Shared contracts
 
+> **Perimeter change (m2): affects the teammate** — `PerimeterSession` gains `signals`, the snapshot gains `blocked`, and the Monitor talks to `POST /api/perimeter/sessions/{id}/reset`; nothing the teammate owns changes shape.
+
 ```jsonc
 // Vantage core API — 127.0.0.1:7710, loopback origins only, writes are JSON
 GET    /api/health                        -> { ok, version }
@@ -126,6 +128,8 @@ POST   /api/apps         { name, kind, root?, url? } -> app (201)
 PATCH  /api/apps/{id}    { name?, kind?, root?, url? } -> app
 DELETE /api/apps/{id}                     -> 204, cascades findings/reports
 GET    /api/events                        -> SSE
+POST   /api/perimeter/sessions/{id}/reset?scope=ip -> 204 (404: no such session; 200 { ipPinned:true } when
+                                         the session's address stays pinned) — clears level, signals, records, window
 POST   /api/dragnet/consent { appId }     -> { chunks:[{index,line,endLine,text}], redactions, local } (409: no AI provider)
 POST   /api/dragnet/scan    { appId, ai, consent } -> report (persisted)
 GET    /api/dragnet/report?appId=         -> report (404 before the first scan)
@@ -154,8 +158,76 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
 ```
 
 ```jsonc
-// Perimeter event — SSE GET :7701/events
-{ "ts": "...", "session": "s_ab12", "kind": "request|score|ladder|decoy_hit|canary_served|tarpit",
+// Perimeter admin API — :7701, loopback only (Vantage reaches it via the core proxy above)
+GET  /healthz                    -> 200 "ok"
+GET  /events                     -> SSE (see Perimeter event below)
+GET  /sessions                   -> { absorbed, blocked, sessions:[ session ] }
+POST /sessions/{id}/reset[?scope=ip] -> 204 (404: unknown/expired session; 400: unknown scope);
+//   clears level, signals, records and window. scope=ip also clears the session's address
+//   state (its record set, cookie-less counters and record pin). Without a scope the session
+//   alone is cleared; if its address is still pinned the answer is 200 {"ipPinned":true}.
+GET  /config                     -> config
+PUT  /config { thresholds?, ladder? } -> config
+// session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
+//             history, features,
+//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"] }
+// records = distinct data records received (canonical JSON hashes); "budget" = session record
+//           budget crossed, "ip_budget" = the address's daily record budget is spent
+// absorbed = requests absorbed by Maze/tarpit; blocked = shield refusals since start (cumulative)
+
+// Perimeter beacon — served by Perimeter itself, never proxied, never scored
+GET  /__snt/b.js                 -> JS: POST /__snt/b { webdriver, headlessUA, outerZero, cdp, n }
+POST /__snt/b   { webdriver, headlessUA, outerZero, cdp, n } -> 204
+//   The script is no-store and served at a fixed path; Perimeter mints n for the requesting
+//   cookie's session at serve time (HMAC(secret, sessionID|unix-minute), valid for 30
+//   minutes). A cached HTML page therefore still asks for and receives a fresh nonce. A
+//   missing, forged or stale nonce makes the whole answer count for nothing: the session is
+//   not proven, so its model exemption is not granted (curl must at least fetch our script
+//   and echo the nonce it carries).
+//   webdriver  = navigator.webdriver === true
+//   headlessUA = /HeadlessChrome/i tests navigator.userAgent
+//   outerZero  = window.outerWidth === 0 && window.outerHeight === 0
+//   cdp        = the Runtime.enable console-preview side effect (error .stack getter); NOT a
+//                reliable headful-CDP tell (Chromium ≥ M137 and patched drivers return false)
+// Any true records the session's "automation" signal and sets headless_hints = 1; webdriver
+// also keeps its own "webdriver" signal.
+```
+
+```yaml
+# perimeter.yaml — the shield and budget blocks (both optional; defaults apply)
+trusted_proxies: []              # CIDRs of proxies whose X-Forwarded-For is believed; when the
+                                 #   peer is trusted, the client is the rightmost untrusted hop
+shield:
+  enabled: true
+  limits: [{ path: "/api/materials", param: "pageSize", max: 24 }]  # per-param numeric cap (UI never asks more)
+  max_body_bytes: 65536          # 64 KiB; larger bodies are refused (413)
+  writes_per_minute: 20          # POST/PUT/PATCH/DELETE per session (3x that per address)
+budget:
+  cookieless_per_10m: 30         # cookie-less page/API requests one IP may make per 10 min
+  cookieless_data_per_10m: 5     # cookie-less DATA responses per IP per 10 min (decided on the
+                                 #   response: JSON counts whatever the request claimed); past it: 429
+  records_per_session: 300       # distinct data records one session may receive (L2; 2x → L3)
+  records_per_ip_day: 800        # distinct records across an IP's sessions per rolling 24 h;
+                                 #   the page that would cross it is withheld and the address is
+                                 #   pinned L3 for data ("ip_budget") until the window clears
+
+# A record is one element of a proxied data response's record array: the largest array among the
+# value's fields, descended through nested objects up to three levels (Tradequote's
+# {"items":[…]} and envelopes that nest it), or a lone top-level object (a detail endpoint).
+# NDJSON is counted line by line; a text/plain body starting with "[" or "{" counts too; a UTF-8
+# BOM is ignored. Counting is by canonical hash, so pages, queries, methods, cookie rotation and
+# Range requests buy nothing (Range/If-Range are stripped from non-asset requests).
+# Paths are normalized (case, "//", ".", "..", ";params", trailing "/") for Shield matching,
+# asset detection and RouteTemplate only; the upstream receives the original path.
+# At level 3, and from a pinned address, every non-HTML, non-asset 200 is withheld (oversized
+# bodies included): documents, assets, the beacon, robots/llms/AGENTS and /api/healthz-style
+# health paths still work.
+```
+
+```jsonc
+// Perimeter event — SSE GET :7701/events (and relayed by the core at /api/perimeter/events)
+// attack = the shield refused a request; Reason is "<rule>: <detail>" and Path is the request path.
+{ "ts": "...", "session": "s_ab12", "kind": "request|score|ladder|decoy_hit|canary_served|tarpit|attack",
   "path": "/api/materials", "risk": 0.87, "level": 2, "reason": "34 routes/min, no assets loaded" }
 ```
 

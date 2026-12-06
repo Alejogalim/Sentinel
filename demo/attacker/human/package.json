@@ -1,0 +1,15 @@
+{
+  "name": "sentinel-human-sim",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Simulated (scripted, not real) human browsing sessions through Perimeter, for Perimeter training data",
+  "main": "driver.js",
+  "type": "commonjs",
+  "scripts": {
+    "record": "node driver.js --sessions 20 --parallel 4 --out ../../../data/human-sim-manifest.json"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}

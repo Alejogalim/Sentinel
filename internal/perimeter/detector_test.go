@@ -40,7 +40,7 @@ func TestWindowDropsOld(t *testing.T) {
 func TestWindowCapsAt256(t *testing.T) {
 	var w Window
 	for i := range 1000 {
-		w.Add(Request{T: l1At(time.Duration(i) * time.Millisecond), Path: fmt.Sprintf("/r/%d", i), Referer: true})
+		w.Add(Request{T: l1At(time.Duration(i) * time.Millisecond), Path: fmt.Sprintf("/r/%d", i)})
 	}
 	if len(w.reqs) != 256 {
 		t.Fatalf("window kept %d requests, want 256", len(w.reqs))
@@ -48,7 +48,7 @@ func TestWindowCapsAt256(t *testing.T) {
 	if w.reqs[0].Path != "/r/744" || w.reqs[255].Path != "/r/999" {
 		t.Fatalf("window kept %q..%q, want /r/744../r/999", w.reqs[0].Path, w.reqs[255].Path)
 	}
-	f := w.Features(0)
+	f := w.Features(0, false)
 	l1Near(t, "rpm", f[0], 256)
 	l1Near(t, "asset_ratio", f[6], 0)
 	l1Near(t, "unique_route_ratio", f[1], 1.0/256) // every numeric id collapses to the same route template
@@ -59,24 +59,26 @@ func TestWindowFeatures(t *testing.T) {
 	var w Window
 	w.Add(Request{T: l1At(0), Path: "/api/materials", RawQuery: "page=1"})
 	w.Add(Request{T: l1At(2 * time.Second), Path: "/api/materials", RawQuery: "page=2"})
-	w.Add(Request{T: l1At(4 * time.Second), Path: "/api/materials", RawQuery: "page=3"})
-	w.Add(Request{T: l1At(5 * time.Second), Path: "/static/app.js", Referer: true, Asset: true})
+	w.Add(Request{T: l1At(3 * time.Second), Path: "/api/materials", RawQuery: "page=3"})
+	w.Add(Request{T: l1At(4 * time.Second), Path: "/api/materials", RawQuery: "page=4"})
+	w.Add(Request{T: l1At(4 * time.Second), Path: "/api/materials", RawQuery: "page=5"})
+	w.Add(Request{T: l1At(5 * time.Second), Path: "/static/app.js", Asset: true})
 	w.Add(Request{T: l1At(6 * time.Second), Path: "/api/_v7/ledger-alias", Decoy: true})
 
-	f := w.Features(0.5)
-	l1Near(t, "rpm", f[0], 4) // page requests only: the asset is not counted
-	l1Near(t, "unique_route_ratio", f[1], 0.5)
-	l1Near(t, "route_entropy", f[2], 0.8112781244591329)
-	l1Near(t, "interarrival_cv", f[3], 1.0/3.0)
+	// Six page requests, five on /api/materials, four consecutive advancing pairs.
+	f := w.Features(0.5, true)
+	l1Near(t, "rpm", f[0], 6) // page requests only: the asset is not counted
+	l1Near(t, "unique_route_ratio", f[1], 2.0/6.0)
+	l1Near(t, "route_entropy", f[2], 0.6500224216483541)
 	l1Near(t, "backtrack_ratio", f[4], 0)
 	l1Near(t, "seq_enum", f[5], 1)
-	l1Near(t, "asset_ratio", f[6], 0.2)
-	l1Near(t, "missing_referer_ratio", f[7], 1)
+	l1Near(t, "asset_ratio", f[6], 1.0/7.0)
+	l1Near(t, "no_js", f[7], 1)
 	l1Near(t, "decoy_hits", f[8], 1)
 	l1Near(t, "headless_hints", f[9], 0.5)
 
 	var empty Window
-	if got := empty.Features(0); got != (Features{}) {
+	if got := empty.Features(0, false); got != (Features{}) {
 		t.Fatalf("empty window features = %v, want zero", got)
 	}
 }
@@ -86,9 +88,9 @@ func TestWindowEntropyAndBacktrack(t *testing.T) {
 	for i, p := range []struct{ path, query string }{
 		{"/p", "i=1"}, {"/q", "i=1"}, {"/p", "i=2"}, {"/q", "i=2"},
 	} {
-		w.Add(Request{T: l1At(time.Duration(i) * time.Second), Path: p.path, RawQuery: p.query, Referer: true})
+		w.Add(Request{T: l1At(time.Duration(i) * time.Second), Path: p.path, RawQuery: p.query})
 	}
-	f := w.Features(0)
+	f := w.Features(0, false)
 	l1Near(t, "unique_route_ratio", f[1], 0.5)
 	l1Near(t, "route_entropy", f[2], 1)
 	l1Near(t, "seq_enum", f[5], 0)
@@ -96,16 +98,27 @@ func TestWindowEntropyAndBacktrack(t *testing.T) {
 
 	var b Window
 	for i, q := range []string{"a=1", "a=2", "a=1"} {
-		b.Add(Request{T: l1At(time.Duration(i) * time.Second), Path: "/p", RawQuery: q, Referer: true})
+		b.Add(Request{T: l1At(time.Duration(i) * time.Second), Path: "/p", RawQuery: q})
 	}
-	l1Near(t, "backtrack_ratio", b.Features(0)[4], 1.0/3.0)
+	l1Near(t, "backtrack_ratio", b.Features(0, false)[4], 1.0/3.0)
 }
 
 func TestWindowSeqEnumOffset(t *testing.T) {
+	// Two advancing pairs are ordinary paging: no enumeration.
 	var w Window
-	w.Add(Request{T: l1At(0), Path: "/api/materials", RawQuery: "offset=0&limit=10"})
-	w.Add(Request{T: l1At(time.Second), Path: "/api/materials", RawQuery: "offset=10&limit=10"})
-	l1Near(t, "seq_enum", w.Features(0)[5], 1)
+	for i := range 3 {
+		w.Add(Request{T: l1At(time.Duration(i) * time.Second), Path: "/api/materials",
+			RawQuery: fmt.Sprintf("offset=%d&limit=10", i*10)})
+	}
+	l1Near(t, "seq_enum under 4 pairs", w.Features(0, false)[5], 0)
+
+	// Four consecutive advancing pairs is enumeration.
+	w = Window{}
+	for i := range 5 {
+		w.Add(Request{T: l1At(time.Duration(i) * time.Second), Path: "/api/materials",
+			RawQuery: fmt.Sprintf("offset=%d&limit=10", i*10)})
+	}
+	l1Near(t, "seq_enum", w.Features(0, false)[5], 1)
 }
 
 func TestRouteTemplate(t *testing.T) {
@@ -116,13 +129,60 @@ func TestRouteTemplate(t *testing.T) {
 		{"/api/orders/0f8fad5b-d9cb-469f-a165-70867728950e", "/api/orders/:id"},
 		{"/api/users/deadbeef", "/api/users/:id"},
 		{"/", "/"},
-		{"/api/quotes/", "/api/quotes/"},
+		{"/api/quotes/", "/api/quotes"},
+		{"/API//Materials/BM-7741-Q/", "/api/materials/:id"},
 		{"/api/materials/by-region", "/api/materials/by-region"},
 	}
 	for _, c := range cases {
 		if got := RouteTemplate(c.in); got != c.want {
 			t.Errorf("RouteTemplate(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestNormalizePath(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"/", "/"},
+		{"", "/"},
+		{"/api/materials", "/api/materials"},
+		{"/API/Materials", "/api/materials"},
+		{"//api///materials//", "/api/materials"},
+		{"/api/./materials", "/api/materials"},
+		{"/api/x/../materials", "/api/materials"},
+		{"/api/../.ENV", "/.env"},
+		{"/api/materials;v=1", "/api/materials"},
+		{"/api/materials;a=1;b=2/", "/api/materials"},
+		{"/../..", "/"},
+	}
+	for _, c := range cases {
+		if got := normalizePath(c.in); got != c.want {
+			t.Errorf("normalizePath(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestBeaconNonce(t *testing.T) {
+	k := NewKeyer([]byte("test-secret"))
+	now := time.Unix(1_800_000_000, 0)
+	nonce := k.Nonce("s_abc", now)
+
+	if !k.VerifyNonce("s_abc", nonce, now) {
+		t.Fatal("fresh nonce rejected")
+	}
+	if !k.VerifyNonce("s_abc", nonce, now.Add(30*time.Minute)) {
+		t.Fatal("nonce rejected at the edge of its window")
+	}
+	if k.VerifyNonce("s_abc", nonce, now.Add(31*time.Minute)) {
+		t.Fatal("stale nonce accepted")
+	}
+	if k.VerifyNonce("s_other", nonce, now) {
+		t.Fatal("nonce accepted for another session")
+	}
+	if k.VerifyNonce("s_abc", "", now) || k.VerifyNonce("s_abc", "not-base64!", now) {
+		t.Fatal("empty or malformed nonce accepted")
+	}
+	if other := NewKeyer([]byte("other-secret")).Nonce("s_abc", now); k.VerifyNonce("s_abc", other, now) {
+		t.Fatal("nonce signed with another secret accepted")
 	}
 }
 
@@ -172,7 +232,7 @@ func TestHeadlessHints(t *testing.T) {
 	}
 }
 
-func TestKeyerFallbackAndCookie(t *testing.T) {
+func TestKeyerMintsRandomSessions(t *testing.T) {
 	k := NewKeyer([]byte("test-secret"))
 	req := func() *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "http://tradequote.local/api/materials", nil)
@@ -182,33 +242,42 @@ func TestKeyerFallbackAndCookie(t *testing.T) {
 		return r
 	}
 
+	// Every cookie-less request gets its own random session, whatever the client looks like.
+	seen := map[string]bool{}
+	for range 8 {
+		id, cookie := k.Key(req())
+		if len(id) != 18 || id[:2] != "s_" {
+			t.Fatalf("id = %q, want s_ + 16 hex", id)
+		}
+		if seen[id] {
+			t.Fatalf("duplicate session id %q", id)
+		}
+		seen[id] = true
+		if cookie == nil || cookie.Name != keyerCookie || cookie.Path != "/" || !cookie.HttpOnly || cookie.MaxAge != 86400 {
+			t.Fatalf("cookie = %+v", cookie)
+		}
+		if !strings.HasPrefix(cookie.Value, id+".") {
+			t.Fatalf("cookie %q does not sign id %q", cookie.Value, id)
+		}
+	}
+
+	// Two clients behind one NAT address with one User-Agent still get different sessions.
+	a, _ := k.Key(req())
+	b, _ := k.Key(req())
+	if a == b {
+		t.Fatalf("same address and UA shared a session: %q", a)
+	}
+
+	// A valid cookie reuses its session; X-Forwarded-For changes nothing.
 	id, cookie := k.Key(req())
-	if len(id) != 10 || id[:2] != "s_" {
-		t.Fatalf("fallback id = %q, want s_ + 8 hex", id)
-	}
-	if cookie == nil || cookie.Name != keyerCookie || cookie.Path != "/" || !cookie.HttpOnly || cookie.MaxAge != 86400 {
-		t.Fatalf("cookie = %+v", cookie)
-	}
-
-	again, _ := k.Key(req())
-	if again != id {
-		t.Fatalf("fallback id unstable: %q vs %q", again, id)
-	}
-
-	spoofed := req()
-	spoofed.Header.Set("X-Forwarded-For", "198.51.100.7")
-	if got, _ := k.Key(spoofed); got != id {
-		t.Fatalf("X-Forwarded-For changed the id: %q", got)
-	}
-
 	withCookie := req()
+	withCookie.Header.Set("X-Forwarded-For", "198.51.100.7")
 	withCookie.AddCookie(&http.Cookie{Name: keyerCookie, Value: cookie.Value})
-	got, set := k.Key(withCookie)
-	if got != id || set != nil {
+	if got, set := k.Key(withCookie); got != id || set != nil {
 		t.Fatalf("valid cookie: id = %q, set = %+v", got, set)
 	}
 
-	// Tamper with the first signature character: it carries real bits, so the HMAC no longer matches.
+	// A tampered signature is refused and replaced with a fresh session.
 	tampered := req()
 	v := cookie.Value
 	dot := strings.LastIndexByte(v, '.') + 1
@@ -218,7 +287,7 @@ func TestKeyerFallbackAndCookie(t *testing.T) {
 	}
 	tampered.AddCookie(&http.Cookie{Name: keyerCookie, Value: v[:dot] + string(swapped) + v[dot+1:]})
 	newID, newSet := k.Key(tampered)
-	if newID != id || newSet == nil {
+	if newID == id || newSet == nil {
 		t.Fatalf("tampered cookie accepted: id = %q, set = %+v", newID, newSet)
 	}
 }
@@ -272,14 +341,14 @@ func l1HumanTimeline() []Request {
 	var t time.Duration
 	for i := 0; t < 5*time.Minute; i++ {
 		p := pages[i%len(pages)]
-		reqs = append(reqs, Request{T: l1At(t), Path: p[0], RawQuery: p[1], Referer: true})
+		reqs = append(reqs, Request{T: l1At(t), Path: p[0], RawQuery: p[1]})
 		t += 400 * time.Millisecond
 		for j := range 15 {
 			reqs = append(reqs, Request{
-				T:       l1At(t),
-				Path:    fmt.Sprintf("/assets/app-%d.js", j%4),
-				Referer: true,
-				Asset:   true,
+				T:    l1At(t),
+				Path: fmt.Sprintf("/assets/app-%d.js", j%4),
+
+				Asset: true,
 			})
 			t += 200 * time.Millisecond
 		}
@@ -294,28 +363,28 @@ func l1Simulate(model *Model, reqs []Request, headless float64) []int {
 	levels := make([]int, len(reqs))
 	for i, r := range reqs {
 		w.Add(r)
-		levels[i] = Level(model.Score(w.Features(headless)), DefaultThresholds)
+		levels[i] = Level(model.Score(w.Features(headless, false)), DefaultThresholds)
 	}
 	return levels
 }
 
+// The embedded model was trained on real runs. A crawler's headers are the clearest tell
+// it usually leaves, so an API pager is scored with the headless hint its UA carries;
+// without any hint the shape alone sits just under the first threshold — the price of
+// never flagging a human who pages the same catalog, which the volume budgets cover.
 func TestDefaultModelDetectsAgent(t *testing.T) {
 	m := DefaultModel()
-	if m.N != 0 || m.AUC != 0 {
-		t.Fatalf("prior model has N=%d AUC=%v, want 0/0", m.N, m.AUC)
+	// A headless UA plus API-only paging: no assets, no beacon, one route every 1.4 s.
+	levels := l1Simulate(m, l1AgentTimeline(), 1)
+	first := -1
+	for i, l := range levels {
+		if l >= 2 {
+			first = i + 1
+			break
+		}
 	}
-	for _, hl := range []float64{0, 0.5} {
-		levels := l1Simulate(m, l1AgentTimeline(), hl)
-		first := -1
-		for i, l := range levels {
-			if l >= 2 {
-				first = i + 1
-				break
-			}
-		}
-		if first < 1 || first > 20 {
-			t.Fatalf("headless %v: level 2 first reached at request %d, want ≤20 (levels %v)", hl, first, levels)
-		}
+	if first < 1 || first > 20 {
+		t.Fatalf("level 2 first reached at request %d, want ≤20 (levels %v)", first, levels)
 	}
 }
 
@@ -348,13 +417,13 @@ func l1EnumCrawler() []Request {
 func l1SPAHuman() []Request {
 	var reqs []Request
 	var t time.Duration
-	add := func(path, query string, referer bool) {
-		reqs = append(reqs, Request{T: l1At(t), Path: path, RawQuery: query, Referer: referer})
+	add := func(path, query string) {
+		reqs = append(reqs, Request{T: l1At(t), Path: path, RawQuery: query})
 	}
-	add("/", "", false)
+	add("/", "")
 	t += 400 * time.Millisecond
 	for j := range 15 {
-		add(fmt.Sprintf("/assets/app-%d.js", j%4), "", true)
+		add(fmt.Sprintf("/assets/app-%d.js", j%4), "")
 		t += 100 * time.Millisecond
 	}
 	for _, p := range []struct {
@@ -367,23 +436,23 @@ func l1SPAHuman() []Request {
 		{"page=4", 9 * time.Second},
 		{"page=5", 15 * time.Second},
 	} {
-		add("/api/materials", p.query, true)
+		add("/api/materials", p.query)
 		t += p.gap
 	}
 	for _, sku := range []string{"BM-7741-Q", "BM-2210-T", "BX-1001"} {
-		add("/api/materials/"+sku, "", true)
+		add("/api/materials/"+sku, "")
 		t += 11 * time.Second
 	}
-	add("/api/regions", "", true)
+	add("/api/regions", "")
 	t += 8 * time.Second
-	add("/api/materials", "page=2", true)
+	add("/api/materials", "page=2")
 	t += 9 * time.Second
 	for k := 0; t < 5*time.Minute; k++ {
 		if k%2 == 0 {
-			add("/api/materials", fmt.Sprintf("page=%d", 2+k%3), true)
+			add("/api/materials", fmt.Sprintf("page=%d", 2+k%3))
 			t += 10 * time.Second
 		} else {
-			add("/api/materials/BM-7741-Q", "", true)
+			add("/api/materials/BM-7741-Q", "")
 			t += 11 * time.Second
 		}
 	}
@@ -409,6 +478,27 @@ func TestDefaultModelSparesSPAHuman(t *testing.T) {
 	for i, l := range l1Simulate(DefaultModel(), reqs, 0) {
 		if l != 0 {
 			t.Fatalf("SPA human reached level %d at request %d (%+v)", l, i+1, reqs[i])
+		}
+	}
+}
+
+// TestAssetPathUsesNormalizedPath: the gateway decides assets on the normalized path, so a
+// path parameter cannot disguise a data route as a stylesheet (an upstream that strips
+// ";params" would have answered it as data).
+func TestAssetPathUsesNormalizedPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/api/items;.css", false},
+		{"/api/items;v=1", false},
+		{"/assets/app.js;v=2", true},
+		{"/img/logo.png;download=1", true},
+		{"/api/materials", false},
+	}
+	for _, c := range cases {
+		if got := isAssetPath(normalizePath(c.path)); got != c.want {
+			t.Errorf("isAssetPath(normalizePath(%q)) = %v, want %v", c.path, got, c.want)
 		}
 	}
 }

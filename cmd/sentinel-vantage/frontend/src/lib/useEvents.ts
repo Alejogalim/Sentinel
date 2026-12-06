@@ -16,8 +16,11 @@ const RECONNECT_MS = 3000
  * offline) puts it in CLOSED, where it would never retry on its own.
  *
  * `last` is render state, so a burst of events in one frame collapses into one
- * value. A caller that needs every event passes `onEvent`: it is invoked inside
- * onmessage, from a ref, so a new callback does not reopen the stream.
+ * value. Every proxied request is one `request` event, so writing these states per
+ * event would re-render every screen that mounts this hook on every request: they
+ * are coalesced into at most one update a second. A caller that needs every event
+ * passes `onEvent`: it is invoked inside onmessage, from a ref, so a new callback
+ * does not reopen the stream.
  */
 export function useEvents(
   status: CoreStatus,
@@ -38,6 +41,23 @@ export function useEvents(
     let closed = false
     let src: EventSource | null = null
     let timer: number | null = null
+    let pending = 0
+    let latest: CoreEvent | null = null
+    let flush: number | null = null
+
+    const schedule = () => {
+      if (flush !== null) return
+      flush = window.setTimeout(() => {
+        flush = null
+        const n = pending
+        pending = 0
+        setCount((c) => c + n)
+        if (latest !== null) {
+          setLast(latest)
+          latest = null
+        }
+      }, 1000)
+    }
 
     const connect = () => {
       if (closed) return
@@ -46,14 +66,15 @@ export function useEvents(
       setState('connecting')
       es.onopen = () => setState('live')
       es.onmessage = (m) => {
-        setCount((c) => c + 1)
         let event: CoreEvent
         try {
           event = JSON.parse(m.data) as CoreEvent
         } catch {
           return /* keep-alive or a comment frame */
         }
-        setLast(event)
+        pending++
+        latest = event
+        schedule()
         handler.current?.(event)
       }
       es.onerror = () => {
@@ -75,6 +96,7 @@ export function useEvents(
     return () => {
       closed = true
       if (timer !== null) window.clearTimeout(timer)
+      if (flush !== null) window.clearTimeout(flush)
       src?.close()
     }
   }, [status, path])

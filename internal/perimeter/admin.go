@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Alejogalim/sentinel/internal/events"
 )
@@ -27,6 +28,7 @@ func (g *Gateway) Admin() http.Handler {
 		events.ServeSSE(w, r, g.bus)
 	})
 	mux.HandleFunc("GET /sessions", g.serveSessions)
+	mux.HandleFunc("POST /sessions/{id}/reset", g.resetSession)
 	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, g.config())
 	})
@@ -52,14 +54,16 @@ func hostGuard(next http.Handler) http.Handler {
 	})
 }
 
-// serveSessions reports the absorbed count and up to 100 sessions, newest first.
+// serveSessions reports the absorbed and blocked counts and up to 100 sessions, newest first.
 func (g *Gateway) serveSessions(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	sessions := make([]session, 0, len(g.sessions))
 	for _, s := range g.sessions {
-		sessions = append(sessions, *s)
+		c := *s
+		c.Records = len(s.records) // always the live count, even before the next score
+		sessions = append(sessions, c)
 	}
-	absorbed := g.absorbed
+	absorbed, blocked := g.absorbed, g.blocked
 	g.mu.Unlock()
 
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].LastSeen.After(sessions[j].LastSeen) })
@@ -68,8 +72,75 @@ func (g *Gateway) serveSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Absorbed int       `json:"absorbed"`
+		Blocked  int       `json:"blocked"`
 		Sessions []session `json:"sessions"`
-	}{absorbed, sessions})
+	}{absorbed, blocked, sessions})
+}
+
+// resetSession drops a session back to level 0 with its signals, window and counters
+// cleared. scope=ip also clears the session's address state — its record set, cookie-less
+// counters and record pin — so a reset can release an address-wide refusal. Without it the
+// session alone is cleared; when the address is still pinned the response says so with
+// {"ipPinned":true} and a 200, and stays a bare 204 when nothing remains.
+func (g *Gateway) resetSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	scope := r.URL.Query().Get("scope")
+	switch scope {
+	case "", "session", "ip":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "scope must be ip"})
+		return
+	}
+
+	g.mu.Lock()
+	s := g.sessions[id]
+	if s == nil {
+		g.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown session"})
+		return
+	}
+	ip := s.ip
+	s.Level = 0
+	s.Risk = 0
+	s.Reason = ""
+	s.LatencyMS = nil
+	s.History = []float64{} // the sparkline restarts
+	s.Signals = []string{}
+	s.Features = featureMap(Features{})
+	s.win = Window{}
+	s.records = make(map[uint64]struct{})
+	s.pages = 0
+	s.html = false
+	s.beacon = false
+	s.webdriver = false
+	s.automation = false
+	s.robots = false
+	s.riskRun = 0
+	s.lowSince = time.Time{}
+	s.hard = false
+	s.detected = false
+
+	ipPinned := false
+	if ip != "" {
+		if scope == "ip" {
+			delete(g.ipWindows, ip)
+		} else if w := g.ipWindows[ip]; w != nil {
+			now := time.Now()
+			if w.lastPrune.IsZero() || now.Sub(w.lastPrune) >= time.Minute {
+				g.pruneIPRecordsLocked(w, now)
+			}
+			ipPinned = now.Before(w.pinUntil) || len(w.records) > g.config().Budget.RecordsPerIPDay
+		}
+	}
+	g.mu.Unlock()
+
+	if ipPinned {
+		writeJSON(w, http.StatusOK, struct {
+			IPPinned bool `json:"ipPinned"`
+		}{true})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // updateConfig applies thresholds and ladder changes live.
@@ -81,7 +152,11 @@ func (g *Gateway) updateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Thresholds *Thresholds `json:"thresholds"`
-		Ladder     *Ladder     `json:"ladder"`
+		Ladder     *struct {
+			DecoyLinks *bool `json:"decoy_links"`
+			Maze       *bool `json:"maze"`
+			Tarpit     *bool `json:"tarpit"`
+		} `json:"ladder"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -101,7 +176,16 @@ func (g *Gateway) updateConfig(w http.ResponseWriter, r *http.Request) {
 		g.cfg.Thresholds = *body.Thresholds
 	}
 	if body.Ladder != nil {
-		g.cfg.Ladder = *body.Ladder
+		// Partial bodies merge: a PUT naming only one step leaves the others as they were.
+		if body.Ladder.DecoyLinks != nil {
+			g.cfg.Ladder.DecoyLinks = *body.Ladder.DecoyLinks
+		}
+		if body.Ladder.Maze != nil {
+			g.cfg.Ladder.Maze = *body.Ladder.Maze
+		}
+		if body.Ladder.Tarpit != nil {
+			g.cfg.Ladder.Tarpit = *body.Ladder.Tarpit
+		}
 	}
 	cfg := g.cfg
 	g.cfgMu.Unlock()

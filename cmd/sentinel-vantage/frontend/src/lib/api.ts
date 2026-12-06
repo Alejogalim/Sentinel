@@ -96,11 +96,15 @@ export type PerimeterSession = {
   ua: string
   history: number[]
   features: Record<string, number>
+  /** Why the session is flagged, e.g. "webdriver", "no_js", "shield:sqli". */
+  signals: string[]
 }
 
-/** The admin snapshot: absorbed count plus active sessions. */
+/** The admin snapshot: absorbed/blocked counts plus active sessions. */
 export type PerimeterSnapshot = {
   absorbed: number
+  /** Requests the shield refused outright since Perimeter started. */
+  blocked: number
   sessions: PerimeterSession[]
 }
 
@@ -172,6 +176,17 @@ export const api = {
       body: JSON.stringify({ appId, findingId, ...opts }),
     }),
   perimeterSessions: () => request<PerimeterSnapshot>('/api/perimeter/sessions'),
+  /**
+   * Clear one session's ladder state, signals and window; 404 if it is gone.
+   * `scope: 'ip'` also releases the session's address-wide state (record set,
+   * cookie-less counters and record pin). The core answers 204 when nothing remains,
+   * or 200 `{ipPinned: true}` when the address is still pinned without it.
+   */
+  resetSession: (id: string, scope?: 'ip') =>
+    request<{ ipPinned?: boolean } | undefined>(
+      `/api/perimeter/sessions/${encodeURIComponent(id)}/reset${scope === 'ip' ? '?scope=ip' : ''}`,
+      { method: 'POST', body: '{}' },
+    ),
 }
 
 export function eventsURL(path = '/api/events') {

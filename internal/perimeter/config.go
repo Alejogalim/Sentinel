@@ -9,17 +9,56 @@ import (
 
 // Config is Perimeter's configuration (perimeter.yaml).
 type Config struct {
-	Listen     string     `yaml:"listen" json:"listen"`         // default ":8000"
-	Upstream   string     `yaml:"upstream" json:"upstream"`     // default "http://localhost:8080"
-	Admin      string     `yaml:"admin" json:"admin"`           // default "127.0.0.1:7701"
-	Thresholds Thresholds `yaml:"thresholds" json:"thresholds"` // default DefaultThresholds
-	Ladder     Ladder     `yaml:"ladder" json:"ladder"`
-	MazeBundle string     `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = built-in stub
+	Listen     string       `yaml:"listen" json:"listen"`         // default ":8000"
+	Upstream   string       `yaml:"upstream" json:"upstream"`     // default "http://localhost:8080"
+	Admin      string       `yaml:"admin" json:"admin"`           // default "127.0.0.1:7701"
+	Thresholds Thresholds   `yaml:"thresholds" json:"thresholds"` // default DefaultThresholds
+	Ladder     Ladder       `yaml:"ladder" json:"ladder"`
+	Shield     ShieldConfig `yaml:"shield" json:"shield"`           // attack signatures and abuse limits
+	Budget     Budget       `yaml:"budget" json:"budget"`           // anti-copy budgets
+	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = built-in stub
+	// TrustedProxies lists the CIDR ranges of proxies whose X-Forwarded-For may be trusted.
+	// When the direct peer is in one of them, the client address (the key every per-IP
+	// budget uses) is the rightmost X-Forwarded-For hop that is not itself trusted. Empty
+	// means the peer address is the client and X-Forwarded-For is ignored.
+	TrustedProxies []string `yaml:"trusted_proxies" json:"trusted_proxies"`
+}
+
+// Budget bounds how much a client may fetch without being treated as a copier.
+type Budget struct {
+	// CookielessPer10m is the cookie-less page/API request count from one IP in ten
+	// minutes above which every new cookie-less session starts at level 2 (level 3 at
+	// twice that), so dropping the cookie buys a copier nothing.
+	CookielessPer10m int `yaml:"cookieless_per_10m" json:"cookieless_per_10m"`
+	// CookielessDataPer10m is the cookie-less data response count from one IP in ten
+	// minutes above which each further one is refused with a 429 and no upstream call. A
+	// response counts as data when it is not HTML, whatever the request claimed: a browser
+	// that received the cookie on its HTML sends it on every same-origin fetch, so a
+	// cookie-less fetch of data is a copier that dropped it.
+	CookielessDataPer10m int `yaml:"cookieless_data_per_10m" json:"cookieless_data_per_10m"`
+	// RecordsPerSession is the number of distinct data records one session may receive
+	// before it reaches level 2 (twice that: level 3). A record is one element of a JSON
+	// response's record array, counted by its canonical hash whatever the method, page or
+	// query that returned it, so repeated fetches of a page buy nothing.
+	RecordsPerSession int `yaml:"records_per_session" json:"records_per_session"`
+	// RecordsPerIPDay is the number of distinct data records one address may receive
+	// across all its sessions in the rolling 24 hours before every session from that
+	// address is pinned at level 3 for data responses (signal "ip_budget"). It bounds what
+	// rotating session cookies buys a copier: the address still sees the catalog once.
+	RecordsPerIPDay int `yaml:"records_per_ip_day" json:"records_per_ip_day"`
+}
+
+// DefaultBudget is 30 cookie-less requests and 5 cookie-less data requests per IP per ten
+// minutes, 300 distinct records per session (600 → level 3) and 800 per address per day:
+// far above a human's browsing (a page carries at most 24 rows, and a search session stays
+// in the dozens), far below a full catalog copy (2000 rows is 84 pages).
+func DefaultBudget() Budget {
+	return Budget{CookielessPer10m: 30, CookielessDataPer10m: 5, RecordsPerSession: 300, RecordsPerIPDay: 800}
 }
 
 // Ladder toggles each response step.
 type Ladder struct {
-	DecoyLinks bool `yaml:"decoy_links" json:"decoy_links"` // level ≥1
+	DecoyLinks bool `yaml:"decoy_links" json:"decoy_links"` // level ≥2
 	Maze       bool `yaml:"maze" json:"maze"`               // level ≥2
 	Tarpit     bool `yaml:"tarpit" json:"tarpit"`           // level 3
 }
@@ -32,6 +71,8 @@ func DefaultConfig() Config {
 		Admin:      "127.0.0.1:7701",
 		Thresholds: DefaultThresholds,
 		Ladder:     Ladder{DecoyLinks: true, Maze: true, Tarpit: true},
+		Shield:     DefaultShield(),
+		Budget:     DefaultBudget(),
 	}
 }
 
