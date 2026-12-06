@@ -27,22 +27,22 @@ import { useAppSelection } from '../lib/appSelection'
 const severityTone: Record<Finding['severity'], string> = {
   critical: 'bg-ember text-void border-ember',
   high: 'border-ember/70 text-ember',
-  medium: 'border-ash/40 text-ivory',
+  medium: 'border-amber/50 text-amber',
   low: 'border-seam text-ash',
 }
 
 const severityText: Record<Finding['severity'], string> = {
   critical: 'text-ember',
   high: 'text-ember',
-  medium: 'text-ivory',
+  medium: 'text-amber',
   low: 'text-ash',
 }
 
 const severityRail: Record<Finding['severity'], string> = {
   critical: 'bg-ember',
   high: 'bg-ember/70',
-  medium: 'bg-ash/40',
-  low: 'bg-seam',
+  medium: 'bg-amber',
+  low: 'bg-ash/50',
 }
 
 /** Wall-clock time of a scan, HH:MM. */
@@ -397,7 +397,7 @@ export function Dragnet({
       )}
 
       {rulesOnly && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-md border border-seam bg-basalt px-4 py-3">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border bg-transparent px-6 py-3">
           <p className="text-sm text-ash">
             The rules-only scan finds every leak Dragnet can see without a model. Nothing leaves
             this machine.
@@ -425,9 +425,9 @@ export function Dragnet({
               <div className="mt-2 text-[11px] text-ash">
                 {band.label} · higher is easier to clone
               </div>
-              <div aria-hidden className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-raised">
+              <div aria-hidden className="mt-3 h-1 w-full overflow-hidden bg-raised">
                 <div
-                  className={cn('h-full rounded-full', band.bar)}
+                  className={cn('h-full', band.bar)}
                   style={{ width: `${copyability}%` }}
                 />
               </div>
@@ -503,8 +503,8 @@ export function Dragnet({
               </Card>
             ) : (
               <div className="space-y-4">
-                <Card className="px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+                <section className="border bg-transparent">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3">
                     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                       <p className="text-[13px] text-ivory">
                         {totals.total} findings · {grouped.length}{' '}
@@ -543,13 +543,13 @@ export function Dragnet({
                     </div>
                   </div>
 
-                  <div className="mt-3 flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 border-t px-6 py-2">
                     {grouped.map((g) => (
                       <button
                         key={g.category}
                         type="button"
                         onClick={() => revealGroup(g.category)}
-                        className="btn-fill rounded-full border border-seam px-2.5 py-1 text-[10px] text-ash [--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)] [--btn-hover-color:var(--color-gold-bright)]"
+                        className="border border-seam px-2 py-1 text-[10px] text-ash transition-colors hover:border-gold/50 hover:text-ivory"
                       >
                         {g.label}
                         <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{g.counts.total}</span>
@@ -559,7 +559,7 @@ export function Dragnet({
                       </button>
                     ))}
                   </div>
-                </Card>
+                </section>
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by severity">
@@ -574,7 +574,7 @@ export function Dragnet({
                           aria-pressed={active}
                           onClick={() => setSeverityFilter(sev)}
                           className={cn(
-                            'btn-fill rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide',
+                            'btn-fill border px-2 py-1 text-[10px] uppercase tracking-[0.08em]',
                             '[--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)]',
                             '[--btn-hover-color:var(--color-gold-bright)]',
                             active
@@ -599,7 +599,7 @@ export function Dragnet({
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder="Filter findings"
                       aria-label="Filter findings"
-                      className="h-8 w-52 rounded-md border border-ash/40 bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash"
+                      className="h-8 w-52 border border-seam bg-transparent px-3 text-[12px] text-ivory placeholder:text-ash-dim focus-visible:border-gold/60 focus-visible:outline-none"
                     />
                   </div>
                 </div>
@@ -623,7 +623,7 @@ export function Dragnet({
                         <section
                           key={g.category}
                           aria-labelledby={`h-${g.category}`}
-                          className="overflow-hidden rounded-lg bg-panel"
+                          className="overflow-hidden border bg-transparent"
                         >
                           <h3 id={`h-${g.category}`} className="m-0">
                             <button
@@ -631,7 +631,7 @@ export function Dragnet({
                               aria-expanded={open}
                               aria-controls={`rows-${g.category}`}
                               onClick={() => toggleGroup(g.category)}
-                              className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40"
+                              className="flex w-full items-center gap-3 px-6 py-3 text-left transition-colors hover:bg-raised/40"
                             >
                               <ChevronDown
                                 aria-hidden
@@ -643,7 +643,7 @@ export function Dragnet({
                               />
                               <span className="text-[13px] text-ivory">{g.label}</span>
                               <Pips counts={g.counts} />
-                              <span className="ml-auto font-mono text-[11px] text-ash-dim">
+                              <span className="w-8 text-right font-mono text-[11px] tabular-nums text-ash">
                                 {filtering ? g.findings.length : g.counts.total}
                               </span>
                               <span className="sr-only">
@@ -667,36 +667,36 @@ export function Dragnet({
                                 {g.label}: {g.findings.length} findings
                               </caption>
                               <thead>
-                                <tr className="text-left">
-                                  <th scope="col" className="w-28 px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                                <tr className="border-y border-seam/60 text-left">
+                                  <th scope="col" className="w-28 px-6 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
                                     Severity
                                   </th>
-                                  <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                                  <th scope="col" className="px-6 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
                                     Evidence
                                   </th>
-                                  <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                                  <th scope="col" className="px-6 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
                                     Location
                                   </th>
-                                  <th scope="col" className="w-10 px-4 py-2">
+                                  <th scope="col" className="w-12 px-6 py-2">
                                     <span className="sr-only">Details</span>
                                   </th>
                                 </tr>
                               </thead>
-                              <tbody>
+                              <tbody className="divide-y divide-seam/30">
                                 {rows.map((f) => {
                                   const isOpen = expanded === f.id && closing !== f.id
                                   const showDetail = isOpen || closing === f.id
                                   return (
                                     <Fragment key={f.id}>
                                       <tr
-                                        className="cursor-pointer even:bg-white/[0.015] hover:bg-raised/40"
+                                        className="cursor-pointer hover:bg-raised/40"
                                         onClick={() => {
                                           // Let people select evidence text without toggling.
                                           if (window.getSelection()?.toString()) return
                                           toggleFinding(f)
                                         }}
                                       >
-                                        <td className="relative px-4 py-2.5">
+                                        <td className="relative px-6 py-2.5">
                                           <span
                                             aria-hidden
                                             className={cn(
@@ -714,18 +714,18 @@ export function Dragnet({
                                           </span>
                                         </td>
                                         <td
-                                          className="max-w-[46ch] truncate px-4 py-2.5 text-ivory"
+                                          className="max-w-[46ch] truncate px-6 py-2.5 font-mono text-[11px] text-ivory"
                                           title={f.evidence}
                                         >
                                           {f.evidence}
                                         </td>
                                         <td
-                                          className="max-w-[38ch] truncate px-4 py-2.5 font-mono text-[11px] text-ash"
+                                          className="max-w-[38ch] truncate px-6 py-2.5 font-mono text-[11px] text-ash"
                                           title={shortLocation(f)}
                                         >
                                           {shortLocation(f)}
                                         </td>
-                                        <td className="px-4 py-1.5 text-right">
+                                        <td className="px-6 py-1.5 text-right">
                                           <button
                                             type="button"
                                             aria-expanded={isOpen}
@@ -927,7 +927,7 @@ export function Dragnet({
 function Pips({ counts }: { counts: FindingCounts }) {
   const total = counts.total || 1
   return (
-    <span aria-hidden className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-raised sm:flex">
+    <span aria-hidden className="ml-auto hidden h-1 w-28 bg-raised sm:flex">
       {SEVERITIES.map((sev) =>
         counts[sev] > 0 ? (
           <span
