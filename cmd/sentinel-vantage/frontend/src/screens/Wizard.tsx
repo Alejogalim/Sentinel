@@ -70,7 +70,7 @@ const protections: {
     key: 'tripwire',
     name: 'Tripwire',
     copy: 'Plants canaries that tell you when someone copies the app.',
-    built: false,
+    built: true,
     note: 'Not built into this build yet.',
   },
 ]
@@ -525,7 +525,7 @@ export function Wizard({
 
           <p className="mt-4 max-w-2xl text-xs text-ash">
             These switches are a plan for this app. This build does not save them or switch anything
-            on yet — Dragnet is the only one running today. Everything above runs on this machine.
+            on yet. Dragnet, Perimeter, Tripwire, Witness and Vouch are working in this build; the switches above are a plan, not a setting.
           </p>
 
           <div className="mt-6 flex flex-wrap items-center gap-2">

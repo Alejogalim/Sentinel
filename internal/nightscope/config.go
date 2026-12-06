@@ -37,6 +37,9 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		IgnoreRepos:   []string{DefaultIgnoreRepos},
+		// Never nil: the API marshals this to JSON, and the screen joins it.
+		// A null here blanked the entire Vantage app (audit, P0).
+		OwnListings:   []string{},
 		Enabled:       append([]string(nil), DefaultSources...),
 		IntervalHours: DefaultIntervalHours,
 	}
