@@ -150,3 +150,33 @@ output to `maze.Draft` and replace `maze.PlaceholderCanaries` at the call site i
 **Counter honesty:** the core answers 404 for `/api/maze/stats` and the screen
 hides the number. The "absorbed 412 agent requests" line in the demo needs your
 serving path — do not put a number on screen before then.
+
+---
+
+## T3 wired into L1 — and two defects found in the live path
+
+I merged `origin/main` into `teammate/maze` and replaced your stub load with the
+real bundle: `LoadBundle` now verifies the Ed25519 signature against
+`<bundle>.pub.pem` written beside it by Vantage, and refuses a bundle it cannot
+verify. Verified working: `PERIMETER_MAZE=...` loads, `/healthz` ok.
+
+**Defect 1 — the decoy hit is scored before the decision that serves it.**
+`gateway.go` passes `Decoy: isDecoy` into `observe(...)` and *then* checks
+`obs.level >= 2`. A session that asks for a decoy route is therefore escalated by
+that ask, and a level-1 session receives the decoy. Evidence: session
+`s_891e8074` at level 1 / risk 0.58 requested
+`/api/categories/_v7/ledger-alias` and got the decoy body with its canary.
+The decision should use the level *before* this request; the hit should be
+recorded for the next scoring pass. That is a three-line change but it is your
+file and your ladder semantics, so I did not make it.
+
+**Defect 2 — normal browsers are scored as agents.** A headed Chromium visit
+(7 requests, assets loaded, `headless_hints=0`, `missing_referer_ratio=0.25`)
+lands at **level 3, risk 0.95**, and levels are sticky (`s_f355083f` fell to risk
+0.11 but stayed level 3). So a human sees decoy links and decoys, which breaks
+T3's "never to human sessions" and would also make the demo look broken to a
+judge who opens the app. The model is `n=0` (no trained weights loaded?), so the
+defaults are doing the work — worth a look before the demo.
+
+Until those two are addressed, T3's second half is **not** met: the policy is
+correct and unit-tested, but the live gateway serves decoys to humans.

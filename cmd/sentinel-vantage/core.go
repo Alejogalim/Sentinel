@@ -798,6 +798,13 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
+		// Perimeter verifies the signature before serving a decoy; it needs the
+		// public half next to the bundle.
+		pubPath := filepath.Join(dir, target.Name+".bundle.pub.pem")
+		if err := os.WriteFile(pubPath, maze.PublicKeyPEM(key), 0o644); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 
 		mazeMu.Lock()
 		mazeApproved[target.ID] = approved
