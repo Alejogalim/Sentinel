@@ -640,13 +640,20 @@ export function Dragnet({
                                             <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
                                               {f.evidence}
                                             </p>
-                                            <p className="mt-3 text-ash">{f.why}</p>
-                                            <div className="mt-3 flex gap-3 rounded-md bg-gold/[0.05] p-3">
-                                              <span
-                                                aria-hidden
-                                                className="w-0.5 shrink-0 rounded-full bg-gold"
-                                              />
-                                              <div className="min-w-0">
+                                            <div className="mt-3 grid gap-4 rounded-md bg-void/40 p-4 md:grid-cols-2">
+                                              <div>
+                                                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                                                  Why it matters
+                                                </div>
+                                                <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
+                                                  {f.why}
+                                                </p>
+                                              </div>
+                                              <div className="relative pl-4">
+                                                <span
+                                                  aria-hidden
+                                                  className="absolute left-0 top-0 h-full w-0.5 rounded-full bg-gold"
+                                                />
                                                 <div className="text-[10px] uppercase tracking-[0.08em] text-gold">
                                                   Fix
                                                 </div>
