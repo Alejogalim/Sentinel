@@ -542,7 +542,6 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
             visibleGroups.map((g) => {
               const open = openLevels.has(g.level) || filtering
               const rows = filtering || showAllLevels.has(g.level) ? g.sessions : g.sessions.slice(0, 10)
-              const maxRisk = g.sessions.reduce((m, x) => Math.max(m, x.risk), 0)
               return (
                 <div key={g.level} className="border-t">
                   <h3 className="m-0">
@@ -569,17 +568,6 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
                       <span className="text-[11px] text-ash-dim">
                         {g.sessions.length} {g.sessions.length === 1 ? 'session' : 'sessions'} ·{' '}
                         {g.requests} requests
-                      </span>
-                      <span className="ml-auto flex items-center gap-2">
-                        <span
-                          className={cn(
-                            'font-mono text-[11px] tabular-nums',
-                            g.level >= 2 ? 'text-ember' : 'text-ash',
-                          )}
-                        >
-                          {maxRisk.toFixed(2)}
-                        </span>
-                        <RiskBar value={maxRisk} alert={g.level >= 2} className="w-16" />
                       </span>
                     </button>
                   </h3>
