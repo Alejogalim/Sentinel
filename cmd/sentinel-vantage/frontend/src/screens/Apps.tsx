@@ -8,6 +8,7 @@ import { api } from '../lib/api'
 import { openExternal } from '../lib/openExternal'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
+import { copyabilityBand, copyabilityOf } from '../lib/score'
 import { cn } from '../lib/utils'
 
 type Filter = 'all' | 'attention' | 'unscanned'
@@ -240,11 +241,16 @@ export function Apps({
 
                     <div className="mt-4 flex items-end justify-between gap-3">
                       <div>
-                        <div className="font-mono text-[22px] leading-none tabular-nums text-ivory">
-                          {summary ? summary.score : '—'}
+                        <div
+                          className={cn(
+                            'font-mono text-[22px] leading-none tabular-nums',
+                            summary ? copyabilityBand(copyabilityOf(summary.score)).tone : 'text-ivory',
+                          )}
+                        >
+                          {summary ? copyabilityOf(summary.score) : '—'}
                         </div>
                         <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                          {summary ? 'hardening' : 'not scored'}
+                          {summary ? 'copyability' : 'not scored'}
                         </div>
                         <div className="mt-1 text-[11px] text-ash">
                           {summary

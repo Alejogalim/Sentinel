@@ -12,6 +12,7 @@ import { useAIStatus } from '../lib/useAIStatus'
 import { copyText } from '../lib/clipboard'
 import type { CoreStatus } from '../lib/useCore'
 import { cn } from '../lib/utils'
+import { copyabilityBand, copyabilityOf } from '../lib/score'
 import { useAppSelection } from '../lib/appSelection'
 
 const categoryLabel: Record<Finding['category'], string> = {
@@ -50,14 +51,6 @@ function shortLocation(f: Finding) {
   const l = f.location
   const where = l.url || l.file || ''
   return l.line ? `${where}:${l.line}` : where
-}
-
-/** Hardening bands: the core starts at 100 and subtracts a penalty per finding,
-    so 100 means nothing was found and 0 means everything was. */
-function scoreBand(score: number): { label: string; tone: string; bar: string } {
-  if (score >= 80) return { label: 'Hardened', tone: 'text-verdigris', bar: 'bg-verdigris' }
-  if (score >= 50) return { label: 'Exposed', tone: 'text-gold', bar: 'bg-gold' }
-  return { label: 'Wide open', tone: 'text-ember', bar: 'bg-ember' }
 }
 
 /** Wall-clock time of a scan, HH:MM. */
@@ -159,7 +152,7 @@ export function Dragnet({
       setAnnouncement(
         `Scan finished. ${next.findings.length} ${
           next.findings.length === 1 ? 'finding' : 'findings'
-        }. Hardening ${next.score} out of 100 — higher is harder to copy.`,
+        }. Copyability ${copyabilityOf(next.score)} out of 100 — higher is easier to clone.`,
       )
     } catch (e) {
       if (appId !== selectedRef.current) {
@@ -215,6 +208,8 @@ export function Dragnet({
     .filter(Boolean)
     .join(' · ')
   const otherNotes = notes.filter((n) => !isTriageNote(n))
+  const copyability = report ? copyabilityOf(report.score) : 0
+  const band = copyabilityBand(copyability)
 
   const visibleFindings = (report?.findings ?? [])
     .filter((f) => severityFilter === 'all' || f.severity === severityFilter)
@@ -281,17 +276,17 @@ export function Dragnet({
         <div className="grid gap-5 [animation:fade-in_160ms_ease-out] lg:grid-cols-[240px_1fr]">
           <div className="space-y-2">
             <Card className="h-fit text-center">
-              <div className="text-[10px] uppercase tracking-widest text-ash">Hardening</div>
-              <div className={cn('mt-2 font-display text-6xl leading-none', scoreBand(report.score).tone)}>
-                {report.score}
+              <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
+              <div className={cn('mt-2 font-display text-6xl leading-none', band.tone)}>
+                {copyability}
               </div>
               <div className="mt-2 text-[11px] text-ash">
-                {scoreBand(report.score).label} · higher is harder to copy
+                {band.label} · higher is easier to clone
               </div>
               <div aria-hidden className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-raised">
                 <div
-                  className={cn('h-full rounded-full', scoreBand(report.score).bar)}
-                  style={{ width: `${Math.max(0, Math.min(100, report.score))}%` }}
+                  className={cn('h-full rounded-full', band.bar)}
+                  style={{ width: `${copyability}%` }}
                 />
               </div>
               <div className="mt-1 flex justify-between font-mono text-[10px] text-ash-dim">
