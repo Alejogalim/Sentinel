@@ -213,12 +213,11 @@ export function Apps({
             {shown.map((app) => {
               const summary = summaries[app.id]
               const open = summary ? summary.critical + summary.high : 0
-              const tone = !summary
-                ? 'ash'
-                : open > 0
-                  ? 'ember'
-                  : 'verdigris'
-              const stateLabel = !summary ? 'Not scanned' : open > 0 ? 'Needs review' : 'Clean'
+              const band = summary ? copyabilityBand(copyabilityOf(summary.score)) : null
+              const tone = band
+                ? (band.tone.replace('text-', '') as 'ember' | 'gold' | 'verdigris')
+                : 'ash'
+              const stateLabel = band ? band.label : 'Not scanned'
               return (
                 <motion.div
                   key={app.id}
