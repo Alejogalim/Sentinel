@@ -389,8 +389,8 @@ func TestExpiryBoundary(t *testing.T) {
 	}
 
 	mustReject(t, pub, tok, after, ErrExpired)
-	if st := Describe(c, after); st.Active || st.Plan != PlanFree {
-		t.Fatalf("Describe one second after expiry = %+v, want inactive free", st)
+	if st := Describe(c, after); st.Active || len(st.Unlocked) != 0 || st.Plan != PlanOverclock {
+		t.Fatalf("Describe one second after expiry = %+v, want inactive with the paid plan kept and nothing unlocked", st)
 	}
 }
 
@@ -767,8 +767,8 @@ func TestDescribeExpired(t *testing.T) {
 	if st.Active {
 		t.Fatalf("expired status Active = true, want false: %+v", st)
 	}
-	if st.Plan != PlanFree {
-		t.Fatalf("expired status Plan = %q, want %q", st.Plan, PlanFree)
+	if st.Plan != PlanOverclock {
+		t.Fatalf("expired status Plan = %q; keep the paid plan so the UI can say expired", st.Plan)
 	}
 	if len(st.Unlocked) != 0 {
 		t.Fatalf("expired status Unlocked = %v, want none", st.Unlocked)
@@ -777,7 +777,7 @@ func TestDescribeExpired(t *testing.T) {
 		t.Fatalf("expired status Locked = %v, want all %d features", st.Locked, len(Gated))
 	}
 	for _, f := range Gated {
-		if Allowed(st.Plan, f) {
+		if Allowed(st.Plan, f) && st.Active {
 			t.Fatalf("expired status allows %q", f)
 		}
 	}

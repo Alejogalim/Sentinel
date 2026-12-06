@@ -163,11 +163,10 @@ func Describe(c Claims, now time.Time) Status {
 	if c.Exp != 0 {
 		st.Expires = time.Unix(c.Exp, 0).UTC().Format(time.RFC3339)
 	}
-	if !active {
-		st.Plan = PlanFree
-	}
 	for _, f := range Gated {
-		if Allowed(st.Plan, f) {
+		// Entitlement needs Active, not just a paid plan name: an expired
+		// licence must not unlock anything.
+		if active && Allowed(st.Plan, f) {
 			st.Unlocked = append(st.Unlocked, string(f))
 		} else {
 			st.Locked = append(st.Locked, string(f))
