@@ -75,10 +75,22 @@ const nav: NavItem[] = [
   { id: 'nightscope', label: 'Nightscope', icon: Moon },
   { id: 'carbon', label: 'Carbon', icon: Gauge },
   { id: 'overclock', label: 'Overclock', icon: KeyRound },
+  { id: 'settings', label: 'Settings', icon: SettingsIcon },
+]
+
+/** The bar's groups, separated by a hairline rather than a second row of labels. */
+const sections: { key: string; ids: ScreenId[] }[] = [
+  { key: 'overview', ids: ['apps'] },
+  { key: 'attack', ids: ['vantage'] },
+  {
+    key: 'defend',
+    ids: ['dragnet', 'perimeter', 'tripwire', 'maze', 'witness', 'lineup', 'nightscope', 'carbon'],
+  },
+  { key: 'account', ids: ['overclock', 'settings'] },
 ]
 
 /** Vantage is the attack product: the app list and the simulator. */
-const vantageNav: ScreenId[] = ['apps', 'vantage']
+const vantageNav: ScreenId[] = ['apps', 'vantage', 'settings']
 
 export default function App() {
   const core = useCore()
@@ -148,6 +160,18 @@ function Shell({
     () => nav.filter((n) => (brand === 'vantage' ? vantageNav.includes(n.id) : n.id !== 'vantage')),
     [brand],
   )
+  const grouped = useMemo(
+    () =>
+      sections
+        .map((s) => ({
+          key: s.key,
+          items: s.ids
+            .map((id) => visible.find((n) => n.id === id))
+            .filter((n): n is NavItem => Boolean(n)),
+        }))
+        .filter((s) => s.items.length > 0),
+    [visible],
+  )
   const title = screen === 'settings' ? 'Settings' : nav.find((n) => n.id === screen)?.label ?? 'Settings'
   const showApps = screen !== 'apps' && screen !== 'settings'
 
@@ -177,9 +201,9 @@ function Shell({
         Skip to content
       </a>
 
-      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
+      <div className="relative z-10 flex min-h-screen w-full flex-col px-6">
         <header className="sticky top-0 z-30 bg-void py-4">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-6">
             <img
               src={brand === 'vantage' ? vantageLockup : lockup}
               alt={brand === 'vantage' ? 'Vantage' : 'Sentinel'}
@@ -187,22 +211,22 @@ function Shell({
             />
 
             <nav
-              className="hidden min-[1600px]:flex flex-1 items-center justify-center gap-0.5"
+              className="hidden min-[1600px]:flex flex-1 items-center justify-center"
               aria-label="Features"
             >
-              {visible.map((item) => (
-                <NavButton
-                  key={item.id}
-                  item={item}
-                  active={screen === item.id}
-                  onClick={() => setScreen(item.id)}
-                />
+              {grouped.map((section, i) => (
+                <div key={section.key} className="flex shrink-0 items-center gap-0.5">
+                  {i > 0 && <span aria-hidden className="mx-2 h-4 w-px bg-seam" />}
+                  {section.items.map((item) => (
+                    <NavButton
+                      key={item.id}
+                      item={item}
+                      active={screen === item.id}
+                      onClick={() => setScreen(item.id)}
+                    />
+                  ))}
+                </div>
               ))}
-              <NavButton
-                item={{ id: 'settings', label: 'Settings', icon: SettingsIcon }}
-                active={screen === 'settings'}
-                onClick={() => setScreen('settings')}
-              />
             </nav>
 
             <div className="ml-auto flex shrink-0 items-center gap-3">
@@ -255,21 +279,16 @@ function Shell({
                     }}
                   />
                 ))}
-                <NavButton
-                  item={{ id: 'settings', label: 'Settings', icon: SettingsIcon }}
-                  active={screen === 'settings'}
-                  wide
-                  onClick={() => {
-                    setScreen('settings')
-                    setNavOpen(false)
-                  }}
-                />
               </nav>
             </aside>
           </div>
         )}
 
-        <main id="main" tabIndex={-1} className="scroll-thin flex-1 pb-10 outline-none">
+        <main
+          id="main"
+          tabIndex={-1}
+          className="scroll-thin mx-auto w-full max-w-[88rem] flex-1 pb-10 outline-none"
+        >
           <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
             <h1
               ref={headingRef}
