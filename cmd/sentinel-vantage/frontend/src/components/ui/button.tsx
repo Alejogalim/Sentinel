@@ -3,14 +3,16 @@ import * as React from 'react'
 import { cn } from '../../lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        primary: 'bg-gold text-black hover:bg-gold-bright active:bg-gold-deep',
-        secondary: 'bg-raised text-ivory hover:bg-seam/60 border border-seam',
-        ghost: 'text-ash hover:text-ivory hover:bg-raised',
-        danger: 'bg-ember text-black hover:opacity-90',
+        // Interactive gold fill lives in styles.css (.btn-gold-fill) because it
+        // needs a pseudo-element and timing that utilities can't express.
+        primary: 'btn-gold-fill',
+        secondary: 'bg-raised text-ivory hover:bg-seam/60 border border-seam transition-colors duration-200',
+        ghost: 'text-ash hover:text-ivory hover:bg-raised transition-colors duration-200',
+        danger: 'bg-ember text-black hover:opacity-90 transition-opacity duration-200',
       },
       size: {
         sm: 'h-8 px-3',
