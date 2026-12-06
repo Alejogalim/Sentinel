@@ -1,8 +1,24 @@
-import {useEffect, useState} from 'react'
-import {api, type CoreEvent, type PerimeterSession, type PerimeterSnapshot} from '../lib/api'
-import type {CoreStatus} from '../lib/useCore'
-import {useEvents} from '../lib/useEvents'
-import './monitor.css'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  CORE,
+  api,
+  type CoreEvent,
+  type PerimeterSession,
+  type PerimeterSnapshot,
+} from '../lib/api'
+import { useCore } from '../lib/useCore'
+import { useEvents } from '../lib/useEvents'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
+import { ChevronDown } from 'lucide-react'
+import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Card } from '../components/ui/card'
+import { cn } from '../lib/utils'
+
+// PerimeterLadder / PerimeterConfig mirror the gateway's /api/perimeter/config body.
+// Only the fields this screen reads and writes are named.
+type PerimeterLadder = { decoy_links: boolean; maze: boolean; tarpit: boolean }
+type PerimeterConfig = { thresholds: number[]; ladder: PerimeterLadder; maze_bundle: string }
 
 // LEVEL_LABELS names the ladder levels, index = level.
 const LEVEL_LABELS = ['Watching', 'Suspicious', 'Agent', 'Tarpit'] as const
@@ -18,11 +34,53 @@ const LEVEL_TONES = [
 
 // FEED_KINDS are the event kinds the Monitor shows in its live feed.
 const FEED_KINDS: Record<string, true> = {
-    ladder: true,
-    score: true,
-    decoy_hit: true,
-    tarpit: true,
-    attack: true,
+  ladder: true,
+  score: true,
+  decoy_hit: true,
+  tarpit: true,
+  attack: true,
+}
+
+/** The app name the gateway's bundle belongs to, from its file name. */
+function bundleName(path: string): string {
+  const base = path.split('/').pop() ?? path
+  return base.replace(/\.bundle\.json$/i, '')
+}
+
+/** Level → dot colour, shared by group headers and session rows. */
+function levelDot(level: number): string {
+  return level >= 3
+    ? 'bg-ember'
+    : level === 2
+      ? 'bg-ember/70'
+      : level === 1
+        ? 'bg-gold'
+        : 'bg-ash/50'
+}
+
+/** A 0–1 risk as a thin meter. */
+function RiskBar({ value, alert, className }: { value: number; alert: boolean; className?: string }) {
+  const pct = Math.min(Math.max(value, 0), 1) * 100
+  return (
+    <span aria-hidden className={cn('block h-1 shrink-0 overflow-hidden bg-seam/70', className)}>
+      <span
+        className={cn('block h-full', alert ? 'bg-ember' : 'bg-gold')}
+        style={{ width: `${pct}%` }}
+      />
+    </span>
+  )
+}
+
+/** Compact "how long ago" for a session row. */
+function ago(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime()
+  if (!Number.isFinite(ms)) return '—'
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m}m`
+  const h = Math.round(m / 60)
+  return `${h}h`
 }
 
 // clampLevel folds an out-of-range level into 0..3.
@@ -52,6 +110,32 @@ function fastestDetection(sessions: PerimeterSession[]): number | null {
     if (best === null || s.latency_ms < best) best = s.latency_ms
   }
   return best
+}
+
+/** Why a session is flagged, as chips. shield:* is an attack the shield refused. */
+function SignalList({ signals, limit }: { signals: string[] | null; limit?: number }) {
+  // Go marshals an empty string slice as null.
+  const list = signals ?? []
+  if (list.length === 0) return <span className="text-ash-dim">—</span>
+  const shown = limit === undefined ? list : list.slice(0, limit)
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {shown.map((sig) => (
+        <span
+          key={sig}
+          className={cn(
+            'rounded-sm border px-1.5 py-px font-mono text-[10px]',
+            sig.startsWith('shield:') ? 'border-ember/60 text-ember' : 'border-seam text-ash',
+          )}
+        >
+          {sig}
+        </span>
+      ))}
+      {limit !== undefined && list.length > limit && (
+        <span className="font-mono text-[10px] text-ash-dim">+{list.length - limit}</span>
+      )}
+    </span>
+  )
 }
 
 /** The gold scope. It sweeps slowly, and turns ember with a single pulse when
@@ -169,21 +253,37 @@ function Sparkline({
 export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
   const [snapshot, setSnapshot] = useState<PerimeterSnapshot | null>(null)
   const [offline, setOffline] = useState(false)
-  const [feed, setFeed] = useState<SentinelEvent[]>([])
+  const [feed, setFeed] = useState<CoreEvent[]>([])
   const [config, setConfig] = useState<PerimeterConfig | null>(null)
   const [detail, setDetail] = useState<PerimeterSession | null>(null)
   const [openLevels, setOpenLevels] = useState<Set<number>>(new Set([0, 1, 2, 3]))
   const [showAllLevels, setShowAllLevels] = useState<Set<number>>(new Set())
   const [levelFilter, setLevelFilter] = useState<'all' | number>('all')
   const [query, setQuery] = useState('')
+  // Sessions whose address is still pinned after a session reset: the row offers a
+  // second click that releases the address instead of quietly snapping back to L3.
+  const [ipPinned, setIpPinned] = useState<Record<string, boolean>>({})
 
   // The event stream drives the feed and triggers a reconcile, so the table is
   // never more than a beat behind without polling it every second.
+  const core = useCore()
+  const reconcile = useRef<() => void>(() => {})
+  const pending = useRef<number | undefined>(undefined)
+  useEvents(core.status, '/api/perimeter/events', (e) => {
+    if (FEED_KINDS[e.kind]) setFeed((prev) => [e, ...prev].slice(0, 20))
+    if (pending.current !== undefined) return
+    pending.current = window.setTimeout(() => {
+      pending.current = undefined
+      reconcile.current()
+    }, 250)
+  })
+
   useEffect(() => {
     let live = true
-    let pending: number | undefined
-    const poll = () => {
-      getJSON<PerimeterSnapshot>('/api/perimeter/sessions')
+    const tick = () => {
+      if (!live) return
+      api
+        .perimeterSessions()
         .then((next) => {
           if (!live) return
           setSnapshot(next)
@@ -194,237 +294,205 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
           setOffline(true)
         })
     }
-    poll()
-    const id = window.setInterval(poll, 5000)
-    const unsubscribe = subscribeEvents((e) => {
-      if (FEED_KINDS[e.kind]) setFeed((prev) => [e, ...prev].slice(0, 20))
-      if (pending) return
-      pending = window.setTimeout(() => {
-        pending = undefined
-        if (live) poll()
-      }, 250)
-    }, '/api/perimeter/events')
+    reconcile.current = tick
+    tick()
+    const id = window.setInterval(tick, 5000)
     return () => {
       live = false
       window.clearInterval(id)
-      if (pending) window.clearTimeout(pending)
-      unsubscribe()
+      if (pending.current !== undefined) window.clearTimeout(pending.current)
     }
   }, [])
 
-// Monitor is the Perimeter screen: live sessions, detection stats and event feed.
-export default function Monitor({status}: {status: CoreStatus}) {
-    const [snapshot, setSnapshot] = useState<PerimeterSnapshot | null>(null)
-    const [offline, setOffline] = useState(false)
-    const [feed, setFeed] = useState<CoreEvent[]>([])
-    // Sessions whose address is still pinned after a session reset: the row offers a
-    // second click that releases the address instead of quietly snapping back to L3.
-    const [ipPinned, setIpPinned] = useState<Record<string, boolean>>({})
-    // Every frame, not the newest render state: a burst within one render tick
-    // would otherwise collapse into a single feed entry.
-    useEvents(status, '/api/perimeter/events', (e) => {
-        if (!FEED_KINDS[e.kind]) return
-        setFeed((prev) => [e, ...prev].slice(0, 20))
-    })
+  useEffect(() => {
+    fetch(`${CORE}/api/perimeter/config`)
+      .then((res) => (res.ok ? (res.json() as Promise<PerimeterConfig>) : Promise.reject()))
+      .then(setConfig)
+      .catch(() => setConfig(null))
+  }, [])
 
-    useEffect(() => {
-        let live = true
-        const poll = () => {
-            api.perimeterSessions()
-                .then((next) => {
-                    if (!live) return
-                    setSnapshot(next)
-                    setOffline(false)
-                })
-                .catch(() => {
-                    if (!live) return
-                    setOffline(true)
-                })
-        }
-        poll()
-        const id = window.setInterval(poll, 1000)
-        return () => {
-            live = false
-            window.clearInterval(id)
-        }
-    }, [])
-
-    const sessions = snapshot?.sessions ?? []
-    const absorbed = snapshot?.absorbed ?? 0
-    const blocked = snapshot?.blocked ?? 0
-    const agents = sessions.filter((s) => s.level >= 2).length
-    const fastest = fastestDetection(sessions)
-
-    // resetSession clears one session's ladder state optimistically; the next poll
-    // corrects it if Perimeter answers 404 (the session expired) or fails. When the
-    // core answers {ipPinned:true} the address is still pinned, so the row keeps a
-    // "Release address" click that repeats the reset with ?scope=ip.
-    const resetSession = (id: string, scope?: 'ip') => {
-        if (scope !== 'ip') {
-            setSnapshot((prev) =>
-                prev === null
-                    ? prev
-                    : {
-                        ...prev,
-                        sessions: prev.sessions.map((s) =>
-                            s.id === id ? {...s, level: 0, risk: 0, reason: '', signals: [], history: []} : s,
-                        ),
-                    },
-            )
-        }
-        void api
-            .resetSession(id, scope)
-            .then((res) => {
-                setIpPinned((prev) => {
-                    const next = {...prev}
-                    if (res?.ipPinned) next[id] = true
-                    else delete next[id]
-                    return next
-                })
-            })
-            .catch(() => {
-                // The session is gone, or the core is unreachable; the poll resyncs.
-                setIpPinned((prev) => {
-                    const next = {...prev}
-                    delete next[id]
-                    return next
-                })
-            })
+  // resetSession clears one session's ladder state optimistically; the next poll
+  // corrects it if Perimeter answers 404 (the session expired) or fails. When the
+  // core answers {ipPinned:true} the address is still pinned, so the row keeps a
+  // "Release address" click that repeats the reset with ?scope=ip.
+  const resetSession = (id: string, scope?: 'ip') => {
+    if (scope !== 'ip') {
+      setSnapshot((prev) =>
+        prev === null
+          ? prev
+          : {
+              ...prev,
+              sessions: prev.sessions.map((s) =>
+                s.id === id ? { ...s, level: 0, risk: 0, reason: '', signals: [], history: [] } : s,
+              ),
+            },
+      )
     }
+    void api
+      .resetSession(id, scope)
+      .then((res) => {
+        setIpPinned((prev) => {
+          const next = { ...prev }
+          if (res?.ipPinned) next[id] = true
+          else delete next[id]
+          return next
+        })
+      })
+      .catch(() => {
+        // The session is gone, or the core is unreachable; the poll resyncs.
+        setIpPinned((prev) => {
+          const next = { ...prev }
+          delete next[id]
+          return next
+        })
+      })
+  }
 
-    return (
-        <section className="monitor" aria-labelledby="monitor-title">
-            <header className="monitor-head">
-                <WatchRing alert={agents > 0}/>
-                <div className="monitor-heading">
-                    <h2 id="monitor-title">Perimeter</h2>
-                    <dl className="monitor-stats">
-                        <div>
-                            <dt>Sessions</dt>
-                            <dd>{sessions.length}</dd>
-                        </div>
-                        <div>
-                            <dt>Agents caught</dt>
-                            <dd>{agents}</dd>
-                        </div>
-                        <div>
-                            <dt>Requests absorbed by Maze</dt>
-                            <dd>{absorbed}</dd>
-                        </div>
-                        <div>
-                            <dt>Attacks blocked</dt>
-                            <dd>{blocked}</dd>
-                        </div>
-                        <div>
-                            <dt>Fastest detection</dt>
-                            <dd>{fastest === null ? '—' : `${(fastest / 1000).toFixed(1)} s`}</dd>
-                        </div>
-                    </dl>
-                </div>
-            </header>
+  async function toggleLadder(key: keyof PerimeterLadder) {
+    if (!config) return
+    const previous = config
+    const ladder = { ...config.ladder, [key]: !config.ladder[key] }
+    setConfig({ ...config, ladder })
+    try {
+      const res = await fetch(`${CORE}/api/perimeter/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ladder }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    } catch {
+      setConfig(previous)
+    }
+  }
+
+  const sessions = snapshot?.sessions ?? []
+  const absorbed = snapshot?.absorbed ?? 0
+  const blocked = snapshot?.blocked ?? 0
+  const agents = sessions.filter((s) => s.level >= 2).length
+  const fastest = fastestDetection(sessions)
+
+  const grouped = useMemo(
+    () =>
+      [3, 2, 1, 0]
+        .map((level) => {
+          const list = sessions
+            .filter((s) => clampLevel(s.level) === level)
+            .sort((a, b) => b.risk - a.risk || b.requests - a.requests)
+          return {
+            level,
+            label: LEVEL_LABELS[level],
+            sessions: list,
+            requests: list.reduce((n, s) => n + s.requests, 0),
+          }
+        })
+        .filter((g) => g.sessions.length > 0),
+    [snapshot],
+  )
+  const levelCounts = [3, 2, 1, 0].map(
+    (level) => sessions.filter((s) => clampLevel(s.level) === level).length,
+  )
+  const filtering = levelFilter !== 'all' || query.trim() !== ''
+  const visibleGroups = grouped
+    .map((g) => {
+      const q = query.trim().toLowerCase()
+      return {
+        ...g,
+        sessions: g.sessions.filter((s) => {
+          if (levelFilter !== 'all' && g.level !== levelFilter) return false
+          if (!q) return true
+          return (
+            s.id.toLowerCase().includes(q) ||
+            s.reason.toLowerCase().includes(q) ||
+            s.ua.toLowerCase().includes(q)
+          )
+        }),
+      }
+    })
+    .filter((g) => g.sessions.length > 0)
+  const matched = visibleGroups.reduce((n, g) => n + g.sessions.length, 0)
+
+  function toggleLevel(level: number) {
+    setOpenLevels((prev) => {
+      const next = new Set(prev)
+      if (next.has(level)) next.delete(level)
+      else next.add(level)
+      return next
+    })
+  }
 
   const stats: { label: string; value: string }[] = [
     { label: 'Sessions', value: String(sessions.length) },
     { label: 'Agents caught', value: String(agents) },
     { label: 'Requests absorbed', value: String(absorbed) },
+    { label: 'Attacks blocked', value: String(blocked) },
     { label: 'Fastest detection', value: fastest === null ? '—' : `${(fastest / 1000).toFixed(1)} s` },
   ]
 
-            <div className="sessions-wrap">
-                <table className="sessions">
-                    <caption>Active Perimeter sessions</caption>
-                    <thead>
-                    <tr>
-                        <th scope="col">Session</th>
-                        <th scope="col">Risk</th>
-                        <th scope="col">Level</th>
-                        <th scope="col">Requests</th>
-                        <th scope="col">Detected in</th>
-                        <th scope="col">Signals</th>
-                        <th scope="col">Reason</th>
-                        <th scope="col"><span className="sr-only">Actions</span></th>
-                    </tr>
-                    </thead>
-                    <tbody>
-                    {sessions.map((s) => (
-                        <tr key={s.id}>
-                            <td className="mono session-id">{s.id}</td>
-                            <td className="risk-cell">
-                                <span className="mono num risk-value">{s.risk.toFixed(2)}</span>
-                                <Sparkline history={s.history} alert={s.level >= 2}/>
-                            </td>
-                            <td>
-                                    <span className={`badge lvl-${clampLevel(s.level)}`}>
-                                        {LEVEL_LABELS[clampLevel(s.level)]}
-                                    </span>
-                            </td>
-                            <td className="mono num">{s.requests}</td>
-                            <td className="mono num">{fmtSeconds(s.latency_ms)}</td>
-                            <td className="signals">
-                                {/* Go marshals an empty string slice as null. */}
-                                {(s.signals ?? []).length === 0 && <span className="signal-none">—</span>}
-                                {(s.signals ?? []).map((sig) => (
-                                    <span
-                                        key={sig}
-                                        className={sig.startsWith('shield:') ? 'signal is-attack' : 'signal'}
-                                    >
-                                        {sig}
-                                    </span>
-                                ))}
-                            </td>
-                            <td className="reason">{s.reason || '—'}</td>
-                            <td className="row-actions">
-                                <button
-                                    type="button"
-                                    className="reset-btn"
-                                    onClick={() => resetSession(s.id)}
-                                >
-                                    Reset<span className="sr-only"> session {s.id}</span>
-                                </button>
-                                {ipPinned[s.id] && (
-                                    <button
-                                        type="button"
-                                        className="reset-btn release-btn"
-                                        onClick={() => resetSession(s.id, 'ip')}
-                                        title="Also clear this address's record budget and cookie-less counters"
-                                    >
-                                        Release address<span className="sr-only"> for session {s.id}</span>
-                                    </button>
-                                )}
-                            </td>
-                        </tr>
-                    ))}
-                    </tbody>
-                </table>
-                {sessions.length === 0 && !offline && (
-                    <p className="sessions-empty">No sessions yet.</p>
-                )}
+  return (
+    <section className="space-y-6" aria-label="Perimeter">
+      <div className="flex flex-wrap items-center gap-6">
+        <WatchRing alert={agents > 0} />
+        <dl className="grid min-w-0 flex-1 grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-3 lg:grid-cols-5">
+          {stats.map((stat) => (
+            <div key={stat.label} className="min-w-0">
+              <dt className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{stat.label}</dt>
+              <dd className="mt-1.5 font-mono text-[30px] font-medium leading-none tabular-nums text-ivory">
+                {stat.value}
+              </dd>
             </div>
           ))}
         </dl>
       </div>
 
-            <section className="feed" aria-labelledby="feed-title">
-                <h3 id="feed-title">Live feed</h3>
-                <ul className="feed-list">
-                    {feed.map((e, i) => (
-                        <li
-                            className={e.kind === 'attack' ? 'feed-item is-attack' : 'feed-item'}
-                            key={`${e.ts}-${e.session}-${e.kind}-${i}`}
-                        >
-                            <time className="mono feed-time" dateTime={e.ts}>{clock(e.ts)}</time>
-                            <span className="mono feed-session">{e.session}</span>
-                            <span className="feed-kind">{e.kind}</span>
-                            <span className="feed-reason">
-                                {e.reason || '—'}
-                                {e.kind === 'attack' && e.path && (
-                                    <span className="feed-path mono"> {e.path}</span>
-                                )}
-                            </span>
-                        </li>
-                    ))}
-                    {feed.length === 0 && (
-                        <li className="feed-empty">Waiting for Perimeter events…</li>
+      {config && (
+        <p className="text-[11px] text-ash-dim">
+          Suspicious ≥ {config.thresholds[0].toFixed(2)} · Agent ≥ {config.thresholds[1].toFixed(2)} ·
+          Tarpit ≥ {config.thresholds[2].toFixed(2)}
+        </p>
+      )}
+
+      {offline && (
+        <p
+          role="status"
+          className="rounded-md bg-basalt px-4 py-2 font-mono text-[12px] text-ash"
+        >
+          Perimeter offline — start it with make dev
+        </p>
+      )}
+
+      {config && (
+        <section className="border bg-transparent p-6">
+          <div className="flex items-baseline justify-between">
+            <h2 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Response ladder</h2>
+            <span className="text-[11px] text-ash-dim">applies live</span>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+            {(
+              [
+                ['decoy_links', 'Decoy links', 'Offer fake routes to flagged sessions'],
+                ['maze', 'Serve decoys', 'Serve the approved bundle to flagged sessions'],
+                ['tarpit', 'Tarpit', 'Slow the session down'],
+              ] as [keyof PerimeterLadder, string, string][]
+            ).map(([key, label, hint]) => {
+              const on = config.ladder[key]
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="switch"
+                  aria-checked={on}
+                  onClick={() => void toggleLadder(key)}
+                  className="flex items-center justify-between gap-3 rounded-md border border-seam/60 px-3 py-2 text-left transition-colors hover:border-seam"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-ivory">{label}</span>
+                    <span className="block text-[11px] leading-snug text-ash-dim">{hint}</span>
+                  </span>
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'relative h-4 w-7 shrink-0 rounded-full transition-colors',
+                      on ? 'bg-gold' : 'bg-ash/50 ring-1 ring-ash/40',
                     )}
                   >
                     <span
@@ -595,51 +663,78 @@ export default function Monitor({status}: {status: CoreStatus}) {
                       <ul>
                         {rows.map((s) => (
                           <li key={s.id} className="border-t border-seam/40">
-                            <button
-                              type="button"
-                              onClick={() => setDetail(s)}
-                              className="flex w-full items-center gap-3 px-6 py-2 text-left transition-colors hover:bg-raised/40"
-                            >
-                              <span
-                                aria-hidden
-                                className={cn(
-                                  'size-1.5 shrink-0 rounded-full',
-                                  levelDot(clampLevel(s.level)),
+                            <div className="flex items-center">
+                              <button
+                                type="button"
+                                onClick={() => setDetail(s)}
+                                className="flex min-w-0 flex-1 items-center gap-3 px-6 py-2 text-left transition-colors hover:bg-raised/40"
+                              >
+                                <span
+                                  aria-hidden
+                                  className={cn(
+                                    'size-1.5 shrink-0 rounded-full',
+                                    levelDot(clampLevel(s.level)),
+                                  )}
+                                />
+                                <span
+                                  className="w-20 shrink-0 truncate font-mono text-[12px] text-ash"
+                                  title={s.id}
+                                >
+                                  …{s.id.slice(-6)}
+                                </span>
+                                <RiskBar value={s.risk} alert={s.level >= 2} className="w-16" />
+                                <span
+                                  className={cn(
+                                    'w-9 shrink-0 text-right font-mono text-[12px] tabular-nums',
+                                    s.level >= 2
+                                      ? 'text-ember'
+                                      : s.level === 1
+                                        ? 'text-gold'
+                                        : 'text-ivory',
+                                  )}
+                                >
+                                  {s.risk.toFixed(2)}
+                                </span>
+                                <span className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-ash sm:block">
+                                  {s.requests}
+                                </span>
+                                <span className="w-14 shrink-0 text-right font-mono text-[11px] text-ash-dim">
+                                  {ago(s.last_seen)}
+                                </span>
+                                {(s.signals ?? []).length > 0 && (
+                                  <span className="hidden shrink-0 sm:block">
+                                    <SignalList signals={s.signals} limit={2} />
+                                  </span>
                                 )}
-                              />
-                              <span
-                                className="w-20 shrink-0 truncate font-mono text-[12px] text-ash"
-                                title={s.id}
-                              >
-                                …{s.id.slice(-6)}
-                              </span>
-                              <RiskBar value={s.risk} alert={s.level >= 2} className="w-16" />
-                              <span
-                                className={cn(
-                                  'w-9 shrink-0 text-right font-mono text-[12px] tabular-nums',
-                                  s.level >= 2
-                                    ? 'text-ember'
-                                    : s.level === 1
-                                      ? 'text-gold'
-                                      : 'text-ivory',
+                                <span
+                                  className="min-w-0 flex-1 truncate text-[12px] text-ash"
+                                  title={s.reason || undefined}
+                                >
+                                  {s.reason || '—'}
+                                </span>
+                                <span className="sr-only">Open session {s.id}</span>
+                              </button>
+                              <div className="flex shrink-0 items-center gap-2 pr-6">
+                                <button
+                                  type="button"
+                                  onClick={() => resetSession(s.id)}
+                                  className="rounded border border-seam px-2 py-1 text-[10px] uppercase tracking-wide text-ash transition-colors hover:border-gold/60 hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                                >
+                                  Reset<span className="sr-only"> session {s.id}</span>
+                                </button>
+                                {ipPinned[s.id] && (
+                                  <button
+                                    type="button"
+                                    onClick={() => resetSession(s.id, 'ip')}
+                                    title="Also clear this address's record budget and cookie-less counters"
+                                    className="rounded border border-gold/60 px-2 py-1 text-[10px] uppercase tracking-wide text-gold transition-colors hover:border-gold hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                                  >
+                                    Release address
+                                    <span className="sr-only"> for session {s.id}, still pinned</span>
+                                  </button>
                                 )}
-                              >
-                                {s.risk.toFixed(2)}
-                              </span>
-                              <span className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-ash sm:block">
-                                {s.requests}
-                              </span>
-                              <span className="w-14 shrink-0 text-right font-mono text-[11px] text-ash-dim">
-                                {ago(s.last_seen)}
-                              </span>
-                              <span
-                                className="min-w-0 flex-1 truncate text-[12px] text-ash"
-                                title={s.reason || undefined}
-                              >
-                                {s.reason || '—'}
-                              </span>
-                              <span className="sr-only">Open session {s.id}</span>
-                            </button>
+                              </div>
+                            </div>
                           </li>
                         ))}
                       </ul>
@@ -686,8 +781,20 @@ export default function Monitor({status}: {status: CoreStatus}) {
                 {clock(e.ts)}
               </time>
               <span className="truncate font-mono text-gold">{e.session}</span>
-              <span className="text-[10px] uppercase tracking-wide text-ash">{e.kind}</span>
-              <span className="truncate text-ash">{e.reason || '—'}</span>
+              <span
+                className={cn(
+                  'text-[10px] uppercase tracking-wide',
+                  e.kind === 'attack' ? 'text-ember' : 'text-ash',
+                )}
+              >
+                {e.kind}
+              </span>
+              <span className="truncate text-ash">
+                {e.reason || '—'}
+                {e.kind === 'attack' && e.path && (
+                  <span className="ml-1 font-mono text-ash-dim">{e.path}</span>
+                )}
+              </span>
             </li>
           ))}
           {feed.length === 0 && (
@@ -770,6 +877,13 @@ export default function Monitor({status}: {status: CoreStatus}) {
                     Not enough requests yet for a history.
                   </p>
                 )}
+              </div>
+
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Signals</div>
+                <div className="mt-1.5">
+                  <SignalList signals={detail.signals} />
+                </div>
               </div>
 
               <div className="border-l-2 border-amber pl-4">

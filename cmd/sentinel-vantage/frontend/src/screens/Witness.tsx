@@ -72,7 +72,7 @@ function newestFirst(a: WitnessView, b: WitnessView) {
 }
 
 export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const { selectedId: selected, setSelectedId: setSelected } = useAppSelection()
+  const { selectedId: selected } = useAppSelection()
   const [bundles, setBundles] = useState<WitnessView[]>([])
   const [listLoading, setListLoading] = useState(false)
   const [listProblem, setListProblem] = useState<Problem | null>(null)
@@ -260,34 +260,6 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
             source folder — and every snapshot you take is kept here in order.
           </CardBody>
         </Card>
-      )}
-
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to witness">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.sideLabel}`}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised font-medium text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
-            >
-              {a.id === selected && (
-                <span aria-hidden className="mr-1.5 text-gold">
-                  ✓
-                </span>
-              )}
-              {a.name}
-              <span className="ml-2 text-ash">{a.sideLabel}</span>
-            </button>
-          ))}
-        </div>
       )}
 
       {snapshotProblem && (

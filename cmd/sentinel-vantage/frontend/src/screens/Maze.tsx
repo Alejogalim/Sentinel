@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   api,
   CoreError,
@@ -90,8 +90,36 @@ function shortSignature(sig: string) {
 }
 
 /** File names are the only user-visible thing in an id; keep it a safe token. */
+function tabId(name: string) {
+  return `maze-file-${name.replace(/[^a-zA-Z0-9_-]+/g, '-')}`
+}
+
+function panelId(name: string) {
+  return `${tabId(name)}-panel`
+}
+
+/** Left/right/Home/End move between files, the way a tab list is expected to. */
+function onTabKey(
+  e: KeyboardEvent<HTMLButtonElement>,
+  index: number,
+  names: string[],
+  select: (name: string) => void,
+) {
+  const last = names.length - 1
+  let next = index
+  if (e.key === 'ArrowRight') next = index === last ? 0 : index + 1
+  else if (e.key === 'ArrowLeft') next = index === 0 ? last : index - 1
+  else if (e.key === 'Home') next = 0
+  else if (e.key === 'End') next = last
+  else return
+  e.preventDefault()
+  const name = names[next]
+  select(name)
+  document.getElementById(tabId(name))?.focus()
+}
+
 export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const { selectedId: selected, setSelectedId: setSelected } = useAppSelection()
+  const { selectedId: selected } = useAppSelection()
   const [bundle, setBundle] = useState<MazeBundle | null>(null)
   const [problems, setProblems] = useState<MazeProblem[]>([])
   /** True only after this core has signed a bundle; a draft is never signed. */
@@ -104,9 +132,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const [approveProblem, setApproveProblem] = useState<Problem | null>(null)
   const [loadingStored, setLoadingStored] = useState(false)
 
-  const [selection, setSelection] = useState<
-    { kind: 'file'; name: string } | { kind: 'decoy'; index: number } | null
-  >(null)
+  const [fileTab, setFileTab] = useState<string | null>(null)
   /** One sentence per action for screen readers; the visible panels say the rest. */
   const [announcement, setAnnouncement] = useState('')
 
@@ -132,7 +158,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     setSigned(false)
     setDraftProblem(null)
     setApproveProblem(null)
-    setSelection(null)
+    setFileTab(null)
     setAnnouncement('')
   }, [selected])
 
@@ -214,7 +240,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       setBundle(next)
       setProblems(found)
       setSigned(false)
-      setSelection(null)
+      setFileTab(null)
       const blocks = found.filter((p) => p.severity === 'block').length
       setAnnouncement(
         blocks > 0
@@ -268,10 +294,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       }
     } catch (e) {
       if (appId !== selectedRef.current) return
-      // A blocked approval answers 422 with the verdict; keep it on screen.
-      const body = e instanceof CoreError ? (e.body as { problems?: unknown } | undefined) : undefined
-      const verdict = normaliseProblems(body?.problems)
-      if (verdict.length > 0) setProblems(verdict)
       const problem = readProblem(e)
       setApproveProblem(problem)
       setAnnouncement(`Approval failed: ${problem.message}`)
@@ -284,12 +306,8 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const files = filesOf(bundle)
   const decoys = decoysOf(bundle)
   const blocks = problems.filter((p) => p.severity === 'block')
-  const activeFile =
-    selection?.kind === 'file'
-      ? files.find(([name]) => name === selection.name) ?? files[0] ?? null
-      : files[0] ?? null
-  const activeDecoy = selection?.kind === 'decoy' ? decoys[selection.index] ?? null : null
-  const showingDecoy = Boolean(activeDecoy)
+  const activeName = files.find(([name]) => name === fileTab)?.[0] ?? files[0]?.[0] ?? null
+  const activeFile = files.find(([name]) => name === activeName) ?? null
   const unavailable = Boolean(draftProblem?.unavailable || approveProblem?.unavailable)
 
   const draftBlockedReason =
@@ -321,9 +339,11 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   return (
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <p className="max-w-xl text-[13px] leading-[1.55] text-ash">
-          Agents get the truth first; only a session that has already misbehaved gets a decoy.
-        </p>
+        <div className="max-w-xl">
+          <p className="text-[13px] leading-[1.55] text-ash">
+            Agents get the truth first; only a session that has already misbehaved gets a decoy.
+          </p>
+        </div>
         <div className="flex flex-col items-end gap-1.5">
           <Button
             type="button"
@@ -347,7 +367,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       </p>
 
       {status !== 'online' && (
-        <div className="mb-5 border border-gold/40 px-6 py-4 text-[13px] text-ash">
+        <div className="mb-5 rounded-md border border-seam bg-basalt px-4 py-3 text-sm text-ash">
           <span className="font-medium text-ivory">Vantage core is not running.</span> Drafts are
           built, linted and signed by the core on{' '}
           <code className="font-mono text-ivory">:7710</code>; start it with{' '}
@@ -358,46 +378,20 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       {apps.length === 0 && (
         <Card className="py-10 text-center">
           <CardTitle className="text-base">Nothing to write for yet</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-[46ch]">
+          <CardBody className="mx-auto mt-2 max-w-md">
             Add an app on the Apps screen first. Maze files and decoys are written per app, because
             the licence and the fake routes belong to that app.
           </CardBody>
         </Card>
       )}
 
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to write for">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.sideLabel}`}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised font-medium text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
-            >
-              {a.id === selected && (
-                <span aria-hidden className="mr-1.5 text-gold">
-                  ✓
-                </span>
-              )}
-              {a.name}
-              <span className="ml-2 text-ash">{a.sideLabel}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       {draftProblem && <ProblemNotice problem={draftProblem} />}
       {approveProblem && <ProblemNotice problem={approveProblem} />}
 
+      {stats && <Counter stats={stats} />}
+
       {loadingStored && !bundle && (
-        <p role="status" className="text-[13px] text-ash">
+        <p role="status" className="text-sm text-ash">
           Reading the approved bundle…
         </p>
       )}
@@ -456,24 +450,33 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             </div>
           )}
 
+          <div className="mb-4 flex flex-wrap gap-x-5 gap-y-1.5 text-[11px] text-ash-dim">
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-verdigris" />
+              honest · every agent
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-ember" />
+              decoy · flagged sessions only
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="size-1.5 rounded-full bg-gold" />
+              linter · before approval
+            </span>
+          </div>
+
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_310px]">
             <div className="min-w-0 space-y-6">
               <section aria-labelledby="maze-files">
-                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 border-l-2 border-verdigris/60 pl-3">
                   <h2 id="maze-files" className="text-[11px] uppercase tracking-widest text-ash">
                     Honest files · {files.length}
                   </h2>
-                  <span className="text-[11px] text-ash">
+                  <span className="text-[11px] text-ash-dim">
                     Given to every agent, before any decoy.
                   </span>
                 </div>
 
-          <div className="grid gap-5 lg:grid-cols-[210px_minmax(0,1fr)_320px]">
-            <aside className="min-w-0 space-y-5" aria-label="Bundle contents">
-              <div>
-                <h2 className="mb-2 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                  Honest files · {files.length}
-                </h2>
                 {files.length === 0 ? (
                   <Card>
                     <h3 className="text-sm font-semibold tracking-wide text-ivory">
@@ -489,7 +492,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                     <div
                       role="tablist"
                       aria-label="Honest agent files"
-                      className="flex flex-wrap gap-1 border-b border-seam pb-2"
+                      className="flex flex-wrap gap-1 pb-2"
                     >
                       {files.map(([name], i) => (
                         <button
@@ -498,7 +501,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                           role="tab"
                           id={tabId(name)}
                           aria-selected={name === activeName}
-                          aria-controls={panelId(name)}
                           tabIndex={name === activeName ? 0 : -1}
                           onClick={() => setFileTab(name)}
                           onKeyDown={(e) => onTabKey(e, i, files.map(([n]) => n), setFileTab)}
@@ -526,30 +528,35 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                             tabIndex={0}
                             className="scroll-thin max-h-[320px] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-[11px] leading-relaxed text-ivory"
                           >
-                            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-verdigris" />
-                            <span className="truncate font-mono">{name}</span>
-                          </button>
-                        </li>
-                      )
-                    })}
-                  </ul>
+                            {activeFile[1]}
+                          </pre>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-ash">
+                            {activeFile[0]} · {activeFile[1].length} characters
+                          </span>
+                          <CopyButton
+                            text={activeFile[1]}
+                            label="Copy file"
+                            srLabel={` contents of ${activeFile[0]}`}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </section>
 
               <section aria-labelledby="maze-decoys">
-                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2 border-l-2 border-ember/60 pl-3">
                   <h2 id="maze-decoys" className="text-[11px] uppercase tracking-widest text-ash">
                     Decoys · {decoys.length}
                   </h2>
-                  <span className="text-[11px] text-ash">
+                  <span className="text-[11px] text-ash-dim">
                     Only for sessions Perimeter has flagged.
                   </span>
                 </div>
 
-              <div>
-                <h2 className="mb-2 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                  Decoys · {decoys.length}
-                </h2>
                 {decoys.length === 0 ? (
                   <Card>
                     <h3 className="text-sm font-semibold tracking-wide text-ivory">
@@ -561,108 +568,47 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                     </CardBody>
                   </Card>
                 ) : (
-                  <ul className="space-y-0.5">
-                    {decoys.map((d, i) => {
-                      const active = selection?.kind === 'decoy' && selection.index === i
-                      return (
-                        <li key={`${d.route}-${i}`}>
-                          <button
-                            type="button"
-                            onClick={() => setSelection({ kind: 'decoy', index: i })}
-                            aria-current={active ? 'true' : undefined}
-                            className={cn(
-                              'flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors',
-                              active
-                                ? 'bg-raised/70 text-ivory'
-                                : 'text-ash hover:bg-raised/40 hover:text-ivory',
-                            )}
-                          >
-                            <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ember" />
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
-                              {d.route || 'route not named'}
-                            </span>
-                            <span className="shrink-0 text-[9px] uppercase tracking-wide text-ash-dim">
-                              {d.kind || 'decoy'}
-                            </span>
-                          </button>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                )}
-              </div>
-            </aside>
+                  <div className="space-y-3">
+                    {decoys.map((d, i) => (
+                      <Card key={`${d.route}-${i}`}>
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <code className="break-all font-mono text-xs text-ivory">
+                            {d.route || 'route not named'}
+                          </code>
+                          <Badge tone="ash" className="font-mono">
+                            {d.kind || 'decoy'}
+                          </Badge>
+                        </div>
 
-            <div className="min-w-0 border bg-transparent">
-              {showingDecoy && activeDecoy ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
-                    <div className="min-w-0">
-                      <div className="truncate font-mono text-[12px] text-ivory">
-                        {activeDecoy.route || 'route not named'}
-                      </div>
-                      <div className="text-[10px] uppercase tracking-wide text-ash-dim">
-                        decoy · {activeDecoy.kind || 'content'} · flagged sessions only
-                      </div>
-                    </div>
-                    <CopyButton
-                      text={activeDecoy.body || ''}
-                      label="Copy body"
-                      srLabel={` body of ${activeDecoy.route || 'this decoy'}`}
-                    />
+                        <pre className="mt-2 whitespace-pre-wrap break-words rounded border border-seam bg-void/60 px-3 py-2 font-mono text-[11px] leading-relaxed text-ivory/90">
+                          {d.body || 'No body returned for this decoy.'}
+                        </pre>
+
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                          <span className="flex min-w-0 flex-wrap items-baseline gap-2">
+                            <span className="text-[10px] uppercase tracking-widest text-ash">
+                              Canary
+                            </span>
+                            <code className="break-all font-mono text-[11px] text-ivory">
+                              {d.canary || 'none recorded'}
+                            </code>
+                          </span>
+                          {d.canary && (
+                            <CopyButton
+                              text={d.canary}
+                              label="Copy"
+                              srLabel={` canary for ${d.route || 'this decoy'}`}
+                            />
+                          )}
+                        </div>
+                      </Card>
+                    ))}
                   </div>
-                  <pre
-                    tabIndex={0}
-                    aria-label={`${activeDecoy.route || 'decoy'} contents`}
-                    className="scroll-thin max-h-[460px] overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-relaxed text-ivory"
-                  >
-                    {activeDecoy.body || 'No body returned for this decoy.'}
-                  </pre>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2">
-                    <span className="flex min-w-0 items-baseline gap-2">
-                      <span className="text-[10px] uppercase tracking-wide text-ash-dim">Canary</span>
-                      <code className="min-w-0 break-all font-mono text-[11px] text-ivory">
-                        {activeDecoy.canary || 'none recorded'}
-                      </code>
-                    </span>
-                    {activeDecoy.canary && (
-                      <CopyButton
-                        text={activeDecoy.canary}
-                        label="Copy"
-                        srLabel={` canary for ${activeDecoy.route || 'this decoy'}`}
-                      />
-                    )}
-                  </div>
-                </>
-              ) : activeFile ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2">
-                    <div className="min-w-0">
-                      <div className="truncate font-mono text-[12px] text-ivory">{activeFile[0]}</div>
-                      <div className="text-[10px] uppercase tracking-wide text-ash-dim">
-                        honest file · every agent · {activeFile[1].length} characters
-                      </div>
-                    </div>
-                    <CopyButton
-                      text={activeFile[1]}
-                      label="Copy file"
-                      srLabel={` contents of ${activeFile[0]}`}
-                    />
-                  </div>
-                  <pre
-                    tabIndex={0}
-                    aria-label={`${activeFile[0]} contents`}
-                    className="scroll-thin max-h-[460px] overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-relaxed text-ivory"
-                  >
-                    {activeFile[1]}
-                  </pre>
-                </>
-              ) : (
-                <p className="p-6 text-[13px] text-ash">Nothing to show in this bundle.</p>
-              )}
+                )}
+              </section>
             </div>
 
-            <aside className="lg:sticky lg:top-24 lg:self-start" aria-label="Sign-off">
+            <div className="lg:sticky lg:top-0 lg:self-start">
               <LinterPanel
                 problems={problems}
                 signed={signed}
@@ -670,13 +616,8 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                 blockedReason={approveBlockedReason}
                 onApprove={() => void approve()}
               />
-            </aside>
+            </div>
           </div>
-
-          <p className="text-[11px] leading-snug text-ash-dim">
-            The signature proves the bundle came from you — not that the app cannot be copied.
-            Content rotates daily so it cannot be learned once and recognised forever.
-          </p>
         </div>
       )}
 
@@ -687,83 +628,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         </p>
       )}
     </>
-  )
-}
-
-/** The screen's anchor: what is live, for which rotation, and how it is signed. */
-function BundleStatus({
-  bundle,
-  signed,
-  blocks,
-  warns,
-  files,
-  decoys,
-  stats,
-}: {
-  bundle: MazeBundle
-  signed: boolean
-  blocks: number
-  warns: number
-  files: number
-  decoys: number
-  stats: MazeStats | null
-}) {
-  return (
-    <section className="border bg-transparent" aria-label="Bundle status">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 p-6">
-        <span
-          aria-hidden
-          className={cn(
-            'h-10 w-0.5',
-            signed ? 'bg-verdigris' : blocks > 0 ? 'bg-ember' : 'bg-amber',
-          )}
-        />
-        <div>
-          <div className="text-[13px] font-medium text-ivory">
-            {signed ? 'Signed' : blocks > 0 ? 'Draft blocked' : 'Draft — not signed'}
-          </div>
-          <div className="mt-1 font-mono text-[11px] text-ash-dim">
-            rotation {bundle.rotation || 'not set'} · v{bundle.v ?? 1}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-4 text-[11px] text-ash">
-          <span>{files} honest</span>
-          <span>{decoys} decoys</span>
-          {stats && Number.isFinite(stats.decoyHits) && (
-            <span>{stats.decoyHits} decoy hits</span>
-          )}
-          {blocks > 0 && <span className="text-ember">{blocks} blocking</span>}
-          {warns > 0 && <span className="text-amber">{warns} warnings</span>}
-        </div>
-        <div className="ml-auto flex min-w-0 items-center gap-2">
-          {signed && bundle.signature?.trim() ? (
-            <>
-              <code
-                className="max-w-[220px] truncate font-mono text-[11px] text-ivory"
-                title={bundle.signature}
-              >
-                {shortSignature(bundle.signature)}
-              </code>
-              <CopyButton text={bundle.signature} label="Copy" srLabel=" bundle signature" />
-            </>
-          ) : (
-            <span className="text-[11px] text-ash-dim">signature —</span>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t px-6 py-2 text-[10px] uppercase tracking-[0.08em]">
-        <span className="text-verdigris">Honest · every agent</span>
-        <span className="text-ember">Decoy · flagged only</span>
-        <span className="text-ash-dim">Gate · before signing</span>
-      </div>
-
-      {signed && (
-        <p className="border-t px-6 py-2 text-[11px] leading-snug text-ash">
-          Perimeter serves this to agent sessions; a human session is never served from it.
-        </p>
-      )}
-    </section>
   )
 }
 
