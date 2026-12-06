@@ -33,7 +33,7 @@ var massAssignRe = regexp.MustCompile(`(?i)"(role|is_?admin|admin|superuser)"\s*
 // DELETE route exists, so a run cannot leave the app dirty.
 func (s *sim) breach(ctx context.Context) {
 	before := len(s.findings)
-	s.step("exploit", "Starting controlled write checks",
+	s.step(AgentExploit, "Starting controlled write checks",
 		"Mass assignment, stored XSS, login rate limit — every test record is deleted again", 0)
 
 	// At most two records for the whole run: one for mass assignment and one
@@ -53,7 +53,7 @@ func (s *sim) breach(ctx context.Context) {
 	}
 	s.probeLoginRateLimit(ctx)
 
-	s.step("exploit", "Controlled write checks complete",
+	s.step(AgentExploit, "Controlled write checks complete",
 		fmt.Sprintf("%d new finding(s)", len(s.findings)-before), len(s.findings)-before)
 }
 
@@ -486,7 +486,10 @@ func (s *sim) probeLoginRateLimit(ctx context.Context) {
 
 	user := "vantage-" + randHex(5) + "@example.invalid"
 	pass := "vantage-" + randHex(5)
-	var statuses []int
+	var (
+		statuses []int
+		refusals [][]byte
+	)
 
 	for range 5 {
 		if ctx.Err() != nil || s.requests >= s.max {
@@ -525,15 +528,29 @@ func (s *sim) probeLoginRateLimit(ctx context.Context) {
 			return
 		}
 		statuses = append(statuses, status)
+		refusals = append(refusals, body)
 	}
 	if len(statuses) < 5 {
 		return
 	}
-	for _, st := range statuses {
-		if st != http.StatusOK && st != http.StatusUnauthorized && st != http.StatusForbidden &&
-			(st < 300 || st >= 400) {
-			return
+	// At least one attempt must have reached a credential check. A route that
+	// answers 403 to everything (a WAF, a blocklist, a token the probe cannot
+	// supply) tested nothing, and saying "no slow-down" would be a lie.
+	checked := false
+	for i, st := range statuses {
+		switch st {
+		case http.StatusUnauthorized:
+			checked = true
+		case http.StatusOK:
+			// A 200 is a real answer only when the body is not the refusal page.
+			if !refusalBody(refusals[i]) {
+				checked = true
+			}
 		}
+	}
+	if !checked {
+		s.note("breach: the login route refused every attempt without checking a credential; the rate-limit probe proved nothing")
+		return
 	}
 	s.add(Finding{
 		Severity:   Medium,
@@ -546,6 +563,19 @@ func (s *sim) probeLoginRateLimit(ctx context.Context) {
 		Confidence: "likely",
 		CWE:        "CWE-307",
 	})
+}
+
+// refusalBody recognises a generic "denied" answer that never reached a
+// credential check.
+func refusalBody(body []byte) bool {
+	low := strings.ToLower(string(body))
+	for _, s := range []string{"forbidden", "not allowed", "access denied", "blocked", "bad request",
+		"invalid csrf", "captcha", "unauthorized"} {
+		if strings.Contains(low, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // formMethod reads the method of a form's attributes; no method means GET.

@@ -158,7 +158,7 @@ func triagePlan(abs string, findings []Finding) []folderSource {
 // would send to a model, redacted exactly as it would arrive. It fetches the
 // page and its scripts, so it costs one read of the app and no model call.
 func PreviewURL(ctx context.Context, target string) (Consent, error) {
-	in, err := readURL(ctx, target)
+	in, err := readURL(ctx, target, Options{})
 	if err != nil {
 		return Consent{}, err
 	}

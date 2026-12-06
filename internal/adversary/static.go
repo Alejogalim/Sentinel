@@ -26,19 +26,19 @@ func (s *sim) static(ctx context.Context) {
 	case strings.TrimSpace(s.target.Root) != "":
 		rep, err = dragnet.ScanFolder(ctx, s.target.Root)
 	case strings.TrimSpace(s.target.URL) != "":
-		// Dragnet has its own client and follows redirects. A target that sends
-		// the crawler off-origin would make this "loopback only" run fetch a
-		// public host, so the destination is checked before the scan starts.
 		if s.base == nil {
 			s.note("static: skipped, the target URL did not parse")
 			return
 		}
-		st, shdr, _, ferr := s.probeGet(ctx, s.base.String(), nil)
-		if ferr == nil && st >= 300 && st < 400 && redirectsOffOrigin(s.base, shdr.Get("Location")) {
-			s.note("static: skipped, the target redirects off-origin to " + shdr.Get("Location"))
-			return
+		// Dragnet reads pages, scripts and source maps with its own client. It
+		// is handed this run's client, so every redirect is re-checked against
+		// the scope and every fetch is counted against the budget: a target
+		// that bounces to another host cannot make a loopback-only run fetch it.
+		before := s.followRequests
+		rep, err = dragnet.ScanURLWith(ctx, s.base.String(), dragnet.Options{HTTP: s.follow})
+		if extra := s.followRequests - before; extra > 0 {
+			s.note(fmt.Sprintf("static: %d fetch(es) counted against this run's budget", extra))
 		}
-		rep, err = dragnet.ScanURL(ctx, s.base.String())
 	default:
 		return
 	}

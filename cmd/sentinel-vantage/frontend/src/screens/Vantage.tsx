@@ -68,6 +68,7 @@ const agentLabel: Record<string, string> = {
   surface: 'Surface',
   probe: 'Probe',
   static: 'Static',
+  exploit: 'Exploit',
   judge: 'Judge',
   done: 'Done',
 }
@@ -86,13 +87,29 @@ function whereOf(f: VantageFinding) {
   return place + line + param
 }
 
-/** A target counts as local when its host is loopback or a private range. */
+/**
+ * A target counts as local when its host is loopback or a private range.
+ * The host is parsed and compared exactly: `127.0.0.1.nip.io` is a public name
+ * that merely contains a loopback address, and consent must not be pre-ticked.
+ */
 function isLocalTarget(target: string) {
-  const t = target.trim().toLowerCase()
+  const t = target.trim()
   if (!t) return true
   if (t.startsWith('/') || t.startsWith('~')) return true // a source folder
-  if (t.includes('localhost') || t.includes('127.0.0.1') || t.includes('[::1]')) return true
-  return /^https?:\/\/(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0)/.test(t)
+  let host: string
+  try {
+    host = new URL(t.includes('://') ? t : `http://${t}`).hostname.toLowerCase()
+  } catch {
+    return false
+  }
+  if (host === 'localhost' || host === '::1' || host === '[::1]') return true
+  if (host === '127.0.0.1' || host === '0.0.0.0') return true
+  if (/^127\./.test(host)) return true
+  if (/^10\./.test(host)) return true
+  if (/^192\.168\./.test(host)) return true
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true // CGNAT
+  return host.endsWith('.localhost')
 }
 
 function duration(ms: number) {
@@ -126,6 +143,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const [steps, setSteps] = useState<VantageStep[]>([])
   const [report, setReport] = useState<VantageReport | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** A finished run whose report could not be stored: a warning, not a failure. */
+  const [warning, setWarning] = useState<string | null>(null)
   const [history, setHistory] = useState<VantageRunSummary[]>([])
   const [announcement, setAnnouncement] = useState('')
   const [consent, setConsent] = useState(true)
@@ -149,6 +168,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setRunId(null)
     setRunning(false)
     setError(null)
+    setWarning(null)
     setHistory([])
   }, [selected])
 
@@ -197,7 +217,9 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
         if (st.status !== 'running') {
           setRunning(false)
           if (st.report) setReport(st.report)
-          if (st.error) setError(st.error)
+          // A run whose report exists is complete; a failed save is a warning.
+          if (st.error && !st.report) setError(st.error)
+          else setWarning(st.warning ?? null)
           setAnnouncement(
             st.report
               ? `Simulation complete: ${st.report.findings.length} finding(s), score ${st.report.score} out of 100.`
@@ -417,6 +439,18 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
             >
               <p className="font-medium">The simulation did not finish.</p>
               <p className="mt-1 break-words">{error}</p>
+            </div>
+          )}
+
+          {warning && (
+            <div
+              role="status"
+              className="mb-4 rounded-md border border-gold/40 bg-basalt px-4 py-3 text-sm text-gold"
+            >
+              <p className="break-words">{warning}</p>
+              <p className="mt-1 text-xs text-ash">
+                The report below is complete; it just will not appear under Previous runs.
+              </p>
             </div>
           )}
 
@@ -682,6 +716,8 @@ function FixAllDialog({
   const [fixes, setFixes] = useState<VantageFix[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** A finished run whose report could not be stored: a warning, not a failure. */
+  const [warning, setWarning] = useState<string | null>(null)
   const [applying, setApplying] = useState(false)
   const [result, setResult] = useState<VantageFixResult | null>(null)
   // Off by default: a folder need not be a git work tree, and choosing a branch

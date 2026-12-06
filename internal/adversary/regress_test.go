@@ -2,6 +2,7 @@ package adversary
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -364,4 +365,114 @@ func TestIDORStillFindsPrivateCollection(t *testing.T) {
 		}
 	}
 	t.Fatalf("a private user table was not reported: %v", titles(rep.Findings))
+}
+
+// A neighbour whose id merely appears as a digit in a timestamp is still IDOR.
+func TestIDORIgnoresDigitSubstring(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/users", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `[{"id":1,"email":"alice@example.com","createdAt":"2026-11-01T10:00:00Z"}]`)
+	})
+	mux.HandleFunc("/api/users/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "2") {
+			fmt.Fprint(w, `{"id":2,"email":"bob@example.com","role":"user"}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `<html><a href="/api/users">users</a></html>`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	rep, err := Run(context.Background(), Target{Kind: "url", URL: srv.URL}, Options{Deep: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, f := range rep.Findings {
+		if f.CWE == "CWE-639" {
+			return
+		}
+	}
+	t.Fatalf("a user table with a timestamp was not reported: %v", titles(rep.Findings))
+}
+
+// An empty run must serialise arrays, not null: the screen maps over them.
+func TestEmptyRunSerialisesArrays(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(context.Background(), Target{Kind: "folder", Root: root}, Options{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	body, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// notes is optional on the wire; findings and steps are arrays the screen
+	// maps over, so they must never be null.
+	for _, want := range []string{`"findings":[]`, `"steps":[`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("payload is missing %s: %s", want, body)
+		}
+	}
+}
+
+// A WAF that answers 403 to every login attempt has not tested throttling.
+func TestLoginProbeNeedsACredentialCheck(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `<html><form method="post" action="/api/login">
+<input name="username"><input name="password"></form></html>`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	rep, err := Run(context.Background(), Target{Kind: "url", URL: srv.URL}, Options{Deep: true, Intrusive: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, f := range rep.Findings {
+		if f.Category == CatLogin {
+			t.Errorf("a blanket 403 was reported as a missing rate limit: %s", f.Evidence)
+		}
+	}
+}
+
+// A real page rendered inside the app's layout is not the 404 fallback.
+func TestForcedBrowsingKeepsRealPageInSharedLayout(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/admin", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<html><head><title>Admin</title></head><body><nav>menu</nav><main>role admin panel</main><footer>f</footer></body></html>`)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<html><head><title>Not found</title></head><body><nav>menu</nav><main>nothing here</main><footer>f</footer></body></html>`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	rep, err := Run(context.Background(), Target{Kind: "url", URL: srv.URL}, Options{Deep: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, f := range rep.Findings {
+		if f.Category == CatAuthz && strings.Contains(f.Title, "Administrative page") {
+			return
+		}
+	}
+	t.Fatalf("a real admin page inside the shared layout was dropped: %v", titles(rep.Findings))
 }

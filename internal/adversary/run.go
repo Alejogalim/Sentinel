@@ -67,9 +67,11 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 
 	s.judge(ctx)
 
-	rep.Findings = s.findings
-	rep.Steps = s.steps
-	rep.Notes = s.notes
+	// Empty, never nil: the contract's arrays are arrays, and the screen maps
+	// over them without a guard.
+	rep.Findings = append([]Finding{}, s.findings...)
+	rep.Steps = append([]Step{}, s.steps...)
+	rep.Notes = append([]string{}, s.notes...)
 	rep.Score = score(s.findings)
 	rep.Summary = s.summary
 	rep.Model = s.model
@@ -84,7 +86,7 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 		fmt.Sprintf("%d request(s) in %s; score %d/100 across %d finding(s)",
 			rep.Requests, rep.Duration.Round(time.Millisecond), rep.Score, len(rep.Findings)),
 		len(rep.Findings))
-	rep.Steps = s.steps
+	rep.Steps = append([]Step{}, s.steps...)
 	return rep, nil
 }
 

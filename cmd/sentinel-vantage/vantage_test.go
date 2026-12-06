@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -275,5 +276,148 @@ func TestHubNeverEvictsARunningRun(t *testing.T) {
 	}
 	if app.ID == 0 {
 		t.Fatal("unreachable")
+	}
+}
+
+// The fix preview answers an array even when it builds nothing: the screen maps
+// over it.
+func TestVantageFixPreviewIsAlwaysAnArray(t *testing.T) {
+	core, _ := newCore(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "<html>no headers here</html>")
+	}))
+	defer target.Close()
+
+	root := t.TempDir()
+	// A Python app: an app with a folder, but nothing the Go header fix can wrap.
+	if err := os.WriteFile(filepath.Join(root, "app.py"), []byte("print('hi')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, payload := call(t, core, http.MethodPost, "/api/apps", map[string]string{
+		"name": "py", "kind": "web", "url": target.URL, "root": root,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create app = %d (%s)", res.StatusCode, payload)
+	}
+	var app store.App
+	if err := json.Unmarshal(payload, &app); err != nil {
+		t.Fatal(err)
+	}
+	res, payload = call(t, core, http.MethodPost, "/api/vantage/run", map[string]any{"appId": app.ID})
+	if res.StatusCode != http.StatusAccepted {
+		t.Fatalf("run = %d (%s)", res.StatusCode, payload)
+	}
+	var started vantageStatus
+	if err := json.Unmarshal(payload, &started); err != nil {
+		t.Fatal(err)
+	}
+	done := waitForRun(t, core, started.ID)
+	if done.Status != "done" || done.Report == nil {
+		t.Fatalf("run = %+v", done)
+	}
+
+	res, payload = call(t, core, http.MethodPost, "/api/vantage/fix/preview",
+		map[string]any{"appId": app.ID, "runId": started.ID})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("preview = %d (%s)", res.StatusCode, payload)
+	}
+	if !strings.Contains(string(payload), `"fixes":[`) {
+		t.Fatalf("preview is not an array: %s", payload)
+	}
+}
+
+// The report's arrays are arrays even when a run proves nothing.
+func TestVantageEmptyRunHasArrayFindings(t *testing.T) {
+	core, _ := newCore(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, payload := call(t, core, http.MethodPost, "/api/apps", map[string]string{
+		"name": "empty", "kind": "desktop", "root": root,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create app = %d (%s)", res.StatusCode, payload)
+	}
+	var app store.App
+	if err := json.Unmarshal(payload, &app); err != nil {
+		t.Fatal(err)
+	}
+	res, payload = call(t, core, http.MethodPost, "/api/vantage/run", map[string]any{"appId": app.ID})
+	var started vantageStatus
+	if err := json.Unmarshal(payload, &started); err != nil {
+		t.Fatal(err)
+	}
+	done := waitForRun(t, core, started.ID)
+	if done.Report == nil {
+		t.Fatalf("no report: %+v", done)
+	}
+	raw, err := json.Marshal(done.Report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"findings":[]`) {
+		t.Fatalf("findings are not an array: %s", raw)
+	}
+}
+
+// The live-run cap holds under concurrent starts: check-then-act let more.
+func TestVantageRunCapIsAtomic(t *testing.T) {
+	core, _ := newCore(t)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		fmt.Fprint(w, "<html>slow</html>")
+	}))
+	defer slow.Close()
+
+	res, payload := call(t, core, http.MethodPost, "/api/apps", map[string]string{
+		"name": "slow", "kind": "web", "url": slow.URL,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create app = %d (%s)", res.StatusCode, payload)
+	}
+	var app store.App
+	if err := json.Unmarshal(payload, &app); err != nil {
+		t.Fatal(err)
+	}
+
+	const tries = 8
+	body, _ := json.Marshal(map[string]any{"appId": app.ID, "deep": true, "consent": true})
+	var wg sync.WaitGroup
+	codes := make([]int, tries)
+	for i := range tries {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			req, err := http.NewRequest(http.MethodPost, core.URL+"/api/vantage/run", strings.NewReader(string(body)))
+			if err != nil {
+				return
+			}
+			req.Host = "127.0.0.1:7710"
+			req.Header.Set("Content-Type", "application/json")
+			res, err := core.Client().Do(req)
+			if err != nil {
+				return
+			}
+			res.Body.Close()
+			codes[i] = res.StatusCode
+		}(i)
+	}
+	wg.Wait()
+
+	accepted, refused := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusAccepted:
+			accepted++
+		case http.StatusConflict:
+			refused++
+		}
+	}
+	if accepted > maxLiveRuns {
+		t.Fatalf("%d runs started, over the %d cap (refused %d)", accepted, maxLiveRuns, refused)
+	}
+	if accepted == 0 {
+		t.Fatalf("no run started at all: %v", codes)
 	}
 }

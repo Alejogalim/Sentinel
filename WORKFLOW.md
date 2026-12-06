@@ -347,8 +347,9 @@ POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
                                              (409: no folder, no automatic fix, or a patch no
                                              longer matches; branch: committed on
                                              sentinel/fix-vantage, from: the branch left behind)
-// vantageStatus = { id, appId, status:"running|done|error", steps:[step], report?, error?, storedId? }
-// step   = { agent:"recon|surface|probe|static|judge|done", title, detail, at, findings }
+// vantageStatus = { id, appId, status:"running|done|error", steps:[step], report?, error?, warning?,
+//                  storedId? }  // warning: the run finished but its report could not be stored
+// step   = { agent:"recon|surface|probe|static|exploit|judge|done", title, detail, at, findings }
 // report = { target, kind:"url|folder|url+folder", mode:"standard|deep|intrusive", started, finished,
 //            duration, requests, steps[], findings[], score, summary, model?, notes? }
 // finding = { id:"V-001", severity:"critical|high|medium|low",

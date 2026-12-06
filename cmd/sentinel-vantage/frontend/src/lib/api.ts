@@ -793,6 +793,8 @@ export type VantageStatus = {
   steps: VantageStep[]
   report?: VantageReport
   error?: string
+  /** Set when the run finished but its report could not be stored. */
+  warning?: string
   storedId?: number
 }
 

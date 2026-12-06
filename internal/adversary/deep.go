@@ -39,6 +39,9 @@ var identityKeyRe = regexp.MustCompile(`(?i)"(e_?mail|phone|mobile|password|pass
 
 var jwtRe = regexp.MustCompile(`[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*`)
 
+// AgentExploit names the active-check steps in the transcript.
+const AgentExploit = "exploit"
+
 // deep is the exploitation pass: the checks that need to act, not just read a
 // header. Every one of them is still bounded and read-only, and every finding
 // it reports carries the response that proved it.
@@ -68,12 +71,17 @@ func (s *sim) isFallback(status int, hdr http.Header, body []byte) bool {
 	if signature(body) == s.fallbackSignature() {
 		return true
 	}
-	// A shell with a nonce changes every request; compare what is stable: the
-	// tag skeleton and the content type, and nothing else.
-	return s.fallbackType != "" &&
-		strings.HasPrefix(strings.ToLower(hdr.Get("Content-Type")), "text/html") &&
-		strings.HasPrefix(strings.ToLower(s.fallbackType), "text/html") &&
-		bodySkeleton(body) == bodySkeleton(s.fallbackBody)
+	// A shell with a nonce changes every request, so the tag skeleton is
+	// compared. A shared layout makes two *different* pages share a skeleton
+	// too, so the title and the visible text have to match as well: an admin
+	// page rendered inside the app's layout is a real page, not the fallback.
+	if s.fallbackType == "" || !strings.HasPrefix(strings.ToLower(hdr.Get("Content-Type")), "text/html") ||
+		!strings.HasPrefix(strings.ToLower(s.fallbackType), "text/html") {
+		return false
+	}
+	return bodySkeleton(body) == bodySkeleton(s.fallbackBody) &&
+		pageTitle(body) == pageTitle(s.fallbackBody) &&
+		visibleText(body) == visibleText(s.fallbackBody)
 }
 
 // fallbackSignature is the fallback body with digits removed, so a per-request
@@ -83,6 +91,23 @@ func (s *sim) fallbackSignature() string { return signature(s.fallbackBody) }
 func signature(body []byte) string {
 	return strings.ToLower(strings.Join(strings.Fields(
 		regexp.MustCompile(`[0-9a-fA-F]{6,}`).ReplaceAllString(string(body), "N")), " "))
+}
+
+// pageTitle is the document's <title>, lowercased and trimmed.
+func pageTitle(body []byte) string {
+	m := regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`).FindSubmatch(body)
+	if m == nil {
+		return ""
+	}
+	return strings.ToLower(strings.Join(strings.Fields(string(m[1])), " "))
+}
+
+// visibleText is the body text with tags and scripts removed: the words a
+// reader sees, which differ between a 404 and a page inside the same layout.
+func visibleText(body []byte) string {
+	b := regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</\1>`).ReplaceAll(body, nil)
+	b = regexp.MustCompile(`(?s)<[^>]*>`).ReplaceAll(b, []byte(" "))
+	return strings.ToLower(strings.Join(strings.Fields(string(b)), " "))
 }
 
 // bodySkeleton keeps only the tag names of an HTML document, which is what stays
@@ -103,7 +128,7 @@ func (s *sim) deep(ctx context.Context) {
 		return
 	}
 	before := len(s.findings)
-	s.step("exploit", "Starting active exploitation checks",
+	s.step(AgentExploit, "Starting active exploitation checks",
 		"Forced browsing, object enumeration, SSRF callback, blind SQL, host header, CRLF, JWT, GraphQL, CSRF", 0)
 
 	// One request answers "what does this app do with a path it has never
@@ -121,7 +146,7 @@ func (s *sim) deep(ctx context.Context) {
 	s.checkJWT()
 	s.checkCSRF()
 
-	s.step("exploit", "Active checks complete",
+	s.step(AgentExploit, "Active checks complete",
 		fmt.Sprintf("%d new finding(s)", len(s.findings)-before), len(s.findings)-before)
 }
 
@@ -497,10 +522,11 @@ func (s *sim) checkIDOR(ctx context.Context) {
 				continue
 			}
 			// A record every caller may read is not an access-control finding,
-			// even when it carries a phone number: if the same record already
-			// appears in an anonymously readable list, the app chose to publish
-			// it.
-			if bytes.Contains(d.Body, []byte(firstIDToken(body))) {
+			// even when it carries a phone number: if this exact record already
+			// appeared in an anonymously readable list, the app chose to publish
+			// it. The id is compared as a value, never as a digit somewhere in
+			// the body (a timestamp contains every small number).
+			if neighbour, _, ok := firstObject(body); ok && wasPublished(d, neighbour) {
 				continue
 			}
 			s.add(Finding{
@@ -519,14 +545,26 @@ func (s *sim) checkIDOR(ctx context.Context) {
 	}
 }
 
-// firstIDToken is the "id":N (or "id":"x") snippet of a body, used to ask
-// whether that exact record was already part of the list the app served.
-func firstIDToken(body []byte) string {
-	m := regexp.MustCompile(`"id"\s*:\s*("?[0-9A-Za-z_-]+"?)`).FindSubmatch(body)
-	if m == nil {
-		return "\x00none"
+// wasPublished reports whether the record a neighbour request returned was
+// already part of the list the sampled endpoint served anonymously.
+func wasPublished(sample jsonDoc, neighbour map[string]any) bool {
+	field, value, ok := recordID(neighbour)
+	if !ok {
+		return false
 	}
-	return string(m[1])
+	if sample.IsArray {
+		var list []map[string]any
+		if json.Unmarshal(sample.Body, &list) == nil {
+			for _, rec := range list {
+				if f, v, ok := recordID(rec); ok && f == field && v == value {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	f, v, ok := recordID(sample.Object)
+	return ok && f == field && v == value
 }
 
 // recordID finds the identifier of a record and its numeric value.

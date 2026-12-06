@@ -29,6 +29,11 @@ const (
 		"Chrome/131.0.0.0 Safari/537.36 SentinelVantage/0.1"
 )
 
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // errBudget stops a run cleanly when its request allowance is spent.
 var errBudget = errors.New("request budget spent")
 
@@ -60,6 +65,13 @@ type sim struct {
 	protected  map[string]int     // route -> 401/403 status seen while sampling
 
 	openapiPOST []string // documented create collections that also document a delete
+
+	// inSend marks the requests send() itself is issuing, which it counts.
+	inSend bool
+
+	// followRequests counts requests the run's shared client made outside
+	// send() (the static agent's), so the budget covers them too.
+	followRequests int
 
 	// The catch-all answer, learned once per run so a shell or JSON 404 is
 	// never mistaken for a real page.
@@ -99,14 +111,34 @@ func newSim(t Target, opts Options) *sim {
 		}
 	}
 	s.follow = &http.Client{Timeout: 12 * time.Second}
+	// A round-tripper that charges every request to the budget, so a client
+	// handed to another package (Dragnet) cannot spend past it.
+	s.follow.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if s.requests >= s.max {
+			return nil, errBudget
+		}
+		// send() counts its own requests before calling Do; anything else on
+		// this client (Dragnet's scanner) is charged here.
+		if !s.inSend {
+			s.requests++
+			s.followRequests++
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})
 	s.follow.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return http.ErrUseLastResponse
 		}
-		// A redirect is a new target. Re-check it, or a loopback app could
-		// bounce the crawler onto a public host the scope guard never saw.
+		// A redirect is a new target: it must pass the scope guard, and it must
+		// stay on the app's own origin. The crawl follows same-origin links
+		// only, and the static scan (which shares this client) has to obey the
+		// same rule, or a page could bounce a loopback-only run somewhere else.
 		if _, err := CheckURL(req.Context(), req.URL.String(), s.opts.AllowRemote); err != nil {
 			return err
+		}
+		if s.base != nil && (!strings.EqualFold(req.URL.Host, s.base.Host) ||
+			!strings.EqualFold(req.URL.Scheme, s.base.Scheme)) {
+			return fmt.Errorf("%w: redirect to another origin (%s)", ErrOutOfScope, req.URL.Host)
 		}
 		return nil
 	}
@@ -156,7 +188,12 @@ func (s *sim) send(ctx context.Context, c *http.Client, method, target, host str
 	if host != "" {
 		req.Host = host
 	}
+	// The transport charges anything it does not recognise as send()'s own
+	// request; this flag is that recognition, and it is only read on this
+	// goroutine.
+	s.inSend = c == s.follow
 	res, err := c.Do(req)
+	s.inSend = false
 	if err != nil {
 		return 0, nil, nil, err
 	}

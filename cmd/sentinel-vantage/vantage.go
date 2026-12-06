@@ -41,6 +41,7 @@ type vantageRun struct {
 	Steps    []adversary.Step
 	Report   *adversary.Report
 	Error    string
+	Warning  string
 	StoredID int64
 	Started  time.Time
 }
@@ -53,6 +54,7 @@ type vantageStatus struct {
 	Steps    []adversary.Step  `json:"steps"`
 	Report   *adversary.Report `json:"report,omitempty"`
 	Error    string            `json:"error,omitempty"`
+	Warning  string            `json:"warning,omitempty"`
 	StoredID int64             `json:"storedId,omitempty"`
 }
 
@@ -129,11 +131,11 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 			}
 		}
 
-		if v.running() >= 3 {
-			writeError(w, http.StatusConflict, errors.New("three simulations are already running; wait for one to finish"))
+		st, err := v.start(app, opts)
+		if errors.Is(err, errTooManyRuns) {
+			writeError(w, http.StatusConflict, err)
 			return
 		}
-		st := v.start(app, opts)
 		writeJSON(w, http.StatusAccepted, st)
 	})
 
@@ -219,6 +221,9 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		if fixes == nil {
+			fixes = []adversary.Fix{} // the contract's array, never null
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"fixes": fixes})
 	})
 
@@ -269,7 +274,10 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 
 // start launches one run and answers its initial status. The goroutine owns the
 // report; readers only see it after Status flips off "running" under the lock.
-func (v *vantageAPI) start(app store.App, opts adversary.Options) vantageStatus {
+//
+// The concurrency check and the insert happen under one lock acquisition: a
+// check-then-act pair let simultaneous starts exceed the cap.
+func (v *vantageAPI) start(app store.App, opts adversary.Options) (vantageStatus, error) {
 	id := runToken()
 	run := &vantageRun{
 		ID:      id,
@@ -281,6 +289,10 @@ func (v *vantageAPI) start(app store.App, opts adversary.Options) vantageStatus 
 		Started: time.Now().UTC(),
 	}
 	v.mu.Lock()
+	if v.runningLocked() >= maxLiveRuns {
+		v.mu.Unlock()
+		return vantageStatus{}, errTooManyRuns
+	}
 	v.runs[id] = run
 	v.order = append(v.order, id)
 	// Evict the oldest finished run, never one that is still going: its goroutine
@@ -331,9 +343,9 @@ func (v *vantageAPI) start(app store.App, opts adversary.Options) vantageStatus 
 		run.StoredID = storedID
 		run.Status = "done"
 		if err != nil {
-			// The run itself succeeded; only persisting it failed. Keep the
-			// report so the screen still works, and say what happened.
-			run.Error = "could not save the run: " + err.Error()
+			// The run succeeded; only persisting it failed. The screen shows the
+			// report, so this is a warning beside it, never "the run failed".
+			run.Warning = "could not save the run: " + err.Error()
 		}
 		v.mu.Unlock()
 
@@ -347,13 +359,11 @@ func (v *vantageAPI) start(app store.App, opts adversary.Options) vantageStatus 
 		})
 	}()
 
-	return v.snapshot(run)
+	return v.snapshot(run), nil
 }
 
-// running reports how many simulations are in flight.
-func (v *vantageAPI) running() int {
-	v.mu.Lock()
-	defer v.mu.Unlock()
+// runningLocked counts simulations in flight. The caller holds v.mu.
+func (v *vantageAPI) runningLocked() int {
 	n := 0
 	for _, r := range v.runs {
 		if r.Status == "running" {
@@ -362,6 +372,14 @@ func (v *vantageAPI) running() int {
 	}
 	return n
 }
+
+// errTooManyRuns is the 409 the route answers while three simulations are in
+// flight.
+var errTooManyRuns = errors.New("three simulations are already running; wait for one to finish")
+
+// maxLiveRuns caps concurrent simulations: each one is a request budget aimed at
+// the operator's own app.
+const maxLiveRuns = 3
 
 // status returns a snapshot of a live run, or nil when the hub never saw it.
 func (v *vantageAPI) status(id string) *vantageStatus {
@@ -390,6 +408,7 @@ func (v *vantageAPI) snapshotLocked(run *vantageRun) vantageStatus {
 		Status:   run.Status,
 		Steps:    steps,
 		Error:    run.Error,
+		Warning:  run.Warning,
 		StoredID: run.StoredID,
 	}
 	if run.Report != nil {

@@ -31,7 +31,7 @@ func runVantageCLI(args []string) int {
 	appRef := fs.String("app", "", "app id or name (required)")
 	useAI := fs.Bool("ai", false, "write the remediation plan with the configured model")
 	deep := fs.Bool("deep", false, "active exploitation checks: forced browsing, IDOR, SSRF, blind SQL, JWT")
-	intrusive := fs.Bool("intrusive", false, "controlled writes: mass assignment, stored XSS, login rate limit (implies --deep)")
+	intrusive := fs.Bool("intrusive", false, "controlled writes: mass assignment, stored XSS, login rate limit (needs --deep and --consent)")
 	consent := fs.Bool("consent", false, "authorize a public target and a cloud model call")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	fixAll := fs.Bool("fix-all", false, "apply the automatic fixes to the app's folder")
@@ -100,6 +100,13 @@ func runVantageCLI(args []string) int {
 		return 1
 	}
 
+	// With --json the stream is one JSON document and nothing else: a consumer
+	// pipes it into jq. Everything else after this point goes to stderr.
+	note := os.Stdout
+	if *asJSON {
+		note = os.Stderr
+	}
+
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -130,15 +137,15 @@ func runVantageCLI(args []string) int {
 		return 1
 	}
 	if !res.Applied {
-		fmt.Println("vantage: nothing to apply; the files already match every patch")
+		fmt.Fprintln(note, "vantage: nothing to apply; the files already match every patch")
 		return 0
 	}
-	fmt.Printf("vantage: applied %d fix(es) to %d file(s)\n", len(res.Fixes), len(res.Files))
+	fmt.Fprintf(note, "vantage: applied %d fix(es) to %d file(s)\n", len(res.Fixes), len(res.Files))
 	for _, f := range res.Files {
-		fmt.Println("  " + f)
+		fmt.Fprintln(note, "  "+f)
 	}
 	if res.Branch != "" {
-		fmt.Printf("  review: git diff %s..%s\n", res.From, res.Branch)
+		fmt.Fprintf(note, "  review: git diff %s..%s\n", res.From, res.Branch)
 	}
 	return 0
 }
