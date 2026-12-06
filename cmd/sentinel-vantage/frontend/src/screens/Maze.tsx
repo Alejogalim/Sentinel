@@ -697,21 +697,13 @@ function BundleStatus({
         <div className="flex flex-wrap items-center gap-4 text-[11px] text-ash">
           <span>{files} honest</span>
           <span>{decoys} decoys</span>
-
+          {stats && Number.isFinite(stats.decoyHits) && (
+            <span>{stats.decoyHits.toLocaleString()} absorbed by decoys</span>
+          )}
           {blocks > 0 && <span className="text-ember">{blocks} blocking</span>}
           {warns > 0 && <span className="text-amber">{warns} warnings</span>}
         </div>
-        {stats && Number.isFinite(stats.decoyHits) && (
-          <div className="ml-auto flex items-baseline gap-3">
-            <span className="font-mono text-[22px] leading-none tabular-nums text-ivory">
-              {stats.decoyHits.toLocaleString()}
-            </span>
-            <span className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-              absorbed by decoys
-            </span>
-          </div>
-        )}
-        <div className={cn('flex min-w-0 items-center gap-2', stats ? '' : 'ml-auto')}>
+        <div className="ml-auto flex min-w-0 items-center gap-2">
           {signed && bundle.signature?.trim() ? (
             <>
               <code
