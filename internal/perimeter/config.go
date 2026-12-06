@@ -15,6 +15,7 @@ type Config struct {
 	Thresholds Thresholds `yaml:"thresholds" json:"thresholds"` // default DefaultThresholds
 	Ladder     Ladder     `yaml:"ladder" json:"ladder"`
 	MazeBundle string     `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = built-in stub
+	VouchPub   string     `yaml:"vouch_pub" json:"vouch_pub"`     // Ed25519 key for the verified-client tier; "" = gate off
 }
 
 // Ladder toggles each response step.
@@ -32,10 +33,11 @@ func DefaultConfig() Config {
 		Admin:      "127.0.0.1:7701",
 		Thresholds: DefaultThresholds,
 		Ladder:     Ladder{DecoyLinks: true, Maze: true, Tarpit: true},
+		VouchPub:   DefaultVouchPub(),
 	}
 }
 
-// LoadConfig reads path (YAML) over DefaultConfig; path "" → defaults. Env overrides afterwards: PERIMETER_LISTEN, PERIMETER_UPSTREAM, PERIMETER_ADMIN, PERIMETER_MAZE.
+// LoadConfig reads path (YAML) over DefaultConfig; path "" → defaults. Env overrides afterwards: PERIMETER_LISTEN, PERIMETER_UPSTREAM, PERIMETER_ADMIN, PERIMETER_MAZE, PERIMETER_VOUCH_PUB.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	if path != "" {
@@ -58,6 +60,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if v := os.Getenv("PERIMETER_MAZE"); v != "" {
 		cfg.MazeBundle = v
+	}
+	if v := os.Getenv("PERIMETER_VOUCH_PUB"); v != "" {
+		cfg.VouchPub = v
 	}
 	return cfg, nil
 }

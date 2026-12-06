@@ -79,6 +79,7 @@ type Gateway struct {
 	bus    *events.Bus
 	bundle Bundle
 	rec    *Recorder
+	vouch  *vouchGate // nil when the verified-client tier is off
 
 	target *url.URL
 	client *http.Client
@@ -117,6 +118,9 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		tick:     2 * time.Second,
 		aiSem:    make(chan struct{}, maxAIReasons),
 	}
+	if cfg.VouchPub != "" {
+		g.vouch = newVouchGate(cfg.VouchPub, VouchPath)
+	}
 	// A tarpit relays one upstream response; a redirect is that response, never something to follow.
 	g.client = &http.Client{
 		Timeout:       30 * time.Second,
@@ -140,6 +144,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id, set := g.keyer.Key(r)
 	if set != nil {
 		http.SetCookie(w, set)
+	}
+
+	// Vouch: one endpoint needs a verified-client token. The gate answers before
+	// scoring and before the upstream, so a refused request touches neither.
+	if g.vouch != nil && g.vouch.guards(r.URL.Path) && !g.vouch.allow(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": vouchDenied})
+		return
 	}
 
 	// Honest files reach everyone at every level, unscored.
