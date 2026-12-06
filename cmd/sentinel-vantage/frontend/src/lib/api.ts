@@ -52,6 +52,82 @@ export type ScanReport = {
   notes?: string[]
 }
 
+/** What GET /api/ai/status reports about the core's one AI client. */
+export type AIStatus = {
+  configured: boolean
+  /** True for Ollama or any base URL on this machine: nothing leaves it. */
+  local: boolean
+  provider: string
+  model: string
+}
+
+/**
+ * Where the core gets its model from.
+ * - cloud: Sentinel's own hosted models (needs a licence)
+ * - byo: any OpenAI-compatible endpoint the user owns
+ * - ollama: a model running on this machine
+ */
+export type AIProviderKind = 'cloud' | 'byo' | 'ollama'
+
+/** One provider choice plus the knobs the UI may change. */
+export type AISettings = {
+  provider: AIProviderKind
+  baseURL: string
+  /** Text model: triage, fixes, copy. Empty means the core picks a default. */
+  model: string
+  /** Vision model: screenshots. Empty means no image work. */
+  visionModel: string
+  /** Show the redacted snippets before any cloud call. */
+  consentPreview: boolean
+  /** The core stores the key; the raw value is never returned. */
+  hasKey: boolean
+}
+
+/** What Ollama reports about this machine. */
+export type OllamaStatus = {
+  detected: boolean
+  models: string[]
+}
+
+/** GET /api/settings. Newer than the shell: 404 means this build has no route. */
+export type Settings = {
+  ai: AISettings
+  ollama: OllamaStatus
+}
+
+/**
+ * The PUT body. An empty or absent apiKey means "keep the stored key":
+ * the screen never has the old key to send back.
+ */
+export type AISettingsUpdate = {
+  provider: AIProviderKind
+  baseURL: string
+  model: string
+  visionModel: string
+  consentPreview: boolean
+  apiKey?: string
+}
+
+/** One redacted excerpt POST /api/dragnet/consent would send to a model. */
+export type ConsentChunk = {
+  index: number
+  line: number
+  endLine: number
+  text: string
+}
+
+/**
+ * What POST /api/dragnet/consent returns before any body reaches a provider.
+ * `local` means nothing leaves the machine, so there is nothing to approve.
+ * chunksTotal is the full count when the core caps the listed chunks.
+ */
+export type Consent = {
+  chunks: ConsentChunk[]
+  redactions: number
+  local: boolean
+  chunksTotal: number
+}
+
 /** A patch Dragnet built for one finding, not yet written to disk. */
 export type FixPreview = {
   findingId: string
@@ -71,6 +147,197 @@ export type ApplyResult = {
   branch?: string
   /** The branch the user was on; the review diff is `from..branch`. */
   from?: string
+}
+
+/** One snapshot in the Witness timeline. Halves are recorded, not implied. */
+export type WitnessView = {
+  id: number
+  digest: string
+  created: string
+  subjectName: string
+  kind: 'folder' | 'url'
+  fileCount: number
+  /** FreeTSA timestamp token present and checked. */
+  tsa: boolean
+  /** Rekor transparency-log entry present and checked. */
+  rekor: boolean
+}
+
+/** What POST /api/witness/verify reports about one bundle. */
+export type VerifyResult = {
+  ok: boolean
+  digest: boolean
+  tsa: boolean
+  rekor: boolean
+  problems?: string[]
+  /** Files whose hash no longer matches, named so the user knows what moved. */
+  changed?: string[]
+}
+
+/** The full <app>.witness.json as GET /api/witness/bundle returns it. */
+export type WitnessBundle = {
+  v: number
+  subject: {
+    kind: 'folder' | 'url'
+    name: string
+    files: { path: string; sha256: string }[]
+    screenshots?: { name: string; sha256: string }[]
+  }
+  canaries: string[]
+  created: string
+  digest: string
+  tsa?: { url: string; token: string }
+  rekor?: { uuid: string; logIndex: number; inclusionProof?: unknown }
+}
+
+/** One fake thing only a flagged session may find. The canary marks what it copies. */
+export type MazeDecoy = {
+  route: string
+  kind: 'endpoint' | 'page' | 'row'
+  body: string
+  canary: string
+}
+
+/** maze.bundle.json, signed on approval. Files are plain text, named by filename. */
+export type MazeBundle = {
+  v: number
+  app: string
+  rotation: string
+  files: Record<string, string>
+  decoys: MazeDecoy[]
+  /** Empty until the core signs this bundle. */
+  signature: string
+}
+
+/** One linter finding. "block" must stop approval; "warn" is worth seeing. */
+export type MazeProblem = {
+  field: string
+  rule: string
+  detail: string
+  severity: 'block' | 'warn'
+}
+
+/** What POST /api/maze/draft returns: the draft plus the linter's verdict. */
+export type MazeDraft = {
+  bundle: MazeBundle
+  problems: MazeProblem[]
+}
+
+/** What POST /api/maze/approve returns once the core has signed the bundle. */
+export type MazeApproval = {
+  bundle: MazeBundle
+  problems: MazeProblem[]
+  approved: boolean
+}
+
+/** What GET /api/maze/stats reports. Absent routes mean no counter, not zero. */
+export type MazeStats = {
+  decoyHits: number
+  agentRequests: number
+  humanRequests: number
+}
+
+/**
+ * What GET /api/license reports. A licence is a signed token, checked with a
+ * key embedded in the build: `active` is an offline answer, not a round trip to
+ * Nucleus. The core names which gated features are open; the UI never infers it.
+ */
+export type LicenseStatus = {
+  plan: 'free' | 'overclock' | 'student'
+  email?: string
+  expires?: string
+  active: boolean
+  unlocked: string[]
+  locked: string[]
+}
+
+/** The four capability keys a licence gates, in the order the screen lists them. */
+export const gatedFeatureKeys = [
+  'hosted_perimeter',
+  'nightscope',
+  'lineup',
+  'cloud_ai',
+] as const
+
+export type GatedFeatureKey = (typeof gatedFeatureKeys)[number]
+
+const planNames: Record<LicenseStatus['plan'], string> = {
+  free: 'Free',
+  overclock: 'Overclock',
+  student: 'Student',
+}
+
+/** "overclock" -> "Overclock"; an unreadable plan is named Free, never invented. */
+export function planName(plan: LicenseStatus['plan']): string {
+  return planNames[plan] ?? 'Free'
+}
+
+/**
+ * The core's answer, made safe. A missing or misspelled list means locked,
+ * never "everything on": the screen may only call a feature unlocked when the
+ * core named it. An old or unreadable plan reads as Free, not as paid.
+ */
+export function normaliseLicense(input: unknown): LicenseStatus {
+  const raw = (input && typeof input === 'object' ? input : {}) as Partial<LicenseStatus>
+  const plan: LicenseStatus['plan'] =
+    raw.plan === 'overclock' || raw.plan === 'student' ? raw.plan : 'free'
+  const list = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
+  return {
+    plan,
+    email: typeof raw.email === 'string' && raw.email.trim() ? raw.email.trim() : undefined,
+    expires: typeof raw.expires === 'string' && raw.expires.trim() ? raw.expires.trim() : undefined,
+    active: raw.active === true,
+    unlocked: list(raw.unlocked),
+    locked: list(raw.locked),
+  }
+}
+
+/** A stored licence that no longer verifies reads as expired, not as free. */
+export function licenseExpired(license: LicenseStatus): boolean {
+  return !license.active && (license.plan === 'overclock' || license.plan === 'student')
+}
+
+/** Only an explicit unlock counts; a key the core did not name stays locked. */
+export function licenseUnlocked(license: LicenseStatus, key: GatedFeatureKey): boolean {
+  return license.active && license.unlocked.includes(key)
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function aiProvider(value: unknown): AIProviderKind {
+  return value === 'byo' || value === 'ollama' || value === 'cloud' ? value : 'cloud'
+}
+
+/**
+ * The core's answer, made safe. A partial body does not crash the screen:
+ * unknown providers read as Sentinel Cloud, a missing consent flag reads on
+ * (the privacy-safe default), and hasKey is only true when the core says so.
+ */
+export function normaliseSettings(input: unknown): Settings {
+  const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  const rawAI = (raw.ai && typeof raw.ai === 'object' ? raw.ai : {}) as Record<string, unknown>
+  const rawOllama = (
+    raw.ollama && typeof raw.ollama === 'object' ? raw.ollama : {}
+  ) as Record<string, unknown>
+  return {
+    ai: {
+      provider: aiProvider(rawAI.provider),
+      baseURL: text(rawAI.baseURL),
+      model: text(rawAI.model),
+      visionModel: text(rawAI.visionModel),
+      consentPreview: rawAI.consentPreview !== false,
+      hasKey: rawAI.hasKey === true,
+    },
+    ollama: {
+      detected: rawOllama.detected === true,
+      models: Array.isArray(rawOllama.models)
+        ? rawOllama.models.filter((m): m is string => typeof m === 'string' && m.trim() !== '')
+        : [],
+    },
+  }
 }
 
 export type CoreEvent = {
@@ -108,25 +375,6 @@ export type PerimeterSnapshot = {
   sessions: PerimeterSession[]
 }
 
-/** One redacted chunk, exactly as a cloud call would receive it. */
-export type ConsentChunk = {
-  index: number
-  /** 1-based first and last source line, inclusive. */
-  line: number
-  endLine: number
-  text: string
-}
-
-/**
- * What POST /api/dragnet/consent returns before any body reaches a provider.
- * `local` means nothing leaves the machine, so there is nothing to approve.
- */
-export type Consent = {
-  chunks: ConsentChunk[]
-  redactions: number
-  local: boolean
-}
-
 export class CoreError extends Error {
   status: number
   constructor(status: number, message: string, path: string) {
@@ -159,21 +407,32 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, ...opts }),
     }),
-  /** The redacted bodies a cloud scan would send. No model call. */
-  consent: (appId: number) =>
-    request<Consent>('/api/dragnet/consent', { method: 'POST', body: JSON.stringify({ appId }) }),
   report: (appId: number) => request<ScanReport>(`/api/dragnet/report?appId=${appId}`),
+  // The AI routes are newer than the scan route: a core that predates them
+  // answers 404 (or 501 while unfinished). useAIStatus and ConsentDialog treat
+  // both as "not available yet" and say so, so Dragnet stays rule-only instead
+  // of breaking.
+  aiStatus: () => request<AIStatus>('/api/ai/status'),
+  // Settings routes are newer still. A core built before them answers 404 (and
+  // an unfinished one 501); useSettings names that state instead of failing.
+  // PUT with an empty apiKey keeps the key the core already stored.
+  getSettings: () => request<unknown>('/api/settings').then(normaliseSettings),
+  putSettings: (ai: AISettingsUpdate) =>
+    request<unknown>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ ai }),
+    }).then(normaliseSettings),
+  consent: (appId: number) =>
+    request<Consent>('/api/dragnet/consent', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
   // A core built before these routes existed answers 404 (and an unfinished one
   // 501); request() turns both into a CoreError, and Dragnet.tsx shows it inline.
   fixPreview: (appId: number, findingId: string) =>
     request<FixPreview>('/api/dragnet/fix/preview', {
       method: 'POST',
       body: JSON.stringify({ appId, findingId }),
-    }),
-  fixApply: (appId: number, findingId: string, opts?: { branch?: boolean }) =>
-    request<ApplyResult>('/api/dragnet/fix/apply', {
-      method: 'POST',
-      body: JSON.stringify({ appId, findingId, ...opts }),
     }),
   perimeterSessions: () => request<PerimeterSnapshot>('/api/perimeter/sessions'),
   /**
@@ -187,6 +446,55 @@ export const api = {
       `/api/perimeter/sessions/${encodeURIComponent(id)}/reset${scope === 'ip' ? '?scope=ip' : ''}`,
       { method: 'POST', body: '{}' },
     ),
+  fixApply: (appId: number, findingId: string, opts?: { branch?: boolean }) =>
+    request<ApplyResult>('/api/dragnet/fix/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, findingId, ...opts }),
+    }),
+  // Witness routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
+  // this build yet", so the screen never disappears behind an error.
+  witnessSnapshot: (appId: number) =>
+    request<WitnessView>('/api/witness/snapshot', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  witnessBundles: (appId: number) => request<WitnessView[]>(`/api/witness/bundles?appId=${appId}`),
+  witnessVerify: (appId: number, bundleId: number) =>
+    request<VerifyResult>('/api/witness/verify', {
+      method: 'POST',
+      body: JSON.stringify({ appId, bundleId }),
+    }),
+  witnessBundle: (appId: number, bundleId: number) =>
+    request<WitnessBundle>(`/api/witness/bundle?appId=${appId}&bundleId=${bundleId}`),
+  // Maze routes are newer still: a core built before them answers 404 (and an
+  // unfinished one 501). Maze.tsx says so inline rather than failing the screen.
+  mazeDraft: (appId: number) =>
+    request<MazeDraft>('/api/maze/draft', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  mazeApprove: (appId: number) =>
+    request<MazeApproval>('/api/maze/approve', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  // 404 here is the normal state before the first approval, not an error.
+  mazeBundle: (appId: number) => request<MazeBundle>(`/api/maze/bundle?appId=${appId}`),
+  mazeStats: (appId: number) => request<MazeStats>(`/api/maze/stats?appId=${appId}`),
+  // The licence routes are newer than the shell: a core built before them
+  // answers 404 (and an unfinished one 501). Overclock.tsx keeps the plans up
+  // and says the route is missing, rather than hiding the screen.
+  license: () => request<LicenseStatus>('/api/license'),
+  // 422 means the token is expired, tampered with or malformed; the core's
+  // {"error"} wording is shown verbatim so the user knows whether to renew or
+  // re-paste. DELETE forgets the licence on this machine and answers Free.
+  activateLicense: (token: string) =>
+    request<LicenseStatus>('/api/license', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  deactivateLicense: () => request<LicenseStatus>('/api/license', { method: 'DELETE' }),
 }
 
 export function eventsURL(path = '/api/events') {

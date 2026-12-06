@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/overclock"
+
 	_ "modernc.org/sqlite"
 
 	"github.com/Alejogalim/sentinel/internal/dragnet"
@@ -314,6 +316,149 @@ func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 		return nil, fmt.Errorf("store: list apps: %w", err)
 	}
 	return apps, nil
+}
+
+// WitnessRecord is one stored witness bundle: what an app was, when, and the
+// TSA/Rekor proof that it was that way at that time.
+type WitnessRecord struct {
+	ID      int64     `json:"id"`
+	AppID   int64     `json:"appId"`
+	Digest  string    `json:"digest"`
+	Bundle  []byte    `json:"bundle"`
+	Created time.Time `json:"created"`
+}
+
+// SaveWitness stores bundleJSON (the <app>.witness.json bytes) for appID and
+// returns the new row id. The bundle is kept verbatim so it verifies later even
+// if the in-memory struct changes shape.
+func (s *Store) SaveWitness(ctx context.Context, appID int64, digest string, bundleJSON []byte) (int64, error) {
+	digest = strings.TrimSpace(digest)
+	if digest == "" {
+		return 0, errors.New("store: witness digest required")
+	}
+	if len(bundleJSON) == 0 {
+		return 0, errors.New("store: witness bundle required")
+	}
+
+	created := time.Now().UTC().Truncate(time.Second)
+	res, err := s.DB.ExecContext(ctx,
+		`INSERT INTO witness (app_id, digest, bundle, created) VALUES (?, ?, ?, ?)`,
+		appID, digest, string(bundleJSON), formatTime(created))
+	if err != nil {
+		return 0, fmt.Errorf("store: save witness: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("store: save witness id: %w", err)
+	}
+	return id, nil
+}
+
+// ListWitness returns appID's bundles newest first; the slice is empty, never
+// nil, so an app that was never witnessed is not an error.
+func (s *Store) ListWitness(ctx context.Context, appID int64) ([]WitnessRecord, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, app_id, digest, bundle, created FROM witness WHERE app_id = ? ORDER BY created DESC, id DESC`,
+		appID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list witness: %w", err)
+	}
+	defer rows.Close()
+
+	records := []WitnessRecord{}
+	for rows.Next() {
+		var (
+			r       WitnessRecord
+			created string
+		)
+		if err := rows.Scan(&r.ID, &r.AppID, &r.Digest, &r.Bundle, &created); err != nil {
+			return nil, fmt.Errorf("store: scan witness: %w", err)
+		}
+		if r.Created, err = time.Parse(time.RFC3339, created); err != nil {
+			return nil, fmt.Errorf("store: parse witness %d time: %w", r.ID, err)
+		}
+		records = append(records, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list witness: %w", err)
+	}
+	return records, nil
+}
+
+// SaveLicense records the active licence: the token is the natural key, so the
+// signature that was checked on activation travels with the row and LoadLicense
+// never has to trust a hand-edited column.
+//
+// Saving replaces whatever was there: one licence per install. A second row for
+// a new token would keep the old one findable, and the store would have to guess
+// which one is real.
+func (s *Store) SaveLicense(ctx context.Context, token string, c overclock.Claims) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return errors.New("store: licence token required")
+	}
+	if !overclock.KnownPlan(c.Plan) {
+		return fmt.Errorf("store: licence plan %q is not recognised", c.Plan)
+	}
+
+	// exp 0 means "never", which the schema expresses as NULL rather than as a
+	// timestamp in 1970.
+	var expires any
+	if c.Exp != 0 {
+		expires = formatTime(time.Unix(c.Exp, 0))
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	defer tx.Rollback() // no-op once the commit below succeeds
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM licenses`); err != nil {
+		return fmt.Errorf("store: clear old licence: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO licenses (key, tier, email, issued, expires, revoked) VALUES (?, ?, ?, ?, ?, 0)`,
+		token, c.Plan, c.Email, formatTime(time.Now()), expires); err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	return nil
+}
+
+// LoadLicense returns the active token and the claims recorded with it. found is
+// false when nothing was activated, which is not an error: a Free install is a
+// normal install.
+func (s *Store) LoadLicense(ctx context.Context) (token string, c overclock.Claims, found bool, err error) {
+	var expires sql.NullString
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT key, tier, COALESCE(email, ''), expires FROM licenses WHERE revoked = 0 ORDER BY issued DESC LIMIT 1`).
+		Scan(&token, &c.Plan, &c.Email, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", overclock.Claims{}, false, nil
+	}
+	if err != nil {
+		return "", overclock.Claims{}, false, fmt.Errorf("store: load licence: %w", err)
+	}
+	if expires.Valid && expires.String != "" {
+		exp, perr := time.Parse(time.RFC3339, expires.String)
+		if perr != nil {
+			return "", overclock.Claims{}, false, fmt.Errorf("store: parse licence expiry: %w", perr)
+		}
+		c.Exp = exp.Unix()
+	}
+	return token, c, true, nil
+}
+
+// ClearLicense deactivates the install. It is idempotent: clearing twice is not
+// an error, because deactivation is a destination, not a transition.
+func (s *Store) ClearLicense(ctx context.Context) error {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM licenses`); err != nil {
+		return fmt.Errorf("store: clear licence: %w", err)
+	}
+	return nil
 }
 
 // formatTime renders t as RFC3339 UTC, the schema's timestamp form.

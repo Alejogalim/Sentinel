@@ -110,14 +110,14 @@ export function AddAppDialog({
 
           <div>
             <label htmlFor="name" className="mb-1.5 block text-xs font-medium text-ash">
-              Name <span className="text-ash/60">(optional)</span>
+              Name <span className="text-ash">(optional)</span>
             </label>
             <input
               id="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={deriveName(target, kind)}
-              className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+              className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash"
             />
           </div>
 

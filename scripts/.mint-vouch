@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Mints a short-lived verified-client token for the e2e pass test.
+set -euo pipefail
+export PATH="$HOME/sdk/go/bin:$PATH"
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/main.go" <<'GO'
+package main
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/Alejogalim/sentinel/internal/vouch"
+)
+
+func main() {
+	key, err := vouch.LoadOrCreateKey()
+	if err != nil {
+		os.Exit(1)
+	}
+	tok, err := vouch.Sign(key, vouch.Claims{User: "e2e", Tier: "verified", Session: "s_e2e", Exp: time.Now().Add(time.Hour).Unix()})
+	if err != nil {
+		os.Exit(1)
+	}
+	fmt.Print(tok)
+}
+GO
+mkdir -p cmd/tmp-mintvouch && cp "$tmp/main.go" cmd/tmp-mintvouch/main.go
+go run ./cmd/tmp-mintvouch
+rm -rf cmd/tmp-mintvouch

@@ -1,10 +1,18 @@
 import type { Region } from '../lib/pricing'
+import Vouch from './Vouch'
 
 export default function Settings({ regions }: { regions: Region[] }) {
   return (
     <>
       <h1>Settings</h1>
-      <p className="lede">Branch defaults. These apply to every new quote.</p>
+      <p className="lede">Branch defaults, and the optional passkey check for this browser.</p>
+
+      <Vouch />
+
+      <h2 style={{ marginTop: 24 }}>Branch defaults</h2>
+      <p className="small muted" style={{ margin: '0 0 14px' }}>
+        These apply to every new quote.
+      </p>
 
       <div className="grid-2">
         <section className="card">

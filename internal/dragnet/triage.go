@@ -67,6 +67,18 @@ func Chunks(text string, maxBytes int) []Chunk {
 	}
 	for i, line := range lines {
 		lineLen := len(line) + 1 // the newline the join will put back
+		// A minified bundle is one enormous line. Splitting it on statement
+		// boundaries is the difference between triaging the bundle and skipping
+		// it: the model gets readable units instead of 246 KB of noise.
+		if lineLen > maxBytes {
+			if len(cur) > 0 {
+				emit()
+			}
+			for _, piece := range splitStatements(line, maxBytes) {
+				out = append(out, Chunk{Index: len(out), Text: piece, Line: i + 1})
+			}
+			continue
+		}
 		if len(cur) > 0 && size+lineLen > maxBytes {
 			emit()
 		}
@@ -428,3 +440,29 @@ For every hit, quote evidence: one continuous excerpt under 160 characters copie
 // triageSchema is the strict response shape Triage opts into, so the answer is
 // findings or nothing rather than prose the caller has to parse.
 const triageSchema = `{"type":"object","properties":{"findings":{"type":"array","items":{"type":"object","properties":{"category":{"enum":["logic_in_client","prompt_leak"]},"severity":{"enum":["critical","high","medium","low"]},"line":{"type":"integer"},"evidence":{"type":"string"},"why":{"type":"string"},"fix":{"type":"string"}},"required":["category","severity","evidence","why","fix"],"additionalProperties":false}}},"required":["findings"],"additionalProperties":false}`
+
+// splitStatements breaks one long line into byte-bounded pieces, preferring a
+// boundary just after `;` or `}` so a function body is not cut mid-expression.
+// The cut is a heuristic: the model only ever quotes text back, and quotes are
+// validated against the chunk, so an awkward cut costs accuracy, not truth.
+func splitStatements(line string, maxBytes int) []string {
+	var out []string
+	for len(line) > maxBytes {
+		cut := -1
+		for i := maxBytes - 1; i >= maxBytes/2 && i >= 0 && i < len(line); i-- {
+			if line[i] == ';' || line[i] == '}' {
+				cut = i + 1
+				break
+			}
+		}
+		if cut <= 0 {
+			cut = maxBytes
+		}
+		out = append(out, line[:cut])
+		line = line[cut:]
+	}
+	if line != "" {
+		out = append(out, line)
+	}
+	return out
+}

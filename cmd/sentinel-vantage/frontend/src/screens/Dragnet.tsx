@@ -1,11 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, type ApplyResult, type Consent, type Finding, type ScanReport } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { AiTriageToggle } from '../components/AiTriageToggle'
 import { ConsentDialog } from '../components/ConsentDialog'
 import { FixDialog } from '../components/FixDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
+import { useAIStatus } from '../lib/useAIStatus'
+import { copyText } from '../lib/clipboard'
+import type { CoreStatus } from '../lib/useCore'
 import { cn } from '../lib/utils'
 
 const categoryLabel: Record<Finding['category'], string> = {
@@ -19,10 +23,20 @@ const categoryLabel: Record<Finding['category'], string> = {
 
 const severityTone: Record<Finding['severity'], string> = {
   critical: 'text-ember border-ember/40',
-  high: 'text-ember/90 border-ember/30',
+  high: 'text-ember border-ember/30',
   medium: 'text-gold border-gold/30',
   low: 'text-ash border-seam',
 }
+
+/** The word is the state; the colour only reinforces it. */
+const severityLabel: Record<Finding['severity'], string> = {
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+}
+
+const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
 
 function scoreTone(score: number) {
   if (score >= 80) return 'text-verdigris'
@@ -36,24 +50,49 @@ function shortLocation(f: Finding) {
   return l.line ? `${where}:${l.line}` : where
 }
 
-export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
+/** A note is about AI triage if the core names it; the core owns the wording. */
+function isTriageNote(n: string) {
+  return /\b(ai|triage|llm|chunks?)\b/i.test(n)
+}
+
+/** Drop the leading "AI triage:" the screen already says, keep the facts. */
+function tidyTriageNote(n: string) {
+  const stripped = n
+    .replace(/^\s*(?:(?:ai|llm)[\s-]*)?triage(?:d)?\s*[:\-–—]?\s*/i, '')
+    .trim()
+  return stripped || n.trim()
+}
+
+export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
   const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
   const [report, setReport] = useState<ScanReport | null>(null)
   const [scanning, setScanning] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** AI triage is opt-in per session; rules-only stays the default path. */
-  const [triage, setTriage] = useState(false)
   /** The cloud preview awaiting approval before any chunk leaves the machine. */
   const [consent, setConsent] = useState<Consent | null>(null)
   const [consentOpen, setConsentOpen] = useState(false)
   /** The finding whose patch is open in the dialog. */
   const [fixFor, setFixFor] = useState<Finding | null>(null)
+  /** The button that opened the dialog, so focus returns there when it closes. */
+  const fixTrigger = useRef<HTMLButtonElement | null>(null)
   /** findingId -> where the patch went, so a card can say what already happened. */
   const [applied, setApplied] = useState<Record<string, string>>({})
+  const [aiOn, setAiOn] = useState(false)
+  /** One sentence for screen readers per scan; the visual screen says the rest. */
+  const [announcement, setAnnouncement] = useState('')
+
+  const ai = useAIStatus(status)
+  /** The app currently on screen, for results that arrive after a switch. */
+  const selectedRef = useRef<number | null>(selected)
 
   useEffect(() => {
     if (selected === null && apps.length > 0) setSelected(apps[0].id)
   }, [apps, selected])
+
+  // The ref lets a scan that finishes after a switch know it is stale.
+  useEffect(() => {
+    selectedRef.current = selected
+  }, [selected])
 
   // A report, its applied fixes and a pending preview belong to one app;
   // switching app starts clean rather than approving another app's code.
@@ -61,6 +100,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
     setApplied({})
     setFixFor(null)
     setConsent(null)
+    setReport(null)
     setConsentOpen(false)
   }, [selected])
 
@@ -79,37 +119,61 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
 
   async function runScan(opts?: { ai?: boolean; consent?: boolean }) {
     if (selected === null) return
+    const appId = selected
+    const name = apps.find((a) => a.id === appId)?.name ?? 'the app'
     setScanning(true)
     setError(null)
+    setAnnouncement(`Scanning ${name}${opts?.ai ? ' with AI triage' : ''}…`)
     try {
-      setReport(await api.scan(selected, opts))
+      const next = await api.scan(appId, opts)
+      // The user may have picked another app mid-scan; its findings are not this
+      // app's and must not be shown as if they were.
+      if (appId !== selectedRef.current) {
+        setAnnouncement('')
+        return
+      }
+      setReport(next)
       // A fresh report is the truth: a patched finding is only "fixed" if it is
       // gone now, so drop the old notes.
       setApplied({})
+      setAnnouncement(
+        `Scan finished. ${next.findings.length} ${
+          next.findings.length === 1 ? 'finding' : 'findings'
+        }. Copyability ${next.score} out of 100.`,
+      )
     } catch (e) {
-      setError((e as Error).message)
+      if (appId !== selectedRef.current) {
+        setAnnouncement('')
+        return
+      }
+      const message = (e as Error).message
+      setError(message)
+      setAnnouncement(`Scan failed: ${message}`)
     } finally {
       setScanning(false)
     }
   }
 
-  // With triage off the scan is the rules-only path it always was. With it on a
-  // local model needs no preview; a cloud one does, and the scan waits for the
-  // user to approve the exact redacted chunks.
-  async function scan() {
-    if (selected === null) return
-    if (!triage) {
+  /**
+   * Every scan entry point goes through here. With triage off the scan is the
+   * rules-only path it always was; with it on a local model needs no preview, and
+   * a cloud one does — the scan waits for the user to approve the exact redacted
+   * chunks the core would send.
+   */
+  async function startScan() {
+    if (selected === null || scanning) return
+    if (!aiOn || ai.state !== 'ready' || !ai.ai.configured) {
       await runScan()
+      return
+    }
+    if (ai.ai.local) {
+      await runScan({ ai: true })
       return
     }
     setScanning(true)
     setError(null)
     try {
       const preview = await api.consent(selected)
-      if (preview.local) {
-        await runScan({ ai: true })
-        return
-      }
       setConsent(preview)
       setConsentOpen(true)
     } catch (e) {
@@ -142,40 +206,33 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
   }
 
   const app = apps.find((a) => a.id === selected)
+  const notes = report?.notes ?? []
+  const triageLine = notes
+    .filter(isTriageNote)
+    .map(tidyTriageNote)
+    .filter(Boolean)
+    .join(' · ')
+  const otherNotes = notes.filter((n) => !isTriageNote(n))
 
   return (
     <>
-      <div className="mb-6 flex items-end justify-between gap-4">
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold">Dragnet</h1>
           <p className="mt-1 text-sm text-ash">
             What your app hands to anyone who opens it: secrets, logic, source maps, prompts.
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={triage}
-            onClick={() => setTriage((v) => !v)}
-            disabled={status !== 'online'}
-            className={cn(
-              'flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs disabled:opacity-50',
-              triage ? 'border-gold/50 text-gold' : 'border-seam text-ash hover:text-ivory',
-            )}
-          >
-            <span
-              aria-hidden
-              className={cn(
-                'size-2 rounded-full',
-                triage ? 'bg-gold' : 'bg-ash/40',
-              )}
-            />
-            AI triage
-          </button>
+        <div className="flex items-start gap-2">
+          <AiTriageToggle
+            availability={ai}
+            enabled={aiOn}
+            onChange={setAiOn}
+            busy={scanning}
+          />
           <Button
             variant="primary"
-            onClick={scan}
+            onClick={() => void startScan()}
             disabled={status !== 'online' || selected === null || scanning}
           >
             {scanning ? 'Scanning…' : 'Scan now'}
@@ -183,80 +240,121 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
         </div>
       </div>
 
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+
       {apps.length === 0 && (
         <Card className="py-10 text-center">
           <CardTitle className="text-base">Nothing to scan yet</CardTitle>
           <CardBody className="mx-auto mt-2 max-w-md">
-            Add an app on the Apps screen first — a live URL for a quick exposure check, or a source
+            Add an app on the Apps screen first — a link for a quick exposure check, or a source
             folder for the full pass.
           </CardBody>
         </Card>
       )}
 
       {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2">
+        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to scan">
           {apps.map((a) => (
             <button
               key={a.id}
+              type="button"
+              aria-pressed={a.id === selected}
+              aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
               onClick={() => setSelected(a.id)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs',
                 a.id === selected
-                  ? 'border-gold/50 bg-raised text-ivory'
+                  ? 'border-gold/50 bg-raised font-medium text-ivory'
                   : 'border-seam text-ash hover:text-ivory',
               )}
             >
+              {a.id === selected && (
+                <span aria-hidden className="mr-1.5 text-gold">
+                  ✓
+                </span>
+              )}
               {a.name}
-              <span className="ml-2 text-ash/60">{a.isURL ? 'URL' : 'folder'}</span>
+              <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
             </button>
           ))}
         </div>
       )}
 
       {error && (
-        <div className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember">
-          {error}
+        <div
+          role="alert"
+          className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember"
+        >
+          <p className="font-medium">The scan did not run.</p>
+          <p className="mt-1 break-words">{error}</p>
+          <p className="mt-1 text-xs text-ash">
+            Nothing was uploaded. Check that the core is running, that the app still exists, then
+            scan again.
+          </p>
         </div>
       )}
 
       {report && (
         <div className="grid gap-5 lg:grid-cols-[240px_1fr]">
-          <Card className="h-fit text-center">
-            <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
-            <div className={cn('font-display text-6xl leading-none mt-2', scoreTone(report.score))}>
-              {report.score}
-            </div>
-            <div className="mt-1 text-xs text-ash">out of 100 · lower is worse</div>
-            <div className="mt-4 space-y-1 text-left text-[11px] text-ash">
-              <div className="flex justify-between">
-                <span>Findings</span>
-                <span className="text-ivory">{report.findings.length}</span>
+          <div className="space-y-2">
+            <Card className="h-fit text-center">
+              <h2 className="text-[10px] uppercase tracking-widest text-ash">Copyability</h2>
+              <div className={cn('font-display text-6xl leading-none mt-2', scoreTone(report.score))}>
+                {report.score}
               </div>
-              <div className="flex justify-between">
-                <span>Files</span>
-                <span className="text-ivory">{report.files}</span>
+              <p className="mt-2 text-[11px] leading-snug text-ash">
+                How easily someone else could copy this app from what it hands out, out of 100.
+                Lower is worse.
+              </p>
+              <div className="mt-4 space-y-1 text-left text-[11px] text-ash">
+                <div className="flex justify-between">
+                  <span>Findings</span>
+                  <span className="text-ivory">{report.findings.length}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Files</span>
+                  <span className="text-ivory">{report.files}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Took</span>
+                  <span className="text-ivory">{Math.round(report.duration / 1e6)} ms</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Target</span>
+                  <span className="font-mono text-[10px] text-ivory">{report.kind}</span>
+                </div>
               </div>
-              <div className="flex justify-between">
-                <span>Took</span>
-                <span className="text-ivory">{Math.round(report.duration / 1e6)} ms</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Target</span>
-                <span className="font-mono text-[10px] text-ivory">{report.kind}</span>
-              </div>
-            </div>
-            {report.notes && report.notes.length > 0 && (
-              <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash/70">
-                {report.notes.map((n) => (
-                  <div key={n} className="mb-1">
-                    {n}
-                  </div>
-                ))}
-              </div>
+              {otherNotes.length > 0 && (
+                <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash">
+                  {otherNotes.map((n) => (
+                    <div key={n} className="mb-1">
+                      {n}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            {triageLine && (
+              // One line, not the notes dump: what the AI step sent, in the core's
+              // own words. The full sentence stays in the DOM for screen readers.
+              <p className="truncate text-[11px] leading-snug text-ash" title={triageLine}>
+                <span className="text-ash">AI triage · </span>
+                {triageLine}
+              </p>
             )}
-          </Card>
+          </div>
 
           <div className="space-y-3">
+            {report.kind === 'url' && report.findings.length > 0 && (
+              <p className="text-xs text-ash">
+                Link scans read the live page, so there is no file to patch. Copy a fix to take it to
+                your code.
+              </p>
+            )}
+
             {report.findings.length === 0 ? (
               <Card>
                 <CardTitle>Nothing found</CardTitle>
@@ -266,21 +364,35 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
                 </CardBody>
               </Card>
             ) : (
-              report.findings.map((f) => (
+              SEVERITIES.filter((sev) => report.findings.some((f) => f.severity === sev)).map((sev) => {
+                const inGroup = report.findings.filter((f) => f.severity === sev)
+                return (
+                <section key={sev} aria-labelledby={`sev-${sev}`}>
+                  <h2
+                    id={`sev-${sev}`}
+                    className="mb-2 mt-1 text-[11px] uppercase tracking-widest text-ash"
+                  >
+                    {severityLabel[sev]} · {inGroup.length}{' '}
+                    {inGroup.length === 1 ? 'finding' : 'findings'}
+                  </h2>
+                  <div className="space-y-3">
+                    {inGroup.map((f) => (
                 <Card key={f.id}>
                   <CardHeader>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className={cn('rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide', severityTone[f.severity])}>
-                          {f.severity}
+                          {severityLabel[f.severity]}
                         </span>
-                        <CardTitle>{categoryLabel[f.category]}</CardTitle>
+                        <h3 className="text-sm font-semibold tracking-wide text-ivory">
+                          {categoryLabel[f.category]}
+                        </h3>
                       </div>
                       <p className="mt-1 truncate font-mono text-[11px] text-ash" title={shortLocation(f)}>
                         {shortLocation(f)}
                       </p>
                     </div>
-                    <span className="text-[10px] text-ash/60">{f.id}</span>
+                    <span className="text-[10px] text-ash">{f.id}</span>
                   </CardHeader>
                   <CardBody>
                     <p className="rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90 overflow-hidden">
@@ -291,30 +403,45 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
                       <span className="text-ash">Fix: </span>
                       {f.fix}
                     </p>
-                    {f.autofix && (
-                      <div className="mt-3 flex flex-wrap items-center gap-3">
-                        <Badge tone="gold">autofix available</Badge>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
-                          onClick={() => setFixFor(f)}
-                        >
-                          Fix…
-                          <span className="sr-only"> — {categoryLabel[f.category]}</span>
-                        </Button>
-                        {applied[f.id] && (
-                          <span className="text-[11px] text-verdigris">
-                            patched <span className="font-mono">{applied[f.id]}</span> · scan again
-                            to verify
-                          </span>
-                        )}
+                    {report.kind === 'url' ? (
+                      // No files on the other side of a URL scan, so the fix is
+                      // guidance to copy — never a claim that something was patched.
+                      <div className="mt-3">
+                        <CopyFixButton finding={f} />
                       </div>
+                    ) : (
+                      f.autofix && (
+                        <div className="mt-3 flex flex-wrap items-center gap-3">
+                          <Badge tone="gold">autofix available</Badge>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
+                            onClick={(e) => {
+                              fixTrigger.current = e.currentTarget
+                              setFixFor(f)
+                            }}
+                          >
+                            Fix…
+                            <span className="sr-only"> — {categoryLabel[f.category]}</span>
+                          </Button>
+                          {applied[f.id] && (
+                            <span className="text-[11px] text-verdigris">
+                              patched <span className="font-mono">{applied[f.id]}</span> · scan again
+                              to verify
+                            </span>
+                          )}
+                        </div>
+                      )
                     )}
                   </CardBody>
                 </Card>
-              ))
+                    ))}
+                  </div>
+                </section>
+                )
+              })
             )}
           </div>
         </div>
@@ -322,9 +449,9 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
 
       {!report && apps.length > 0 && (
         <p className="text-sm text-ash">
-          Pick an app and run a scan. URL scans read only the page and its scripts; folder scans read
-          your source and respect <code className="font-mono text-ivory">.gitignore</code>.
-          {triage &&
+          Pick an app and run a scan. URL scans read only the page, its scripts and its stylesheets;
+          folder scans read your source and respect <code className="font-mono text-ivory">.gitignore</code>.
+          {aiOn &&
             ' AI triage is on: a local model runs in place, a cloud one asks you to approve the redacted chunks first.'}
         </p>
       )}
@@ -337,7 +464,12 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
           key={fixFor?.id ?? 'none'}
           open={fixFor !== null}
           onOpenChange={(open) => {
-            if (!open) setFixFor(null)
+            if (!open) {
+              setFixFor(null)
+              // The dialog remounts per finding, so Radix cannot hand focus back
+              // to its trigger; put the keyboard user back on the button they used.
+              window.requestAnimationFrame(() => fixTrigger.current?.focus())
+            }
           }}
           appId={selected}
           finding={fixFor}
@@ -346,7 +478,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
           onApplied={noteApplied}
           onScanAgain={() => {
             setFixFor(null)
-            void scan()
+            startScan()
           }}
         />
       )}
@@ -360,5 +492,54 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: string }) {
         busy={scanning}
       />
     </>
+  )
+}
+
+/**
+ * URL findings have nothing to patch, so the fix text is guidance. Copy it with
+ * its location and confirm briefly, without implying any file changed.
+ */
+function CopyFixButton({ finding }: { finding: Finding }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const timer = useRef<number | undefined>(undefined)
+
+  useEffect(
+    () => () => {
+      if (timer.current) window.clearTimeout(timer.current)
+    },
+    [],
+  )
+
+  async function copy() {
+    const ok = await copyText(`${finding.fix}\n\n${shortLocation(finding)}`)
+    if (timer.current) window.clearTimeout(timer.current)
+    setState(ok ? 'copied' : 'failed')
+    timer.current = window.setTimeout(() => setState('idle'), 3000)
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
+        onClick={() => void copy()}
+      >
+        Copy fix
+        <span className="sr-only"> — {categoryLabel[finding.category]}</span>
+      </Button>
+      <span
+        role="status"
+        aria-live="polite"
+        className={cn('text-[11px]', state === 'failed' ? 'text-ember' : 'text-verdigris')}
+      >
+        {state === 'copied'
+          ? 'Copied'
+          : state === 'failed'
+            ? 'Copy failed — select the fix text and copy it yourself.'
+            : ''}
+      </span>
+    </div>
   )
 }

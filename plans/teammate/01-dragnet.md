@@ -25,6 +25,8 @@ Simple mode: paste StudyForge's link → score drops to 23/100 → "API key expo
 
 ## Notes
 
+## Notes
+
 ### Dec 5 — rules, API and screen (pass test half-green)
 
 Built and verified tonight, in the order the hints suggest (rules first, so the screen works before AI):
@@ -36,6 +38,12 @@ Built and verified tonight, in the order the hints suggest (rules first, so the 
 - **Measured:** StudyForge URL = **23/100**, 5 findings (secret, scheduler, prompt, sourcemap, console.log) — matches the demo's "drops to 23/100". Tradequote folder finds the client-side pricing engine.
 - `POST /api/dragnet/scan` + `GET /api/dragnet/report` in the core, and the Dragnet screen (app picker, copyability, one card per finding with why/fix). Verified through the UI, not just tests.
 - Tests in `internal/dragnet/scan_test.go` skip when the demo apps are down.
+
+### Open
+
+- **AI triage not built yet.** The pass test's "works with Ollama and with the cloud preset" is still unmet; today's detection is rule-only. That is also what will catch logic the heuristics miss.
+- **Fixes/autofix not built.** The demo moment ("one click") needs it.
+- **Findings are in memory, not the store.** `findings.id` is the primary key globally and every scan numbers from `F-001`, so two apps collide. Needs `(app_id, id)`; the lead owns the migration.
 
 ### Dec 5, late — T1 pass test complete
 
@@ -55,4 +63,20 @@ Built and verified tonight, in the order the hints suggest (rules first, so the 
 
 - Triage skips **minified** assets: a bundle is one enormous line, which makes a bad model prompt. On URL scans only the page HTML is triaged today, so an AI finding from StudyForge's URL scan is unlikely; the folder scan is where triage earns its keep. Splitting a minified bundle by statement is the next improvement.
 - The `sourcemap` autofix flips the Vite flag only. The committed `dist/*.js.map` and its `sourceMappingURL` comment are build output, so the finding clears on the next build rather than on apply.
-- Findings live in memory per app until `lead/integration-fixes` lands the `(app_id, id)` primary key: `findings.id` alone is global and every scan numbers from `F-001`, so two apps collide.
+- Findings are still in memory (see T0 notes): `findings.id` needs to become `(app_id, id)` before they can be stored.
+
+### Dec 5, final — every step exercised, two deliberate cuts
+
+Everything below was run against the demo apps, not just unit-tested.
+
+- **URL scan** collects the page, same-host scripts, source maps and stylesheets (one level of `@import`). URL findings offer **Copy fix**, because a link has no files to patch.
+- **Folder scan** is source-only: `dist/`, `build/`, `out/`, `.next/`, `coverage/` are skipped. Counting build output duplicated every finding, scored 0/100, and offered fixes the next build would undo. Source view: **17/100, 7 findings**.
+- **Entropy** is live and quiet: candidate literals 20–120 chars, ≥2 character classes, ≥4.2 bits/char, admitted only with a credential anchor or digits+symbols, with URL/path/hash/UUID/base64/identifier/colour suppressions. Proven zero hits in StudyForge's 246 KB bundle and Tradequote's dist + lockfile.
+- **AI triage** now splits a minified bundle on statement boundaries, so URL scans triage the bundle too (capped at 4 chunks). Cloud URL scan: **23/100, 5 findings, "4 chunk(s), 1 value(s) redacted"** — unchanged from rules-only.
+- **Consent** shows the exact redacted chunks over `POST /api/dragnet/consent`, with no model call. The secret's own file is included so the preview shows a real `[API_KEY_1]` instead of claiming redaction works. Local (Ollama) skips the dialog: verified in the UI — no dialog, status "Scanning … with AI triage".
+- **Fixes** cover sourcemap flag, credential → env, whole-line `console.log`, with unified diffs. **Apply on a new branch** (`sentinel/fix-<kind>-<time>`) is verified end to end through the UI: 17/100 → apply → branch reported → **re-scan 43/100**. The branch is deleted again if the patch fails, and a dirty tree is refused.
+- **Screen**: score in Unbounded, findings grouped under CRITICAL / HIGH / MEDIUM / LOW headers with counts, evidence, why, fix, and the fix actions.
+
+**Cuts, deliberately:**
+1. **"Move a function behind an API route"** is not implemented. It rewrites a user's architecture (new endpoint, client call, error handling, tests) and a wrong patch breaks a working app silently. My recommendation is to keep the instruction as guidance instead of an automatic edit.
+2. **Findings persistence** is still blocked on `findings.id` being global (`F-001` collides across apps). Reports are in memory per app until the lead changes the key to `(app_id, id)`.

@@ -1,6 +1,7 @@
 package dragnet
 
 import (
+	"encoding/base64"
 	"math"
 	"regexp"
 	"sort"
@@ -128,9 +129,15 @@ func analyzeText(text string, kind ContentKind, loc func(line int) Location) []F
 	var out []Finding
 	lines := strings.Split(text, "\n")
 
+	// litBuf is reused across lines so a scan of a minified bundle does not
+	// allocate one slice per literal.
+	var litBuf []literal
+
 	for i, line := range lines {
+		claimed := false
 		for _, r := range secretRules {
 			if m := r.re.FindString(line); m != "" {
+				claimed = true
 				out = append(out, Finding{
 					Severity: r.severity,
 					Category: CatSecret,
@@ -144,6 +151,16 @@ func analyzeText(text string, kind ContentKind, loc func(line int) Location) []F
 		}
 		if kind == KindDoc {
 			continue
+		}
+		// Entropy only for lines no named rule already claimed, so one
+		// credential is never reported twice: the prefix rule is the loud one.
+		if !claimed {
+			prev := ""
+			if i > 0 {
+				prev = lines[i-1]
+			}
+			litBuf = literalsOn(line, litBuf[:0])
+			out = append(out, entropySecretFindings(line, prev, litBuf, loc(i+1))...)
 		}
 		if m := promptRe.FindString(line); m != "" {
 			out = append(out, Finding{
@@ -320,4 +337,328 @@ func entropyOf(s string) float64 {
 		h -= p * math.Log2(p)
 	}
 	return h
+}
+
+// Entropy secret detection: a credential with no recognised prefix. The named
+// rules above only know provider shapes, so a key minted by an internal service
+// ("/api/v1/keys" -> "q7Kd…/0=") sails past them. The hard part is not finding
+// random strings — a bundle is full of them — but staying silent about the ones
+// that are not secrets, so every threshold below is chosen to be quiet.
+const (
+	// entropyMinLen is the shortest literal worth measuring. Provider keys and
+	// service tokens are 20+ characters; UI words and CSS values are shorter.
+	entropyMinLen = 20
+	// entropyMaxLen caps the window so a prompt, a JSON blob or a whole template
+	// literal is never mistaken for one value.
+	entropyMaxLen = 120
+	// entropyMinBits is bits per character. English prose sits around 3.5–4.2
+	// (a whole sentence measures ~4.4 only because of its spaces and capitals,
+	// which the alphabet rule rejects first), identifier chains around 3.9, and
+	// a random token 4.7+. 4.2 splits them without guessing.
+	entropyMinBits = 4.2
+	// entropyMinClasses is how many of upper / lower / digit / symbol a value
+	// must mix. Text and identifiers show one or two; a key shows at least two
+	// and usually three.
+	entropyMinClasses = 2
+	// entropyAnchorChars is how far back a credential name may sit. It includes
+	// the tail of the previous line because prettier formats
+	// `export const OPENAI_API_KEY =` and its value on separate lines.
+	entropyAnchorChars = 64
+	// maxEntropyPerLine keeps a minified bundle from producing a wall of
+	// unverifiable findings: one line, one value, and that value's line number
+	// is what the user needs anyway.
+	maxEntropyPerLine = 1
+	// entropySymbols is the symbol set a credential is drawn from. Deliberately
+	// narrow: space, comma, quotes, braces, #, %, @, ; and : are what prose,
+	// CSS, JSON, lists, emails and URLs are made of.
+	entropySymbols = "+/=_-."
+)
+
+var (
+	// entropyAlphabetRe is the first filter: a credential is letters, digits and
+	// entropySymbols only. Anything else is prose, CSS, markup, JSON, a list or a
+	// URL with a scheme, and never a key.
+	entropyAlphabetRe = regexp.MustCompile(`^[A-Za-z0-9+/=_.-]+$`)
+	// entropyHexRe matches hex digests, hex ids and hex colour codes: 0-9a-f
+	// only, any case, so a sha256 or a Git blob id never looks random.
+	entropyHexRe = regexp.MustCompile(`^[0-9a-fA-F]+$`)
+	// entropyUUIDRe matches the dashed UUID shape (also a v4 id with a variant).
+	entropyUUIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	// entropyHashPrefixRe matches a hash that says so: npm lockfile integrity
+	// strings ("sha512-<base64>") are the highest-entropy text in a normal repo
+	// and are the single biggest source of entropy false positives.
+	entropyHashPrefixRe = regexp.MustCompile(`(?i)^(?:sha\d{3}|sha1|md5|integrity)[-:]`)
+	// entropyIdentRe matches a bare identifier or snake_case chain.
+	entropyIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// entropyAnchorRe names the words a developer writes next to a secret. Kept
+	// short on purpose: the longer this list, the more lines gain "context" they
+	// do not really have. There is no leading word boundary so a camelCase name
+	// counts too (clientSecret, signingKey), and the trailing one keeps
+	// "tokenizer" or "secretive" from anchoring anything.
+	entropyAnchorRe = regexp.MustCompile(`(?i)(?:api[_-]?key|apikey|secret|token|passw(?:or)?d|pwd|credential|bearer|private[_-]?key|access[_-]?key|signing[_-]?key)\b`)
+)
+
+// entropyFileExts are suffixes that make a literal a file name, not a key.
+var entropyFileExts = map[string]bool{
+	".js": true, ".mjs": true, ".cjs": true, ".css": true, ".map": true,
+	".json": true, ".ts": true, ".tsx": true, ".jsx": true, ".vue": true,
+	".svelte": true, ".html": true, ".md": true, ".txt": true, ".go": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+	".svg": true, ".ico": true, ".woff": true, ".woff2": true, ".wasm": true,
+}
+
+// literal is one quoted string found on a line, with where its content starts.
+type literal struct {
+	start int
+	value string
+}
+
+// literalsOn appends to dst every quoted literal on one line. It is a character
+// scan rather than a regex because minified code is full of \" and \' escapes:
+// a regex that ignores them pairs the wrong quotes and reports the code between
+// two strings as if it were a value.
+func literalsOn(line string, dst []literal) []literal {
+	for i := 0; i < len(line); i++ {
+		quote := line[i]
+		if quote != '"' && quote != '\'' && quote != '`' {
+			continue
+		}
+		start := i + 1
+		end := start
+		for end < len(line) {
+			if line[end] == '\\' {
+				end += 2 // escaped character: it cannot close the literal
+				continue
+			}
+			if line[end] == quote {
+				break
+			}
+			end++
+		}
+		if end >= len(line) {
+			// Unterminated on this line: a multi-line template or a stray quote.
+			// Nothing after it can be trusted as a literal.
+			return dst
+		}
+		if n := end - start; n >= entropyMinLen && n <= entropyMaxLen {
+			dst = append(dst, literal{start: start, value: line[start:end]})
+		}
+		i = end
+	}
+	return dst
+}
+
+// entropyShape is what a value is made of, counted in one pass.
+type entropyShape struct{ upper, lower, digit, symbol bool }
+
+func shapeOf(s string) entropyShape {
+	var sh entropyShape
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			sh.digit = true
+		case r >= 'A' && r <= 'Z':
+			sh.upper = true
+		case r >= 'a' && r <= 'z':
+			sh.lower = true
+		case strings.ContainsRune(entropySymbols, r):
+			sh.symbol = true
+		}
+	}
+	return sh
+}
+
+// classes is how many character kinds the value mixes.
+func (s entropyShape) classes() int {
+	n := 0
+	if s.upper {
+		n++
+	}
+	if s.lower {
+		n++
+	}
+	if s.digit {
+		n++
+	}
+	if s.symbol {
+		n++
+	}
+	return n
+}
+
+// strong is "high entropy with digits and symbols": the shape of a generated
+// token, which is enough to report even when no credential word names it.
+func (s entropyShape) strong() bool { return s.digit && s.symbol }
+
+// entropySecretFindings reports at most one entropy-based secret per line, from
+// literals already extracted by literalsOn. The caller has checked that no
+// named rule claimed this line.
+func entropySecretFindings(line, prev string, lits []literal, at Location) []Finding {
+	if len(lits) == 0 {
+		return nil
+	}
+	var out []Finding
+	for _, lit := range lits {
+		v := lit.value
+		sh := shapeOf(v)
+		if sh.classes() < entropyMinClasses || entropyOf(v) < entropyMinBits {
+			continue
+		}
+		if suppressEntropyValue(v, sh) != "" {
+			continue
+		}
+		// Build output is not skipped: a bundle can hold a real key. But an
+		// unanchored value then has to look generated (digits and symbols), not
+		// merely long.
+		if !sh.strong() && !entropyAnchorRe.MatchString(anchorBefore(prev, line, lit.start)) {
+			continue
+		}
+		out = append(out, Finding{
+			Severity: Medium,
+			Category: CatSecret,
+			Location: at,
+			Evidence: entropyEvidence(line, v),
+			Why:      "A random-looking literal with no recognised prefix may still be a credential: anyone who reads the bundle can try it.",
+			Fix:      "If it is a key, rotate it and move the call behind your server; if it is not, give it a readable name.",
+			Autofix:  false,
+		})
+		if len(out) >= maxEntropyPerLine {
+			break
+		}
+	}
+	return out
+}
+
+// suppressEntropyValue reports why v must not be reported, or "" when it is a
+// plausible credential. Every rule names a shape that is common, benign and
+// entropy-rich; each one is a false positive this scan has actually seen.
+func suppressEntropyValue(v string, sh entropyShape) string {
+	switch {
+	case !entropyAlphabetRe.MatchString(v):
+		return "not a credential alphabet (prose, CSS, JSON, a list)"
+	case entropyHexRe.MatchString(v):
+		return "hex digest, id or colour"
+	case entropyUUIDRe.MatchString(v):
+		return "uuid"
+	case entropyHashPrefixRe.MatchString(v):
+		return "a hash that labels itself"
+	case mostlyLowercase(v) && strings.ContainsAny(v, "/."):
+		return "path, url, hostname or import path"
+	case entropyFileExt(v) != "":
+		return "file name"
+	case entropyIdentRe.MatchString(v) && !sh.digit:
+		return "identifier chain (camelCase/snake_case, no digits)"
+	case mostlyLowercase(v) && entropyWordChain(v):
+		return "word chain (DOM id, CSS class or property name)"
+	case base64OfText(v):
+		return "base64 of readable text"
+	}
+	return ""
+}
+
+// entropyWordChain reports whether v is words joined by -, _ or .: a DOM id, a
+// CSS-module class, a property path. The rules above already name the credential
+// shapes that look like this (a UUID, a provider key), and a key that is mere
+// words has no entropy to report anyway. At least two parts have to be pure
+// words, so a hyphenated token with a random tail ("acme-8f3a2c9e4b1d6f0a")
+// still counts as a possible secret.
+func entropyWordChain(v string) bool {
+	parts := strings.FieldsFunc(v, func(r rune) bool { return r == '-' || r == '_' || r == '.' })
+	if len(parts) < 2 {
+		return false
+	}
+	words := 0
+	for _, p := range parts {
+		pure := p != ""
+		for _, r := range p {
+			if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
+				pure = false
+				break
+			}
+		}
+		if pure {
+			words++
+		}
+	}
+	return words >= 2 && words*2 >= len(parts)
+}
+
+// mostlyLowercase is true when fewer than one letter in seven is upper case.
+// Paths, URLs, hostnames and import paths are written in words; a base64
+// credential mixes case within a few characters, so the two never overlap.
+func mostlyLowercase(v string) bool {
+	upper, lower := 0, 0
+	for _, r := range v {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			upper++
+		case r >= 'a' && r <= 'z':
+			lower++
+		}
+	}
+	return upper*6 <= lower
+}
+
+// entropyFileExt returns the lower-cased suffix of v when it is a known file
+// extension, so asset names ("index-BUdQhDau.js") are never secrets.
+func entropyFileExt(v string) string {
+	i := strings.LastIndexByte(v, '.')
+	if i < 0 || i == len(v)-1 {
+		return ""
+	}
+	ext := strings.ToLower(v[i:])
+	if entropyFileExts[ext] {
+		return ext
+	}
+	return ""
+}
+
+// base64OfText decodes v as base64 and reports whether the bytes are mostly
+// printable ASCII. That is a value with words in it — an inline SVG, an encoded
+// sentence — while a key decodes to noise: random bytes are printable barely a
+// third of the time.
+func base64OfText(v string) bool {
+	if len(v) < 16 {
+		return false
+	}
+	trimmed := strings.TrimRight(v, "=")
+	enc := base64.RawStdEncoding
+	if strings.ContainsAny(trimmed, "-_") {
+		enc = base64.RawURLEncoding
+	}
+	dec, err := enc.DecodeString(trimmed)
+	if err != nil || len(dec) < 8 {
+		return false
+	}
+	printable := 0
+	for _, b := range dec {
+		if b >= 32 && b < 127 {
+			printable++
+		}
+	}
+	return printable*5 >= len(dec)*4
+}
+
+// anchorBefore returns the text that could name a literal: the characters just
+// before it, plus the tail of the previous line.
+func anchorBefore(prev, line string, start int) string {
+	if start > entropyAnchorChars {
+		return line[start-entropyAnchorChars : start]
+	}
+	head := line[:start]
+	if prev == "" {
+		return head
+	}
+	if len(prev) > entropyAnchorChars {
+		prev = prev[len(prev)-entropyAnchorChars:]
+	}
+	return prev + " " + head
+}
+
+// entropyEvidence shows the assignment that anchors the value, never the value:
+// the literal becomes the same [SECRET_n] placeholder ai.Redact emits, so the UI
+// can display it and a cloud call can send it.
+func entropyEvidence(line, value string) string {
+	snippet := strings.Replace(snippetAt(line, value, 30), value, "[SECRET_1]", 1)
+	return redactEvidence(snippet)
 }

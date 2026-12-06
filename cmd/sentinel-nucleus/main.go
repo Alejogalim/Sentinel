@@ -3,10 +3,44 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Alejogalim/sentinel/internal/overclock"
 )
+
+// defaultLicenseDays is how long a licence lasts when the request does not say.
+const defaultLicenseDays = 365
+
+// maxLicenseDays caps a licence at five years. Without it a typo like
+// days=36500 would mint a licence that outlives the product, and a licence key
+// that never expires cannot be rotated except by issuing a new build.
+const maxLicenseDays = 5 * 365
+
+// defaultLicenseKeyPath is where Nucleus looks for the signing key when
+// $SENTINEL_LICENSE_KEY is unset: ~/.config/sentinel/license.key.
+func defaultLicenseKeyPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".config", "sentinel", "license.key")
+	}
+	return filepath.Join(home, ".config", "sentinel", "license.key")
+}
+
+// licenseKeyPath returns the signing key's path, preferring $SENTINEL_LICENSE_KEY.
+func licenseKeyPath() string {
+	if p := strings.TrimSpace(os.Getenv("SENTINEL_LICENSE_KEY")); p != "" {
+		return p
+	}
+	return defaultLicenseKeyPath()
+}
 
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -15,18 +49,129 @@ func env(key, def string) string {
 	return def
 }
 
-func main() {
-	listen := env("NUCLEUS_LISTEN", ":7700")
+// licenseRequest is POST /license's body. Days is optional, so a zero value has
+// to mean "the default", not "expire today".
+type licenseRequest struct {
+	Email string `json:"email"`
+	Plan  string `json:"plan"`
+	Days  int    `json:"days"`
+}
 
+// licenseResponse is POST /license's body: the token plus the fields it carries,
+// so the caller can show the customer what was issued without decoding it.
+type licenseResponse struct {
+	Token string `json:"token"`
+	Email string `json:"email"`
+	Plan  string `json:"plan"`
+	Exp   int64  `json:"exp"` // unix seconds
+}
+
+// issueLicense signs one licence. The private key is read per request and never
+// generated here: a server that silently made a new key would invalidate every
+// licence it had already issued, and nobody would notice until a customer's app
+// locked itself.
+func issueLicense(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+	var body licenseRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, errors.New("request body is too large"))
+			return
+		}
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	email := strings.TrimSpace(body.Email)
+	if email == "" {
+		writeError(w, http.StatusBadRequest, errors.New("email is required"))
+		return
+	}
+	plan := strings.TrimSpace(body.Plan)
+	if plan == "" {
+		plan = overclock.PlanOverclock
+	}
+	if !overclock.KnownPlan(plan) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("unknown plan %q", plan))
+		return
+	}
+
+	days := body.Days
+	if days == 0 {
+		days = defaultLicenseDays
+	}
+	if days < 0 {
+		writeError(w, http.StatusBadRequest, errors.New("days must not be negative"))
+		return
+	}
+	if days > maxLicenseDays {
+		days = maxLicenseDays
+	}
+
+	path := licenseKeyPath()
+	priv, err := overclock.LoadPrivateKey(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// 503, not 500: the server is fine, it is missing its configuration.
+			// The message has to be actionable, because the fix is a shell command.
+			writeError(w, http.StatusServiceUnavailable, fmt.Errorf(
+				"licence signing key not found at %s; create one with `openssl genpkey -algorithm ed25519 -out %s` (or point $SENTINEL_LICENSE_KEY at an existing key)",
+				path, path))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("reading licence key: %w", err))
+		return
+	}
+
+	claims := overclock.Claims{
+		Email: email,
+		Plan:  plan,
+		Exp:   time.Now().Add(time.Duration(days) * 24 * time.Hour).Unix(),
+	}
+	token, err := overclock.Issue(priv, claims)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, licenseResponse{
+		Token: token,
+		Email: claims.Email,
+		Plan:  claims.Plan,
+		Exp:   claims.Exp,
+	})
+}
+
+// routes is the Nucleus mux. Tests exercise it directly, so the handlers never
+// need a live listener to be checked.
+func routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("POST /license", issueLicense)
+	return mux
+}
+
+func main() {
+	listen := env("NUCLEUS_LISTEN", ":7700")
 
 	log.Printf("nucleus: listening on %s", listen)
-	if err := http.ListenAndServe(listen, mux); err != nil {
+	if err := http.ListenAndServe(listen, routes()); err != nil {
 		log.Fatalf("nucleus: %v", err)
 	}
+}
+
+// writeJSON writes v as a JSON response with the given status.
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeError writes a JSON error body with the given status.
+func writeError(w http.ResponseWriter, code int, err error) {
+	writeJSON(w, code, map[string]string{"error": err.Error()})
 }

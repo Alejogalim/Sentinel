@@ -41,7 +41,9 @@ credential() { # name, ERE
   if grep -qE -- "$2" <<<"$added"; then fail "$1 is staged"; fi
 }
 
-credential "an OpenAI key" 'sk-(proj-|svcacct-)?[A-Za-z0-9_-]{20,}'
+# The leading boundary matters: a URL like "modern-risk-and-exposure-..."
+# contains "sk-" and must not read as a key.
+credential "an OpenAI key" '(^|[^A-Za-z0-9_])sk-(proj-|svcacct-)?[A-Za-z0-9_-]{20,}'
 credential "an Anthropic key" 'sk-ant-[A-Za-z0-9_-]{20,}'
 credential "an AWS access key" 'AKIA[0-9A-Z]{16}'
 credential "a GitHub token" '((ghp|gho|ghs|ghr|ghu)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'

@@ -17,3 +17,17 @@ sk_live_abcdefghijklmnop1234
 ghp_abcdefghijklmnopqrstuvwxyz0123456789
 # internal/ai/redact_test.go: the fake PEM block that Redact() must scrub.
 -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA
+# cmd/sentinel-vantage/settings_test.go: fake stored/env keys, one per path.
+sk-settings-test-not-real-key
+sk-env-test-not-real-key
+# Consent-preview fixtures: keys the redaction preview must scrub.
+sk-test-0123456789abcdef
+sk-proj-Xa8Kd2Lm9Qp4Rt7Vw1Yz6Nb3
+# More Dragnet fixtures the teammate added: keys the fixer rewrites and the
+# redactor must scrub.
+sk-proj-go-demo-not-a-real-key
+sk-proj-rotated-key-for-test
+sk-proj-demo-fixture-not-a-real-key
+sk-test-1234567890abcdefghij
+# internal/vouch test fixture: a truncated PEM the parser must reject.
+-----BEGIN PRIVATE KEY-----\nAAAA\n

@@ -1,9 +1,15 @@
 package perimeter
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"os"
+	"strings"
+
+	"github.com/Alejogalim/sentinel/internal/maze"
 )
 
 // Bundle is a Maze decoy bundle (WORKFLOW.md contract).
@@ -88,14 +94,52 @@ func StubBundle() Bundle {
 	}
 }
 
-// LoadBundle reads a bundle file. Signature verification arrives with T3's signing key; until then the signature is not checked.
+// LoadBundle reads a Maze bundle and verifies its signature against the public
+// key that Vantage writes beside it (<bundle>.pub.pem).
+//
+// A decoy that cannot be proven to come from this machine's Vantage is not
+// served: an attacker who could drop a bundle file would otherwise be able to
+// put arbitrary content in front of a flagged session.
 func LoadBundle(path string) (Bundle, error) {
-	b, err := os.ReadFile(path)
+	body, err := os.ReadFile(path)
 	if err != nil {
 		return Bundle{}, fmt.Errorf("perimeter: bundle: %w", err)
 	}
 	var bundle Bundle
-	if err := json.Unmarshal(b, &bundle); err != nil {
+	if err := json.Unmarshal(body, &bundle); err != nil {
+		return Bundle{}, fmt.Errorf("perimeter: bundle %s: %w", path, err)
+	}
+	if bundle.V != 1 {
+		return Bundle{}, fmt.Errorf("perimeter: bundle %s: v=%d, want 1", path, bundle.V)
+	}
+
+	pubPath := strings.TrimSuffix(path, ".json") + ".pub.pem"
+	raw, err := os.ReadFile(pubPath)
+	if err != nil {
+		return Bundle{}, fmt.Errorf("perimeter: bundle %s: no public key at %s: %w", path, pubPath, err)
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return Bundle{}, fmt.Errorf("perimeter: public key %s is not PEM", pubPath)
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return Bundle{}, fmt.Errorf("perimeter: public key %s: %w", pubPath, err)
+	}
+	pub, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return Bundle{}, fmt.Errorf("perimeter: public key %s is not Ed25519", pubPath)
+	}
+
+	mazeBundle := maze.Bundle{
+		V: bundle.V, App: bundle.App, Rotation: bundle.Rotation,
+		Files: bundle.Files, Signature: bundle.Signature,
+		Decoys: make([]maze.Decoy, 0, len(bundle.Decoys)),
+	}
+	for _, d := range bundle.Decoys {
+		mazeBundle.Decoys = append(mazeBundle.Decoys, maze.Decoy{Route: d.Route, Kind: d.Kind, Body: d.Body, Canary: d.Canary})
+	}
+	if err := maze.VerifyBundle(mazeBundle, pub); err != nil {
 		return Bundle{}, fmt.Errorf("perimeter: bundle %s: %w", path, err)
 	}
 	return bundle, nil

@@ -230,7 +230,7 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 		Findings:  read.findings,
 	}
 
-	if opts.AI != nil {
+	if opts.AI != nil || opts.Collect != nil {
 		for _, src := range triagePlan(read.abs, rep.Findings) {
 			extra, note := triageText(ctx, opts, src.text, "", src.rel, rep.Findings)
 			rep.Findings = append(rep.Findings, extra...)

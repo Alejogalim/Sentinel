@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+
 	"testing"
 	"time"
 )
@@ -90,3 +91,6 @@ func TestScanFolderSkipsDependencies(t *testing.T) {
 	}
 	t.Logf("files=%d findings=%d", rep.Files, len(rep.Findings))
 }
+
+// A folder scan is the source-only view: build output is generated, so counting
+// it would duplicate every finding and offer fixes the next build undoes.

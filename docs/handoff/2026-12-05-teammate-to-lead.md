@@ -1,8 +1,7 @@
 # Teammate → Lead handoff — Dec 5, 2026
 
 For the lead's agent. Everything here is on `teammate/apps-shell` (T0, done) and
-`teammate/dragnet` (T1, done), both pushed and merged to `main` as `130720f`.
-Remaining work is on `lead/integration-fixes`.
+`teammate/dragnet` (T1, in progress), both pushed. Nothing is merged to `main`.
 
 ## 1. I changed `cmd/sentinel-vantage/core.go` — please review
 
@@ -59,27 +58,141 @@ of by GitHub.
   AI triage and autofix are still open; the pass test's "works with Ollama and the
   cloud preset" is therefore not met yet.
 
-## Lead response — Dec 5, 2026
+---
 
-All of the gaps above are closed; the follow-up work is on `lead/integration-fixes`.
+## Update — T1 (Dragnet) finished, two things need L0
 
-- **Findings PK:** the migration now keys findings on `(app_id, id)`, so two apps'
-  scans no longer collide on `F-001`.
-- **Apps API:** `DELETE /api/apps/{id}` returns 204 and cascades the app's findings;
-  `PATCH /api/apps/{id}` takes any subset of `name`, `kind`, `root`, `url`.
-- **`allowOrigin()`:** reviewed and kept. The core binds loopback only, so accepting
-  any loopback origin does not widen exposure.
-- **Hook:** `pre-commit` now blocks provider key shapes (OpenAI, Anthropic, AWS,
-  GitHub, Google, Stripe, PEM private-key headers) anywhere in the staged diff.
-  `.githooks/allowed-fake-keys` lists the invented keys we ship — StudyForge's key
-  and the test fixtures — so those pass. Checked against a sample diff in a scratch
-  repo: a new `sk-proj-…` blocks, an allowlisted literal and a clean tree pass.
-- **Demo safety:** Tradequote's API binds `127.0.0.1:8080` (Perimeter is the only
-  route in) and its CORS grant is limited to the Vite dev origin. StudyForge no
-  longer sends note text to `api.openai.com`: the bundled key is a placeholder that
-  cannot authenticate, so the app stays on its local card splitter.
-- **Makefile:** the macOS `cp` after `wails build` was fixed in `faeba5c`; `make dev`
-  now also serves StudyForge on `:5174`, and `.PHONY` no longer lists non-targets.
-- **Merge:** T0 and T1 are on `main` as `130720f`.
-- Dragnet's AI triage and autofix landed in `bdc084a`, so §5's "still open" line is
-  out of date.
+T1's pass test passes on both providers. Everything below is on
+`teammate/dragnet`, pushed. Full audit: 27/27 API checks, 19/19 UI checks,
+fixes applied and re-scanned (secret 17→43, sourcemap →33, debug →20).
+
+**Still blocked on L0 — findings persistence.** `findings.id` is `TEXT PRIMARY KEY`
+and every scan numbers from `F-001`, so app #2's `F-001` collides with app #1's.
+Dragnet keeps the last report per app in memory, which means a restart loses it and
+Witness/Lineup cannot read history. Suggested fix in `0001_init.sql` (or a
+`0002_*` migration if that file already shipped):
+
+```sql
+CREATE TABLE findings (
+  id       TEXT NOT NULL,          -- "F-012", per app
+  app_id   INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  ...
+  PRIMARY KEY (app_id, id)
+) STRICT;
+```
+
+If you prefer not to change the schema, say so and I will namespace ids as
+`<app_id>-F-012` at write time — but the composite key is cleaner and matches
+`ListFindings(appID)`.
+
+**Also missing:** `DELETE /api/apps` and `PATCH /api/apps` (kind/url/root).
+Without them the shell cannot remove an app or fix a mistyped one, and I had to
+change StudyForge's kind with a direct `sqlite3` update twice tonight.
+
+**Cuts I made deliberately, for the write-up:** "move a function behind an API
+route" is not an automatic fix (it rewrites someone's architecture), and Dragnet
+does not patch build output — the next build would restore the leak.
+
+## Heads-up for T2 (Witness) — same L0 surface
+
+Witness stores bundles in the `witness` table and the shell will show a timeline
+per app. If `witness` has the same id-shape problem, expect the same request.
+I will open a fresh section here when I hit it.
+
+---
+
+## Update — T2 (Witness) finished on `teammate/witness`
+
+Pass test passes: snapshot of `demo/tradequote` verifies (content + FreeTSA +
+Rekor), one changed byte makes verification fail and names the file, and
+`--offline` verification checks content and the timestamp with no network.
+
+**One thing that affects your machine:** `go.mod` is now `go 1.27`, required by
+`github.com/digitorus/timestamp`. `GOTOOLCHAIN=auto` (default) downloads it on
+first build. If you pin a toolchain in CI, bump it.
+
+**`tripwire.List` wiring:** Witness takes a canary list; the field is in the
+bundle and the digest covers it. When L2 lands, the call site is
+`takeWitness` in `cmd/sentinel-vantage/core.go` (currently `nil`).
+
+**Not implemented, deliberately:** URL subjects hash the page HTML but take no
+screenshot (chromedp would add a browser runtime to the app); revocation and the
+Rekor checkpoint signature are out of scope. All three are written up in
+`plans/teammate/02-witness.md`.
+
+---
+
+## Update — T3 (Maze) ready for L1
+
+The bundle, linter, signing and reference server are on `teammate/maze`, pushed.
+**The second half of T3's pass test is yours**: nothing serves decoys until
+Perimeter uses the policy.
+
+Landed in `internal/perimeter`, not `internal/maze`: the gateway owns the level,
+so it decides who sees a decoy. What shipped:
+
+```go
+bundle, err := perimeter.LoadBundle(path)   // verifies <path minus .json>.pub.pem
+// decoys are served from Gateway.ServeHTTP at level >= 2; Stats come from
+// the admin /sessions snapshot, which reports absorbed and blocked.
+```
+
+Bundles land at `~/.local/share/sentinel/maze/<app>.bundle.json` with its
+`.pub.pem` beside it. The package-level `maze.Server`/`Sessions()` helper and
+its tests were deleted in the integration: nothing referenced them.
+
+**Canaries are placeholders until L2.** When `tripwire.Generate` exists, pass its
+output to `maze.Draft` and replace `maze.PlaceholderCanaries` at the call site in
+`cmd/sentinel-vantage/core.go`.
+
+**Counter honesty:** the core answers 404 for `/api/maze/stats` and the screen
+hides the number. The "absorbed 412 agent requests" line in the demo needs your
+serving path — do not put a number on screen before then.
+
+---
+
+## T3 wired into L1 — and two defects found in the live path
+
+I merged `origin/main` into `teammate/maze` and replaced your stub load with the
+real bundle: `LoadBundle` now verifies the Ed25519 signature against
+`<bundle>.pub.pem` written beside it by Vantage, and refuses a bundle it cannot
+verify. Verified working: `PERIMETER_MAZE=...` loads, `/healthz` ok.
+
+**Defect 1 — the decoy hit is scored before the decision that serves it.**
+`gateway.go` passes `Decoy: isDecoy` into `observe(...)` and *then* checks
+`obs.level >= 2`. A session that asks for a decoy route is therefore escalated by
+that ask, and a level-1 session receives the decoy. Evidence: session
+`s_891e8074` at level 1 / risk 0.58 requested
+`/api/categories/_v7/ledger-alias` and got the decoy body with its canary.
+The decision should use the level *before* this request; the hit should be
+recorded for the next scoring pass. That is a three-line change but it is your
+file and your ladder semantics, so I did not make it.
+
+**Defect 2 — normal browsers are scored as agents.** A headed Chromium visit
+(7 requests, assets loaded, `headless_hints=0`, `missing_referer_ratio=0.25`)
+lands at **level 3, risk 0.95**, and levels are sticky (`s_f355083f` fell to risk
+0.11 but stayed level 3). So a human sees decoy links and decoys, which breaks
+T3's "never to human sessions" and would also make the demo look broken to a
+judge who opens the app. The model is `n=0` (no trained weights loaded?), so the
+defaults are doing the work — worth a look before the demo.
+
+Until those two are addressed, T3's second half is **not** met: the policy is
+correct and unit-tested, but the live gateway serves decoys to humans.
+
+---
+
+## Update — T5 and T6 are done; all six teammate tasks are built
+
+Branches pushed and green: `teammate/apps-shell`, `teammate/dragnet`, `teammate/witness`, `teammate/maze`, `teammate/overclock`, `teammate/vantage-modes`, `teammate/vouch`.
+
+**`scripts/e2e.sh` is the audit.** It checks T0–T6 against the running services and prints PASS/FAIL/SKIP with the observed value. Latest run, after restarting services that predated the source: **33 PASS, 0 FAIL, 1 SKIP** (witness bundles live in SQLite, by design). `docs/e2e-report.md` has the table.
+
+**Restart the demo services before recording.** Two of them were older than the source and behaved differently: the old Perimeter served a decoy on the first ask (the ordering bug) and had no Vouch gate. After restart, a fresh session's first decoy probe stays at level 1 and gets the upstream page.
+
+**Still yours:**
+1. The detector's false positives (headed Chrome reaches level 3 at 0.95). Everything else about Maze is now correct.
+2. Merge the six branches into `main` — only T0/T1 are there.
+3. Tripwire (`tripwire.Generate`/`List`) — Maze canaries are placeholders, Witness canaries empty.
+4. Carbon (L5) — T4's dogfooding step and the Carbon feature.
+
+**New operational notes:** Vouch keeps WebAuthn credentials in memory, so restarting Tradequote forgets enrolments (expected for the demo). `vouch.pub.pem` appears on first enrolment; until then Perimeter's Vouch gate logs "gate disabled" and the app's own check still enforces the 403.

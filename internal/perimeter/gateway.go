@@ -222,6 +222,7 @@ type Gateway struct {
 	bundle Bundle
 	rec    *Recorder
 	shield *Shield
+	vouch  *vouchGate // nil when the verified-client tier is off
 
 	target *url.URL
 	proxy  *httputil.ReverseProxy
@@ -270,6 +271,9 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		tarpitDelay: defaultTarpitDelay,
 		aiSem:       make(chan struct{}, maxAIReasons),
 	}
+	if cfg.VouchPub != "" {
+		g.vouch = newVouchGate(cfg.VouchPub, VouchPath)
+	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)                    // routes to the upstream and drops the inbound Host
@@ -301,6 +305,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, set)
 	}
 	cookieless := set != nil
+
+	// Vouch: one endpoint needs a verified-client token. The gate answers before
+	// scoring and before the upstream, so a refused request touches neither.
+	if g.vouch != nil && g.vouch.guards(r.URL.Path) && !g.vouch.allow(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": vouchDenied})
+		return
+	}
 
 	// Honest files reach everyone at every level, unscored.
 	if r.Method == http.MethodGet {

@@ -130,11 +130,30 @@ DELETE /api/apps/{id}                     -> 204, cascades findings/reports
 GET    /api/events                        -> SSE
 POST   /api/perimeter/sessions/{id}/reset?scope=ip -> 204 (404: no such session; 200 { ipPinned:true } when
                                          the session's address stays pinned) — clears level, signals, records, window
-POST   /api/dragnet/consent { appId }     -> { chunks:[{index,line,endLine,text}], redactions, local } (409: no AI provider)
+POST   /api/dragnet/consent { appId }     -> { chunks:[{index,line,endLine,text}], redactions, local,
+                                             chunksTotal } (409: no AI provider). Runs the real scan
+                                         with no provider, so the listed chunks are what a scan would send.
 POST   /api/dragnet/scan    { appId, ai, consent } -> report (persisted)
 GET    /api/dragnet/report?appId=         -> report (404 before the first scan)
 POST   /api/dragnet/fix/preview { appId, findingId } -> fix
 POST   /api/dragnet/fix/apply   { appId, findingId, branch? } -> { applied, path, branch?, from? }
+                                         branch: committed on sentinel/fix-<id>; from: the branch left behind
+GET    /api/ai/status                     -> { configured, local, provider, model }
+GET    /api/settings                      -> { ai:{provider,baseURL,model,visionModel,consentPreview,hasKey},
+                                             ollama:{detected,models[]} }  // the key is never returned
+PUT    /api/settings { ai:{...} }         -> same as GET; an empty apiKey keeps the stored one
+POST   /api/witness/snapshot { appId }    -> witness view (hashes, digest, TSA/Rekor state)
+GET    /api/witness/bundles?appId=        -> [ witness view ]
+GET    /api/witness/bundle?appId=&bundleId= -> <app>.witness.json
+POST   /api/witness/verify { appId, bundleId } -> { ok, digest, tsa, rekor, problems?, changed? }
+POST   /api/maze/draft { appId }          -> { bundle, problems[] }
+POST   /api/maze/approve { appId }        -> { bundle, problems[], approved } (signs it)
+GET    /api/maze/bundle?appId=            -> signed bundle (404 before approval)
+GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests } (relayed from
+                                             Perimeter's /sessions absorbed; 502 when Perimeter is down)
+GET    /api/license                      -> { plan, email?, expires?, active, unlocked[], locked[] }
+POST   /api/license { token }             -> same; 422 on expired/tampered/malformed
+DELETE /api/license                      -> same, Free
 // app = { id, name, kind:"web|desktop", root?, url?, created }
 // report = { target, kind:"url|folder", score, findings[], scannedAt, files, bytes, duration, notes? }
 ```
@@ -166,6 +185,8 @@ POST /sessions/{id}/reset[?scope=ip] -> 204 (404: unknown/expired session; 400: 
 //   clears level, signals, records and window. scope=ip also clears the session's address
 //   state (its record set, cookie-less counters and record pin). Without a scope the session
 //   alone is cleared; if its address is still pinned the answer is 200 {"ipPinned":true}.
+GET  /api/materials/export       -> 403 unless snt_vouch carries a valid token (the VouchPath);
+                                 # every other path passes untouched. Configured by vouch_pub.
 GET  /config                     -> config
 PUT  /config { thresholds?, ladder? } -> config
 // session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
@@ -202,6 +223,12 @@ shield:
   limits: [{ path: "/api/materials", param: "pageSize", max: 24 }]  # per-param numeric cap (UI never asks more)
   max_body_bytes: 65536          # 64 KiB; larger bodies are refused (413)
   writes_per_minute: 20          # POST/PUT/PATCH/DELETE per session (3x that per address)
+# The verified-client tier (T6). A token is "vch1.<payload>.<sig>", Ed25519 over the
+# payload with an "exp" claim; it is set as the snt_vouch cookie. Only the export
+# endpoint below requires it — every other path, the rest of /api included, is untouched.
+# An absent public key disables the gate (logged) rather than locking users out.
+vouch_pub: ~/.local/share/sentinel/vouch.pub.pem   # PERIMETER_VOUCH_PUB overrides it
+
 budget:
   cookieless_per_10m: 30         # cookie-less page/API requests one IP may make per 10 min
   cookieless_data_per_10m: 5     # cookie-less DATA responses per IP per 10 min (decided on the

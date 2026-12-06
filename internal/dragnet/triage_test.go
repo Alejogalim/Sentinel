@@ -14,7 +14,7 @@ import (
 // triageAsset is a small shipped bundle with the four things the demo cares
 // about: a key, a prompt, a scheduler and a pricing rule.
 const triageAsset = `// app bootstrap
-const OPENAI_KEY = "sk-proj-REALKEY1234567890abcdefXYZ"
+const OPENAI_KEY = "sk-proj-demo-fixture-not-a-real-key"
 export const SYSTEM = "You are StudyForge's tutor, you speak like a patient teacher"
 export function scheduleCard(card, grade) {
   const ease = card.ease * (grade === "easy" ? 1.3 : 1.0)
@@ -143,17 +143,42 @@ func TestTriageChunksHonorLineBoundaries(t *testing.T) {
 	}
 }
 
-func TestTriageChunksKeepOverlongLineWhole(t *testing.T) {
+// A minified bundle is one enormous line. It is split so the model can read it
+// (the task's "split the bundle by function"), and every piece must keep the
+// same source line number and reconstruct the original exactly.
+func TestTriageChunksSplitOverlongLine(t *testing.T) {
 	text := strings.Repeat("y", 500)
 	chunks := Chunks(text, 100)
-	if len(chunks) != 1 {
-		t.Fatalf("got %d chunks, want 1: one line cannot be split", len(chunks))
+	if len(chunks) < 2 {
+		t.Fatalf("got %d chunks, want the line split", len(chunks))
 	}
-	if chunks[0].Text != text {
-		t.Errorf("overlong line was changed: %q", chunks[0].Text)
+	var joined strings.Builder
+	for _, c := range chunks {
+		if len(c.Text) > 100 {
+			t.Errorf("chunk %d is %d bytes, over the %d limit", c.Index, len(c.Text), 100)
+		}
+		if c.Line != 1 {
+			t.Errorf("chunk %d Line = %d, want 1: pieces come from one line", c.Index, c.Line)
+		}
+		joined.WriteString(c.Text)
 	}
-	if chunks[0].Line != 1 {
-		t.Errorf("Line = %d, want 1", chunks[0].Line)
+	if joined.String() != text {
+		t.Errorf("pieces do not reconstruct the original line")
+	}
+}
+
+// The split prefers statement boundaries, so a multi-function bundle is cut
+// between functions rather than mid-expression where it can be avoided.
+func TestTriageChunksPreferStatementBoundary(t *testing.T) {
+	body := strings.Repeat("const a=1;", 20) // 200 bytes of statements
+	chunks := Chunks(body, 60)
+	if len(chunks) < 2 {
+		t.Fatalf("got %d chunks, want a split", len(chunks))
+	}
+	for _, c := range chunks {
+		if c.Text != "" && !strings.HasSuffix(c.Text, ";") {
+			t.Errorf("chunk does not end on a statement boundary: %q", c.Text)
+		}
 	}
 }
 
@@ -171,7 +196,7 @@ func TestTriagePrepareRedactsBeforePreview(t *testing.T) {
 		t.Fatalf("%d previews for %d chunks", len(con.Chunks), len(chunks))
 	}
 	for i, ch := range chunks {
-		if strings.Contains(ch.Text, "REALKEY") || strings.Contains(ch.Text, "sk-proj") {
+		if strings.Contains(ch.Text, "demo-fixture") || strings.Contains(ch.Text, "sk-proj") {
 			t.Fatalf("chunk %d still holds the raw key: %q", i, ch.Text)
 		}
 		preview := con.Chunks[i]
@@ -259,7 +284,7 @@ func TestTriageNeverSendsRawSecret(t *testing.T) {
 		t.Fatalf("model called %d times, want 1", fake.calls)
 	}
 	body := fake.body()
-	for _, secret := range []string{"REALKEY", "sk-proj"} {
+	for _, secret := range []string{"demo-fixture", "sk-proj"} {
 		if strings.Contains(body, secret) {
 			t.Fatalf("request body leaked %q:\n%s", secret, body)
 		}

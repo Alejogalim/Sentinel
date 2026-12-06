@@ -11,6 +11,17 @@ import (
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 )
 
+// mustMigrationNames lists the embedded migrations, so a version assertion never
+// needs editing when one is added.
+func mustMigrationNames(t *testing.T) []string {
+	t.Helper()
+	names, err := migrationNames()
+	if err != nil {
+		t.Fatalf("migrationNames: %v", err)
+	}
+	return names
+}
+
 func userVersion(t *testing.T, s *Store) int {
 	t.Helper()
 	var v int

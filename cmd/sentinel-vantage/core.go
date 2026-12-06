@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -17,13 +18,17 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/maze"
+	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
+	"github.com/Alejogalim/sentinel/internal/witness"
 )
 
 // version is reported by the core health endpoint.
@@ -35,9 +40,10 @@ const defaultCoreAddr = "127.0.0.1:7710"
 // defaultPerimeterAdmin is where the Perimeter admin API listens when $SENTINEL_PERIMETER_ADMIN is unset.
 const defaultPerimeterAdmin = "http://127.0.0.1:7701"
 
-// allowedOrigins are the exact browser origins that may call the core API.
-// Dev origins are listed under both "localhost" and "127.0.0.1" because WKWebView
-// and Chromium disagree about which one the window's origin uses on the same port.
+// allowedOrigins are the browser origins that may call the core API. Loopback
+// origins are additionally allowed by allowOrigin below, because WKWebView and
+// Chromium disagree about whether the window's origin is "localhost" or
+// "127.0.0.1" on the same port.
 var allowedOrigins = map[string]bool{
 	"wails://wails":                true,
 	"http://wails.localhost":       true,
@@ -51,7 +57,10 @@ var allowedOrigins = map[string]bool{
 }
 
 // perimeterProxy reversely proxies /api/perimeter/ to the Perimeter admin API, $SENTINEL_PERIMETER_ADMIN (default "http://127.0.0.1:7701"), stripping the prefix.
-func perimeterProxy() http.Handler {
+// perimeterAdmin is the Perimeter admin base URL, $SENTINEL_PERIMETER_ADMIN or the
+// default. Both the reverse proxy and the internal GETs below resolve it here, so
+// they can never disagree about which Perimeter they talk to.
+func perimeterAdmin() *url.URL {
 	raw := strings.TrimSpace(os.Getenv("SENTINEL_PERIMETER_ADMIN"))
 	if raw == "" {
 		raw = defaultPerimeterAdmin
@@ -60,6 +69,31 @@ func perimeterProxy() http.Handler {
 	if err != nil || target.Scheme == "" || target.Host == "" {
 		target, _ = url.Parse(defaultPerimeterAdmin)
 	}
+	return target
+}
+
+// perimeterGet fetches one admin path and decodes its JSON. The core uses it for
+// the few numbers it relays rather than proxies (Maze's absorbed count).
+func perimeterGet(ctx context.Context, path string, v any) error {
+	u := *perimeterAdmin()
+	u.Path = path
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return err
+	}
+	res, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("perimeter: %s: %w", path, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("perimeter: %s: %s", path, res.Status)
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(v)
+}
+
+func perimeterProxy() http.Handler {
+	target := perimeterAdmin()
 	return &httputil.ReverseProxy{
 		FlushInterval: -1, // stream SSE bodies through immediately
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -77,8 +111,10 @@ func perimeterProxy() http.Handler {
 	}
 }
 
-// coreHandler builds the API routes. It is separate from startCore so a test
-// can drive the real routes without opening a socket.
+// startCore serves the Vantage core API and the built UI on $SENTINEL_CORE_ADDR (default "127.0.0.1:7710"). It returns once listening; serve errors are logged.
+// coreHandler builds the core API router: every route below, plus the built UI
+// for anything else. It takes its dependencies so tests can build one around a
+// temporary store and a discarded event bus.
 func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +196,155 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		events.ServeSSE(w, r, bus)
 	})
 
+	// ---- Settings ----
+	// One install, one AI configuration. The row lives in the store so a scan and
+	// the settings screen cannot disagree; with no row the SENTINEL_AI_* env the
+	// app has always used stays in charge, which is why existing demos keep
+	// working untouched.
+
+	// loadAISettings is the single decision point: stored row, else environment.
+	loadAISettings := func(ctx context.Context) (store.AISettings, error) {
+		stored, found, err := st.LoadAISettings(ctx)
+		if err != nil {
+			return store.AISettings{}, err
+		}
+		return resolveAISettings(stored, found), nil
+	}
+
+	// renderSettings is the GET and PUT body. It reloads instead of echoing the
+	// request so the UI always sees what the store now holds, including a key
+	// that was kept rather than replaced.
+	renderSettings := func(ctx context.Context) (settingsResponse, error) {
+		set, err := loadAISettings(ctx)
+		if err != nil {
+			return settingsResponse{}, err
+		}
+		return settingsResponse{AI: viewOfSettings(set), Ollama: probeOllama(ctx)}, nil
+	}
+
+	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		view, err := renderSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+
+	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+		var body settingsRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		current, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		next, err := validatedSettings(current, body.AI)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := st.SaveAISettings(r.Context(), next); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		view, err := renderSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+
+	// ---- Overclock ----
+	// Activation is checked here, with the public key compiled into this build
+	// and the local clock. There is no network call, ever: the app has to keep
+	// working with the laptop offline, which is most of why a licence is a
+	// signature instead of a server check.
+
+	// licenseStatus reads what the license row says and describes it at now.
+	// Free is the absence of a row, not an error.
+	licenseStatus := func(ctx context.Context, now time.Time) (overclock.Status, error) {
+		token, claims, found, err := st.LoadLicense(ctx)
+		if err != nil {
+			return overclock.Status{}, err
+		}
+		if !found {
+			return overclock.Describe(overclock.Claims{Plan: overclock.PlanFree}, now), nil
+		}
+		// The row is a cache, not the source of truth: describe what the signed
+		// token says. An expired token keeps its stored claims so Describe can
+		// show the date and lock the features; anything else that does not
+		// verify (a hand-edited row, a token from another product) degrades to
+		// Free rather than unlocking gated features.
+		verified, err := overclock.Verify(overclock.PublicKey, token, now)
+		switch {
+		case err == nil:
+			claims = verified
+		case errors.Is(err, overclock.ErrExpired):
+			// keep claims; Describe reports them as expired
+		default:
+			claims = overclock.Claims{Plan: overclock.PlanFree}
+		}
+		return overclock.Describe(claims, now), nil
+	}
+
+	mux.HandleFunc("GET /api/license", func(w http.ResponseWriter, r *http.Request) {
+		status, err := licenseStatus(r.Context(), time.Now())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	})
+
+	mux.HandleFunc("POST /api/license", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+		var body struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		token := strings.TrimSpace(body.Token)
+		if token == "" {
+			writeError(w, http.StatusBadRequest, errors.New("token is required"))
+			return
+		}
+		now := time.Now()
+		claims, err := overclock.Verify(overclock.PublicKey, token, now)
+		if err != nil {
+			// 422: the request is well formed, the licence is not acceptable.
+			// reason is a stable word (expired/signature/malformed/plan) so the
+			// activation screen never has to parse the prose.
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+				"error":  err.Error(),
+				"reason": licenseReason(err),
+			})
+			return
+		}
+		// One licence per install: SaveLicense replaces the old row, so pasting
+		// a new key is reactivation and not a second licence.
+		if err := st.SaveLicense(r.Context(), token, claims); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, overclock.Describe(claims, now))
+	})
+
+	mux.HandleFunc("DELETE /api/license", func(w http.ResponseWriter, r *http.Request) {
+		if err := st.ClearLicense(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, overclock.Describe(overclock.Claims{Plan: overclock.PlanFree}, time.Now()))
+	})
+
 	// Package self-hosting files; registered explicitly so it wins over the reverse proxy below.
 	mux.HandleFunc("POST /api/perimeter/package", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -208,57 +393,89 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		return app, true
 	}
 
-	mux.HandleFunc("POST /api/dragnet/consent", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			AppID int64 `json:"appId"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		app, ok := appByID(w, r, body.AppID)
-		if !ok {
-			return
-		}
+	// ---- Witness ----
+	// A snapshot is hashes + a digest + two external proofs. Nothing about the
+	// user's code leaves the machine.
 
-		// A preview is only worth showing when a scan could act on it: with no
-		// usable provider the scan stays rules-only, and a consent dialog would
-		// ask the user to approve bytes nothing would send.
-		provider, ok := aiProvider()
-		if !ok {
-			writeError(w, http.StatusConflict, errNoProvider)
-			return
-		}
+	// witnessView is the timeline row; the full bundle stays in the store.
+	type witnessView struct {
+		ID          int64    `json:"id"`
+		Digest      string   `json:"digest"`
+		Created     string   `json:"created"`
+		SubjectName string   `json:"subjectName"`
+		Kind        string   `json:"kind"`
+		FileCount   int      `json:"fileCount"`
+		TSA         bool     `json:"tsa"`
+		Rekor       bool     `json:"rekor"`
+		Warnings    []string `json:"warnings,omitempty"`
+	}
 
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-		defer cancel()
-		var (
-			consent dragnet.Consent
-			err     error
-		)
+	viewOf := func(id int64, b witness.Bundle, warnings []string) witnessView {
+		return witnessView{
+			ID:          id,
+			Digest:      b.Digest,
+			Created:     b.Created,
+			SubjectName: b.Subject.Name,
+			Kind:        b.Subject.Kind,
+			FileCount:   len(b.Subject.Files),
+			TSA:         b.TSA != nil,
+			Rekor:       b.Rekor != nil,
+			Warnings:    warnings,
+		}
+	}
+
+	// takeWitness snapshots the app and asks for both proofs. A failing proof is
+	// a warning, not a failure: an offline machine must still produce a bundle
+	// that says "FreeTSA pending" rather than refusing to witness anything.
+	takeWitness := func(ctx context.Context, app store.App) (witness.Bundle, []string, error) {
+		var subj witness.Subject
+		var err error
 		if app.Kind == "web" {
 			if strings.TrimSpace(app.URL) == "" {
-				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
-				return
+				return witness.Bundle{}, nil, errAppNoURL
 			}
-			consent, err = dragnet.PreviewURL(ctx, app.URL)
+			subj, err = witness.SnapshotURL(ctx, app.URL)
 		} else {
 			if strings.TrimSpace(app.Root) == "" {
-				writeError(w, http.StatusBadRequest, errors.New("app has no root"))
-				return
+				return witness.Bundle{}, nil, errAppNoRoot
 			}
-			consent, err = dragnet.PreviewFolder(ctx, app.Root)
+			subj, err = witness.SnapshotFolder(ctx, app.Root)
 		}
 		if err != nil {
-			writeError(w, http.StatusBadGateway, err)
-			return
+			return witness.Bundle{}, nil, err
 		}
-		// Preview functions never call a model, so they cannot know the
-		// provider; the core does, and this is the field that lets the screen
-		// skip a consent dialog that would mean nothing for a local model.
-		consent.Local = provider.Local
-		writeJSON(w, http.StatusOK, consent)
-	})
+
+		// Canaries come from Tripwire (L2). Until it lands the list is empty,
+		// which is honest: we have no marks to include yet.
+		b, err := witness.New(subj, nil, time.Now())
+		if err != nil {
+			return witness.Bundle{}, nil, err
+		}
+		var warnings []string
+		if tsa, err := witness.Stamp(ctx, b); err != nil {
+			warnings = append(warnings, "timestamp authority: "+err.Error())
+		} else {
+			b.TSA = &tsa
+		}
+		if rk, err := witness.Publish(ctx, b); err != nil {
+			warnings = append(warnings, "transparency log: "+err.Error())
+		} else {
+			b.Rekor = &rk
+		}
+		return b, warnings, nil
+	}
+
+	saveWitness := func(ctx context.Context, appID int64, b witness.Bundle, warnings []string) (witnessView, error) {
+		body, err := json.MarshalIndent(b, "", "  ")
+		if err != nil {
+			return witnessView{}, err
+		}
+		id, err := st.SaveWitness(ctx, appID, b.Digest, body)
+		if err != nil {
+			return witnessView{}, err
+		}
+		return viewOf(id, b, warnings), nil
+	}
 
 	mux.HandleFunc("POST /api/dragnet/scan", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -274,37 +491,31 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		if !ok {
 			return
 		}
-
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-		defer cancel()
-		opts := scanOptions(body.AI, body.Consent)
-		var rep dragnet.Report
-		var err error
-		if target.Kind == "web" {
-			if strings.TrimSpace(target.URL) == "" {
-				writeError(w, http.StatusBadRequest, errors.New("app has no url"))
-				return
-			}
-			rep, err = dragnet.ScanURLWith(ctx, target.URL, opts)
-		} else {
-			if strings.TrimSpace(target.Root) == "" {
-				writeError(w, http.StatusBadRequest, errors.New("app has no root"))
-				return
-			}
-			rep, err = dragnet.ScanFolderWith(ctx, target.Root, opts)
-		}
+		set, err := loadAISettings(r.Context())
 		if err != nil {
-			writeError(w, http.StatusBadGateway, err)
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), scanTimeout)
+		defer cancel()
+		rep, err := scanApp(ctx, target, scanOptions(body.AI, body.Consent, set))
+		if err != nil {
+			writeScanError(w, err)
 			return
 		}
 
 		// Persist before answering: the report the UI renders is the one the
 		// next request reads back, and it survives a restart.
-		// r.Context(), not the scan's: persisting is quick, and a report should
-		// not be dropped because the scan used up its own deadline.
 		if err := st.SaveReport(r.Context(), target.ID, rep); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
+		}
+
+		// Persist so a restart does not lose the scan, and so Lineup/Nightscope
+		// can read history without re-scanning.
+		if err := st.SaveFindings(r.Context(), target.ID, rep.Findings); err != nil {
+			log.Printf("dragnet: saving findings for %s: %v", target.Name, err)
 		}
 
 		// The shell watches this stream; a scan is a score event.
@@ -318,6 +529,105 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		})
 
 		writeJSON(w, http.StatusOK, rep)
+
+		// Auto-snapshot after every scan, in the background: FreeTSA and Rekor
+		// take seconds, and a scan should not wait for a proof to be filed. A
+		// failure is logged and shown in the Witness screen as a pending half.
+		go func(app store.App) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+			b, warnings, err := takeWitness(ctx, app)
+			if err != nil {
+				log.Printf("witness: auto-snapshot for %s failed: %v", app.Name, err)
+				return
+			}
+			if _, err := saveWitness(ctx, app.ID, b, warnings); err != nil {
+				log.Printf("witness: saving auto-snapshot for %s failed: %v", app.Name, err)
+			}
+		}(target)
+	})
+
+	mux.HandleFunc("GET /api/ai/status", func(w http.ResponseWriter, r *http.Request) {
+		set, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		p, configured := providerFromSettings(set)
+		if !configured {
+			// Nothing usable yet: name the client that is missing a key rather
+			// than an empty provider, so the AI screen can say what to fill in.
+			p = dragnet.ProviderFromEnv()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"configured": configured,
+			"local":      p.Local,
+			"provider":   p.Name,
+			"model":      p.Model,
+		})
+	})
+
+	// Consent runs the real scan with no provider attached, so the preview comes
+	// from the same bodies a scan prepares and nothing can leave the machine. The
+	// stored report is left alone: this answers "what would you send?", it is not
+	// a scan, and overwriting the last report would erase findings the UI shows.
+	mux.HandleFunc("POST /api/dragnet/consent", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := appByID(w, r, body.AppID)
+		if !ok {
+			return
+		}
+
+		// Local comes from the same provider decision a scan would make, so the UI
+		// can skip a preview exactly when a real scan would not need one.
+		set, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		p, usable := providerFromSettings(set)
+		if !usable {
+			// Nothing can run triage, so there is nothing to approve: the scan
+			// would be rules-only and a dialog would ask for consent to nothing.
+			writeError(w, http.StatusConflict, errNoProvider)
+			return
+		}
+		local := p.Local
+		var preview dragnet.Consent
+		opts := dragnet.Options{
+			Local: local,
+			Collect: func(c dragnet.Consent) {
+				preview.Chunks = append(preview.Chunks, c.Chunks...)
+				preview.Redactions += c.Redactions
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), scanTimeout)
+		defer cancel()
+		if _, err := scanApp(ctx, target, opts); err != nil {
+			writeScanError(w, err)
+			return
+		}
+
+		// Bodies are prepared one at a time, each numbering from 0; the preview
+		// reads as one list, so renumber in the order the scan collected them.
+		chunks := make([]dragnet.ConsentChunk, len(preview.Chunks))
+		for i, c := range preview.Chunks {
+			c.Index = i
+			chunks[i] = c
+		}
+		writeJSON(w, http.StatusOK, consentPreview{
+			Chunks:      chunks,
+			Redactions:  preview.Redactions,
+			Local:       local,
+			ChunksTotal: len(chunks),
+		})
 	})
 
 	mux.HandleFunc("GET /api/dragnet/report", func(w http.ResponseWriter, r *http.Request) {
@@ -332,50 +642,75 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return
 		}
 		if !ok {
-			writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
+			// After a restart the cache is empty but the scan is not: rebuild the
+			// report from the stored findings.
+			findings, err := st.ListFindings(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			if len(findings) == 0 {
+				writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
+				return
+			}
+			rep = dragnet.Report{Findings: findings, Score: dragnet.Score(findings)}
+			writeJSON(w, http.StatusOK, rep)
 			return
 		}
 		writeJSON(w, http.StatusOK, rep)
 	})
 
-	// fixTarget reads the body and resolves the app, the finding and the report
-	// it belongs to. A fix comes from the last scan of a folder app, never from
-	// a hand-typed id, so a stale id cannot patch an unrelated file.
-	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, dragnet.Report, fixBody, error) {
-		body := fixBody{}
+	// Fix preview and apply share this lookup: a fix always belongs to a finding
+	// from the last scan of a folder app, never to a hand-typed id.
+	fixTarget := func(w http.ResponseWriter, r *http.Request) (store.App, dragnet.Finding, bool, error) {
+		var body struct {
+			AppID     int64  `json:"appId"`
+			FindingID string `json:"findingId"`
+			Branch    bool   `json:"branch"`
+		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<15)).Decode(&body); err != nil {
-			return store.App{}, dragnet.Finding{}, dragnet.Report{}, body, badRequest{err}
+			return store.App{}, dragnet.Finding{}, false, err
 		}
-		a, err := st.GetApp(r.Context(), body.AppID)
+		apps, err := st.ListApps(r.Context())
 		if err != nil {
-			return store.App{}, dragnet.Finding{}, dragnet.Report{}, body, err
+			return store.App{}, dragnet.Finding{}, false, err
 		}
-		if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
-			return a, dragnet.Finding{}, dragnet.Report{}, body, badRequest{errors.New("only folder apps can be patched")}
-		}
-		rep, ok, err := st.LoadReport(r.Context(), a.ID)
-		if err != nil {
-			return a, dragnet.Finding{}, dragnet.Report{}, body, err
-		}
-		if !ok {
-			return a, dragnet.Finding{}, dragnet.Report{}, body, badRequest{errors.New("scan the app before fixing it")}
-		}
-		for _, f := range rep.Findings {
-			if f.ID != body.FindingID {
+		for _, a := range apps {
+			if a.ID != body.AppID {
 				continue
 			}
-			if !f.Autofix {
-				return a, f, rep, body, badRequest{errors.New("this finding has no automatic fix")}
+			if a.Kind != "desktop" || strings.TrimSpace(a.Root) == "" {
+				return a, dragnet.Finding{}, body.Branch, errors.New("only folder apps can be patched")
 			}
-			return a, f, rep, body, nil
+			rep, ok, err := st.LoadReport(r.Context(), a.ID)
+			if err != nil {
+				return store.App{}, dragnet.Finding{}, body.Branch, err
+			}
+			if !ok {
+				return a, dragnet.Finding{}, body.Branch, errors.New("scan the app before fixing it")
+			}
+			for _, f := range rep.Findings {
+				if f.ID == body.FindingID {
+					if !f.Autofix {
+						return a, f, body.Branch, errors.New("this finding has no automatic fix")
+					}
+					return a, f, body.Branch, nil
+				}
+			}
+			return a, dragnet.Finding{}, body.Branch, errors.New("unknown finding")
 		}
-		return a, dragnet.Finding{}, rep, body, badRequest{errors.New("unknown finding")}
+		return store.App{}, dragnet.Finding{}, body.Branch, errors.New("unknown app")
 	}
 
 	mux.HandleFunc("POST /api/dragnet/fix/preview", func(w http.ResponseWriter, r *http.Request) {
-		app, finding, rep, _, err := fixTarget(w, r)
+		app, finding, _, err := fixTarget(w, r)
 		if err != nil {
-			writeError(w, fixErrorStatus(err), err)
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		rep, _, err := st.LoadReport(r.Context(), app.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		fixes, err := dragnet.Suggest(app.Root, rep)
@@ -393,9 +728,14 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	})
 
 	mux.HandleFunc("POST /api/dragnet/fix/apply", func(w http.ResponseWriter, r *http.Request) {
-		app, finding, rep, body, err := fixTarget(w, r)
+		app, finding, branch, err := fixTarget(w, r)
 		if err != nil {
-			writeError(w, fixErrorStatus(err), err)
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		rep, _, err := st.LoadReport(r.Context(), app.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		fixes, err := dragnet.Suggest(app.Root, rep)
@@ -407,10 +747,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			if fx.FindingID != finding.ID {
 				continue
 			}
-			// With branch set the patch is committed on sentinel/fix-<id> and
-			// the user is left on the branch they were on, so review and undo
-			// are git's job rather than Sentinel's.
-			if body.Branch {
+			if branch {
 				branch, from, err := dragnet.ApplyOnBranch(app.Root, fx)
 				if err != nil {
 					writeError(w, http.StatusConflict, err)
@@ -430,6 +767,367 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		}
 		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
 	})
+	mux.HandleFunc("POST /api/witness/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := appByID(w, r, body.AppID)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+		defer cancel()
+		b, warnings, err := takeWitness(ctx, target)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		view, err := saveWitness(r.Context(), target.ID, b, warnings)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		bus.Publish(events.Event{
+			TS:      time.Now().UTC(),
+			Session: "witness",
+			Kind:    events.KindScore,
+			Path:    target.URL,
+			Reason:  fmt.Sprintf("witness: snapshot %d for %s (%s)", view.ID, target.Name, view.Digest[:12]),
+		})
+		writeJSON(w, http.StatusOK, view)
+	})
+
+	mux.HandleFunc("GET /api/witness/bundles", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		records, err := st.ListWitness(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		views := make([]witnessView, 0, len(records))
+		for _, rec := range records {
+			var b witness.Bundle
+			if err := json.Unmarshal(rec.Bundle, &b); err != nil {
+				continue // a bundle we cannot parse cannot be shown either
+			}
+			views = append(views, viewOf(rec.ID, b, nil))
+		}
+		writeJSON(w, http.StatusOK, views)
+	})
+
+	// witnessRecord finds one stored bundle for an app.
+	witnessRecord := func(r *http.Request, appID, bundleID int64) (witness.Bundle, store.WitnessRecord, error) {
+		records, err := st.ListWitness(r.Context(), appID)
+		if err != nil {
+			return witness.Bundle{}, store.WitnessRecord{}, err
+		}
+		for _, rec := range records {
+			if rec.ID != bundleID {
+				continue
+			}
+			var b witness.Bundle
+			if err := json.Unmarshal(rec.Bundle, &b); err != nil {
+				return witness.Bundle{}, rec, err
+			}
+			return b, rec, nil
+		}
+		return witness.Bundle{}, store.WitnessRecord{}, errors.New("unknown snapshot")
+	}
+
+	mux.HandleFunc("GET /api/witness/bundle", func(w http.ResponseWriter, r *http.Request) {
+		appID, err1 := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		bundleID, err2 := strconv.ParseInt(r.URL.Query().Get("bundleId"), 10, 64)
+		if err1 != nil || err2 != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId and bundleId are required"))
+			return
+		}
+		b, _, err := witnessRecord(r, appID, bundleID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, b)
+	})
+
+	mux.HandleFunc("POST /api/witness/verify", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID    int64 `json:"appId"`
+			BundleID int64 `json:"bundleId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := appByID(w, r, body.AppID)
+		if !ok {
+			return
+		}
+		b, _, err := witnessRecord(r, body.AppID, body.BundleID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		// Re-read the subject now: verification is about whether the app still
+		// matches what was witnessed, not whether the bundle parses.
+		var current witness.Subject
+		// The bundle records the SUBJECT kind ("url" | "folder"), which is not
+		// the app kind ("web" | "desktop"). Getting this wrong silently hashed
+		// the process working directory instead of the URL.
+		if b.Subject.Kind == "url" {
+			if strings.TrimSpace(target.URL) == "" {
+				writeError(w, http.StatusBadRequest, errAppNoURL)
+				return
+			}
+			current, err = witness.SnapshotURL(ctx, target.URL)
+		} else {
+			if strings.TrimSpace(target.Root) == "" {
+				writeError(w, http.StatusBadRequest, errAppNoRoot)
+				return
+			}
+			current, err = witness.SnapshotFolder(ctx, target.Root)
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, witness.Verify(ctx, b, current))
+	})
+
+	// ---- Maze ----
+	// A draft is linted, approved (signed), saved where Perimeter can load it,
+	// and then it is Perimeter's job to decide who sees it. The Vantage core
+	// never serves decoys to a browser: that would be the wrong door.
+	var (
+		mazeMu       sync.Mutex
+		mazeDrafts   = map[int64]maze.Bundle{}
+		mazeApproved = map[int64]maze.Bundle{}
+	)
+
+	const mazeLicense = "All rights reserved. Copyright the app owner. Cloning this application, or using it to train a model, is not permitted."
+
+	// mazeRoutes grounds decoys in the app's real route table: the endpoint map
+	// Dragnet found, plus the root page. Without a scan there is nothing honest
+	// to build on, so the caller gets a small generic set.
+	mazeRoutes := func(rep dragnet.Report) []maze.Route {
+		seen := map[string]bool{}
+		var out []maze.Route
+		for _, f := range rep.Findings {
+			if f.Category != dragnet.CatEndpoints {
+				continue
+			}
+			for _, part := range strings.Split(f.Evidence, ",") {
+				path := strings.TrimSpace(part)
+				if i := strings.Index(path, " (+"); i > 0 {
+					path = path[:i]
+				}
+				if !strings.HasPrefix(path, "/") || seen[path] || strings.Contains(path, "…") {
+					continue
+				}
+				seen[path] = true
+				out = append(out, maze.Route{Method: "GET", Path: path, Kind: maze.RouteAPI})
+			}
+		}
+		if len(out) == 0 {
+			out = append(out, maze.Route{Method: "GET", Path: "/api", Kind: maze.RouteAPI})
+		}
+		if !seen["/"] {
+			out = append(out, maze.Route{Method: "GET", Path: "/", Kind: maze.RoutePage})
+		}
+		return out
+	}
+
+	mux.HandleFunc("POST /api/maze/draft", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := appByID(w, r, body.AppID)
+		if !ok {
+			return
+		}
+
+		rep, _, err := st.LoadReport(r.Context(), target.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+
+		routes := mazeRoutes(rep)
+		canaries := maze.PlaceholderCanaries(target.Name, 6)
+
+		// Draft produces decoys; Build assembles the whole bundle (honest files,
+		// rotation, version). Keeping them separate is the package's design, so
+		// the caller must not forget the second step.
+		var decoys []maze.Decoy
+		draftProblems := []maze.Problem{}
+		// Drafting uses the same settings a scan would: a provider chosen in the
+		// settings screen must not be silently ignored here.
+		set, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if p, ok := providerFromSettings(set); ok {
+			b, err := maze.Draft(ctx, ai.New(p), target.Name, routes, canaries)
+			if err != nil {
+				decoys = maze.DraftFromTemplates(target.Name, routes, canaries).Decoys
+				draftProblems = append(draftProblems, maze.Problem{
+					Field: "ai", Rule: "ai-unavailable", Severity: maze.SeverityWarn,
+					Detail: "AI drafting failed (" + err.Error() + "); this draft came from templates.",
+				})
+			} else {
+				decoys = b.Decoys
+			}
+		} else {
+			decoys = maze.DraftFromTemplates(target.Name, routes, canaries).Decoys
+		}
+		draft := maze.Build(target.Name, routes, decoys, mazeLicense, time.Now())
+
+		problems := append(draftProblems, maze.Lint(draft)...)
+		mazeMu.Lock()
+		mazeDrafts[target.ID] = draft
+		mazeMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"bundle": draft, "problems": problems})
+	})
+
+	mux.HandleFunc("POST /api/maze/approve", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := appByID(w, r, body.AppID)
+		if !ok {
+			return
+		}
+
+		mazeMu.Lock()
+		draft, has := mazeDrafts[target.ID]
+		mazeMu.Unlock()
+		if !has {
+			writeError(w, http.StatusBadRequest, errors.New("generate a draft first"))
+			return
+		}
+
+		key, err := maze.LoadOrCreateKey()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		// ApproveChecked lints and refuses to sign; the enforcement lives in the
+		// package so no caller (including this one) can forget it.
+		approved, problems, err := maze.ApproveChecked(draft, key)
+		if errors.Is(err, maze.ErrBlocked) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"approved": false,
+				"problems": problems,
+				"error":    "the draft has blocking problems and was not signed",
+			})
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		// Save where Perimeter can load it; the path is stable per app.
+		dir := filepath.Join(filepath.Dir(maze.KeyPath()), "maze")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		path := filepath.Join(dir, target.Name+".bundle.json")
+		if err := maze.Save(path, approved); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		// Perimeter verifies the signature before serving a decoy; it needs the
+		// public half next to the bundle.
+		pubPath := filepath.Join(dir, target.Name+".bundle.pub.pem")
+		if err := os.WriteFile(pubPath, maze.PublicKeyPEM(key), 0o644); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+
+		mazeMu.Lock()
+		mazeApproved[target.ID] = approved
+		mazeMu.Unlock()
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"approved": true,
+			"bundle":   approved,
+			"problems": []maze.Problem{},
+			"path":     path,
+		})
+	})
+
+	mux.HandleFunc("GET /api/maze/bundle", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		mazeMu.Lock()
+		b, ok := mazeApproved[id]
+		mazeMu.Unlock()
+		if !ok {
+			writeError(w, http.StatusNotFound, errors.New("no approved maze bundle for this app"))
+			return
+		}
+		writeJSON(w, http.StatusOK, b)
+	})
+
+	mux.HandleFunc("GET /api/maze/stats", func(w http.ResponseWriter, r *http.Request) {
+		// Decoys are served by Perimeter, not by this core, so the only honest
+		// absorbed count is Perimeter's own: relay /sessions and project the one
+		// field the Maze screen shows. No Perimeter means no counter, never a 0.
+		var snap struct {
+			Absorbed int `json:"absorbed"`
+			Sessions []struct {
+				Risk  float64 `json:"risk"`
+				Level int     `json:"level"`
+			} `json:"sessions"`
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := perimeterGet(ctx, "/sessions", &snap); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		// The core has no per-app split: Perimeter sees one gateway. Report the
+		// aggregate and let the screen say what it measures.
+		agents := 0
+		for _, sess := range snap.Sessions {
+			if sess.Level >= 1 {
+				agents++
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"decoyHits":     snap.Absorbed,
+			"agentRequests": agents,
+			"humanRequests": len(snap.Sessions) - agents,
+		})
+	})
+
 	mux.Handle("/", uiHandler{ui: ui})
 
 	return mux
@@ -480,6 +1178,346 @@ func allowOrigin(origin string) bool {
 		return false // no Origin header: not a cross-origin call this guards
 	}
 	return allowedOrigins[origin]
+}
+
+// ollamaDefaultModel is the model dragnet's env default uses, repeated here so a
+// settings row with no model behaves like SENTINEL_AI_PROVIDER=ollama alone.
+const ollamaDefaultModel = "qwen2.5:3b"
+
+// The Ollama probe asks whatever serves $OLLAMA_URL, with a timeout short enough
+// that a settings screen never waits on it: the app has to open on a machine that
+// has never installed Ollama.
+const (
+	defaultOllamaURL   = "http://localhost:11434"
+	ollamaProbeTimeout = 1500 * time.Millisecond
+)
+
+// ollamaClient is separate from ai's shared client: a probe is a courtesy, and a
+// 120s timeout would hang the whole settings reply on a filtered port.
+var ollamaClient = &http.Client{Timeout: ollamaProbeTimeout}
+
+// ollamaStatus is the "can I use a local model?" half of GET /api/settings.
+type ollamaStatus struct {
+	Detected bool     `json:"detected"`
+	Models   []string `json:"models"`
+}
+
+// aiSettingsView is the AI half of GET /api/settings. It exists so the key can
+// never be serialised by accident: the store struct has no JSON tags and this
+// view has no key field, only hasKey.
+type aiSettingsView struct {
+	Provider       string `json:"provider"`
+	BaseURL        string `json:"baseURL"`
+	Model          string `json:"model"`
+	VisionModel    string `json:"visionModel"`
+	ConsentPreview bool   `json:"consentPreview"`
+	HasKey         bool   `json:"hasKey"`
+}
+
+// settingsResponse is the whole GET/PUT /api/settings body.
+type settingsResponse struct {
+	AI     aiSettingsView `json:"ai"`
+	Ollama ollamaStatus   `json:"ollama"`
+}
+
+// settingsRequest is the PUT body: {"ai":{...}}.
+type settingsRequest struct {
+	AI aiSettingsPatch `json:"ai"`
+}
+
+// aiSettingsPatch is the writable half of the settings screen. ConsentPreview is
+// a pointer so a client that omits it keeps the stored choice instead of silently
+// turning cloud previews off.
+type aiSettingsPatch struct {
+	Provider       string `json:"provider"`
+	BaseURL        string `json:"baseURL"`
+	APIKey         string `json:"apiKey"`
+	Model          string `json:"model"`
+	VisionModel    string `json:"visionModel"`
+	ConsentPreview *bool  `json:"consentPreview"`
+}
+
+// aiSettingsFromEnv derives the settings a scan used before this feature
+// existed: cloud when SENTINEL_AI_KEY is set, ollama when
+// SENTINEL_AI_PROVIDER=ollama, otherwise nothing configured. It reads through
+// dragnet.ProviderFromEnv so the settings screen cannot promise a provider a scan
+// would not use.
+func aiSettingsFromEnv() store.AISettings {
+	p := dragnet.ProviderFromEnv()
+	set := store.AISettings{ConsentPreview: true}
+	switch {
+	case p.Local:
+		set.Provider = store.AIProviderOllama
+		set.Model = p.Model
+	case p.APIKey != "":
+		set.Provider = store.AIProviderCloud
+		set.BaseURL = p.BaseURL
+		set.Model = p.Model
+		set.VisionModel = strings.TrimSpace(os.Getenv("SENTINEL_AI_VISION_MODEL"))
+	}
+	return set
+}
+
+// resolveAISettings decides what both a scan and the settings screen believe: a
+// stored row wins outright, and with no row the environment is the truth. It is
+// one function so the two answers can never drift apart.
+func resolveAISettings(stored store.AISettings, found bool) store.AISettings {
+	if found {
+		return normalizeAISettings(stored)
+	}
+	return normalizeAISettings(aiSettingsFromEnv())
+}
+
+// normalizeAISettings fills in the defaults the client would actually use, so the
+// form shows the endpoint and model a scan will call instead of empty fields whose
+// meaning the user has to guess.
+func normalizeAISettings(set store.AISettings) store.AISettings {
+	switch set.Provider {
+	case store.AIProviderCloud:
+		cloud := ai.SentinelCloud() // carries the same env defaults the client applies
+		if set.BaseURL == "" {
+			set.BaseURL = cloud.BaseURL
+		}
+		if set.Model == "" {
+			set.Model = cloud.Model
+		}
+		if set.VisionModel == "" {
+			set.VisionModel = strings.TrimSpace(os.Getenv("SENTINEL_AI_VISION_MODEL"))
+		}
+	case store.AIProviderOllama:
+		if set.Model == "" {
+			set.Model = ollamaDefaultModel
+		}
+		if set.BaseURL == "" {
+			set.BaseURL = ai.Ollama(set.Model).BaseURL
+		}
+	case store.AIProviderBYO:
+		// Nothing to default: PUT validation requires both the endpoint and the
+		// model, so an empty one here means a hand-edited row, which simply does
+		// not run.
+	}
+	return set
+}
+
+// providerFromSettings turns settings into the client a scan would call, and
+// reports whether there is a usable one. A local model needs nothing; a hosted
+// provider without a key cannot run.
+func providerFromSettings(set store.AISettings) (ai.Provider, bool) {
+	switch set.Provider {
+	case store.AIProviderCloud:
+		key := effectiveKey(set)
+		if key == "" {
+			return ai.Provider{}, false
+		}
+		return ai.Provider{Name: "Sentinel Cloud", BaseURL: set.BaseURL, Model: set.Model, APIKey: key}, true
+	case store.AIProviderBYO:
+		if set.BaseURL == "" || set.Model == "" {
+			return ai.Provider{}, false
+		}
+		return ai.BYO(set.BaseURL, effectiveKey(set), set.Model), true
+	case store.AIProviderOllama:
+		p := ai.Ollama(set.Model)
+		if set.BaseURL != "" {
+			p.BaseURL = set.BaseURL
+		}
+		return p, true
+	}
+	return ai.Provider{}, false
+}
+
+// effectiveKey is the key a call would send, and the only thing hasKey exposes.
+// Only the cloud preset falls back to the env key; a BYO endpoint without one
+// may be a local server, and it must never be handed the Sentinel Cloud key by
+// accident.
+func effectiveKey(set store.AISettings) string {
+	if k := strings.TrimSpace(set.APIKey); k != "" {
+		return k
+	}
+	if set.Provider == store.AIProviderCloud {
+		return strings.TrimSpace(os.Getenv("SENTINEL_AI_KEY"))
+	}
+	return ""
+}
+
+// viewOfSettings renders resolved settings for the wire. hasKey is everything the
+// UI learns about the key; the key itself never leaves the machine.
+func viewOfSettings(set store.AISettings) aiSettingsView {
+	return aiSettingsView{
+		Provider:       set.Provider,
+		BaseURL:        set.BaseURL,
+		Model:          set.Model,
+		VisionModel:    set.VisionModel,
+		ConsentPreview: set.ConsentPreview,
+		HasKey:         effectiveKey(set) != "",
+	}
+}
+
+// validatedSettings applies patch to current and checks the result could work.
+// The error text is shown to the user as-is, so each one is a sentence naming the
+// field that has to change.
+func validatedSettings(current store.AISettings, patch aiSettingsPatch) (store.AISettings, error) {
+	next := store.AISettings{
+		Provider:       strings.TrimSpace(patch.Provider),
+		BaseURL:        strings.TrimSpace(patch.BaseURL),
+		APIKey:         strings.TrimSpace(patch.APIKey),
+		Model:          strings.TrimSpace(patch.Model),
+		VisionModel:    strings.TrimSpace(patch.VisionModel),
+		ConsentPreview: current.ConsentPreview,
+	}
+	if patch.ConsentPreview != nil {
+		next.ConsentPreview = *patch.ConsentPreview
+	}
+	if next.APIKey == "" {
+		// Empty means "keep the stored key" (the UI never sees it). Merging here
+		// as well as in the store keeps validation and the saved row in agreement.
+		next.APIKey = current.APIKey
+	}
+
+	switch next.Provider {
+	case store.AIProviderCloud:
+		// The key may already be stored or come from the environment, so an empty
+		// field is not "no key".
+		if effectiveKey(next) == "" {
+			return store.AISettings{}, errors.New("cloud needs an API key: paste one in, or set SENTINEL_AI_KEY")
+		}
+	case store.AIProviderBYO:
+		if next.BaseURL == "" {
+			return store.AISettings{}, errors.New("byo needs a baseURL, for example https://api.example.com/v1")
+		}
+		if next.Model == "" {
+			return store.AISettings{}, errors.New("byo needs a model name, for example gpt-4o-mini")
+		}
+	case store.AIProviderOllama:
+		// A local model needs no key: that is the point of running one.
+	default:
+		return store.AISettings{}, fmt.Errorf("provider must be cloud, byo or ollama, got %q", next.Provider)
+	}
+	return normalizeAISettings(next), nil
+}
+
+// probeOllama reports whether a local Ollama answers and which models it serves.
+// A failed probe is "not detected", never an endpoint error: a missing local
+// model is a normal install, not a broken request.
+func probeOllama(ctx context.Context) ollamaStatus {
+	out := ollamaStatus{Models: []string{}} // never null: the UI maps over it
+
+	base := strings.TrimSpace(os.Getenv("OLLAMA_URL"))
+	if base == "" {
+		base = defaultOllamaURL
+	}
+	ctx, cancel := context.WithTimeout(ctx, ollamaProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/tags", nil)
+	if err != nil {
+		return out
+	}
+	res, err := ollamaClient.Do(req)
+	if err != nil {
+		return out
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return out
+	}
+
+	var tags struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	// A local server is trusted, but a cap keeps a stuck stream from filling
+	// memory on a machine that is already short of it.
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&tags); err != nil {
+		return out
+	}
+	for _, m := range tags.Models {
+		if name := strings.TrimSpace(m.Name); name != "" {
+			out.Models = append(out.Models, name)
+		}
+	}
+	out.Detected = true
+	return out
+}
+
+// scanOptions decides whether a scan may use a model. Cloud providers are used
+// only when the request carries consent and the install still previews cloud
+// calls (consent_preview); a local provider needs none. With nothing configured
+// the scan stays rules-only, which is the default.
+func scanOptions(want, consent bool, set store.AISettings) dragnet.Options {
+	if !want {
+		return dragnet.Options{}
+	}
+	p, ok := providerFromSettings(set)
+	if !ok {
+		return dragnet.Options{}
+	}
+	// Local and Consent come from one provider decision, so /api/ai/status, the
+	// consent preview and the scan itself can never disagree about them. The
+	// preview setting can only withhold consent, never add it.
+	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: p.Local || (consent && set.ConsentPreview)}
+}
+
+// scanTimeout bounds one scan, whether counted from the HTTP request or from the
+// consent preview that runs the same scan without a provider.
+const scanTimeout = 2 * time.Minute
+
+// scanApp runs one Dragnet scan of app, choosing the mode from its kind.
+func scanApp(ctx context.Context, app store.App, opts dragnet.Options) (dragnet.Report, error) {
+	if app.Kind == "web" {
+		if strings.TrimSpace(app.URL) == "" {
+			return dragnet.Report{}, errAppNoURL
+		}
+		return dragnet.ScanURLWith(ctx, app.URL, opts)
+	}
+	if strings.TrimSpace(app.Root) == "" {
+		return dragnet.Report{}, errAppNoRoot
+	}
+	return dragnet.ScanFolderWith(ctx, app.Root, opts)
+}
+
+// The app is misconfigured when the scan has no target: that is the caller's
+// problem (400), not a failing upstream (502).
+var (
+	errAppNoURL  = errors.New("app has no url")
+	errAppNoRoot = errors.New("app has no root")
+)
+
+// writeScanError answers a failed scan with the status its cause deserves.
+func writeScanError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errAppNoURL) || errors.Is(err, errAppNoRoot) {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	writeError(w, http.StatusBadGateway, err)
+}
+
+// licenseReason turns a Verify error into the word the activation screen shows.
+// The UI branches on this instead of on prose, so the messages stay editable.
+func licenseReason(err error) string {
+	switch {
+	case errors.Is(err, overclock.ErrExpired):
+		return "expired"
+	case errors.Is(err, overclock.ErrSignature):
+		return "signature"
+	case errors.Is(err, overclock.ErrMalformed):
+		return "malformed"
+	case errors.Is(err, overclock.ErrPlan):
+		return "plan"
+	default:
+		return "invalid"
+	}
+}
+
+// consentPreview is what POST /api/dragnet/consent returns: the redacted chunks
+// a cloud call would carry, in the order the scan prepared them. ChunksTotal is
+// stated separately so a future cap on the preview cannot make the UI claim the
+// call is smaller than it is.
+type consentPreview struct {
+	Chunks      []dragnet.ConsentChunk `json:"chunks"`
+	Redactions  int                    `json:"redactions"`
+	Local       bool                   `json:"local"`
+	ChunksTotal int                    `json:"chunksTotal"`
 }
 
 // errUnknownApp is the one message every route gives for an id that names no
@@ -536,39 +1574,6 @@ func fixErrorStatus(err error) int {
 // it. It is a 409: the core is fine, the configuration is missing.
 var errNoProvider = errors.New("no AI provider configured")
 
-// aiProvider is the one place the provider is chosen, so a consent preview and
-// the scan it precedes can never disagree about which model will run (or that
-// none will). ok is false when nothing is usable: with no provider the scan
-// stays rules-only, which is the default.
-func aiProvider() (ai.Provider, bool) {
-	if os.Getenv("SENTINEL_AI_PROVIDER") == "ollama" {
-		model := os.Getenv("SENTINEL_AI_MODEL")
-		if model == "" {
-			model = "qwen2.5:3b"
-		}
-		return ai.Ollama(model), true
-	}
-	p := ai.SentinelCloud()
-	if strings.TrimSpace(p.APIKey) == "" {
-		return ai.Provider{}, false
-	}
-	return p, true
-}
-
-// scanOptions decides whether a scan may use a model. Cloud providers are used
-// only when the request carries consent; a local provider needs none. With no
-// provider configured the scan stays rules-only.
-func scanOptions(want, consent bool) dragnet.Options {
-	if !want {
-		return dragnet.Options{}
-	}
-	p, ok := aiProvider()
-	if !ok {
-		return dragnet.Options{}
-	}
-	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: consent}
-}
-
 // guard rejects DNS-rebinding hosts, then adds the CORS headers allowed origins
 // need and answers their preflights.
 func guard(port string, next http.Handler) http.Handler {
@@ -585,7 +1590,7 @@ func guard(port string, next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type")
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -593,9 +1598,6 @@ func guard(port string, next http.Handler) http.Handler {
 		}
 		// Writes must be JSON: a cross-site form POST (text/plain, no preflight)
 		// can't set this header, so no page on the web can trigger a write.
-		// DELETE carries no body, so it has no content type to check; the Origin
-		// and Host guards above are what protect it, and the browser can only
-		// send it after a preflight this core answers to allowed origins only.
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch:
 			if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
