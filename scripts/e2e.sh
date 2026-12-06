@@ -253,6 +253,20 @@ section "T2 — Witness"
 wtq_id=$(app_id "Tradequote")
 bundles=$(get "$CORE/api/witness/bundles?appId=${wtq_id:-0}" 10)
 nb=$(int "$(printf '%s' "$bundles" | jq 'length' 2>/dev/null)")
+# A fresh database has no snapshots. Take one rather than failing the audit on
+# state: the check is "snapshot + verify works", not "somebody ran this before".
+if [ "$nb" -eq 0 ] && [ -n "${wtq_id:-}" ]; then
+	note "T2 no snapshot yet for appId=$wtq_id; taking one (FreeTSA + Rekor, a few seconds)"
+	curl -s -m 60 -X POST "$CORE/api/witness/snapshot" -H 'Content-Type: application/json' \
+		-d "{\"appId\":$wtq_id}" >/dev/null || true
+	bundles=$(get "$CORE/api/witness/bundles?appId=$wtq_id" 10)
+	nb=$(int "$(printf '%s' "$bundles" | jq 'length' 2>/dev/null)")
+	bid=$(printf '%s' "$bundles" | jq -r '.[0].id // empty' 2>/dev/null)
+	bdig=$(printf '%s' "$bundles" | jq -r '.[0].digest // empty' 2>/dev/null)
+	bwhen=$(printf '%s' "$bundles" | jq -r '.[0].created // empty' 2>/dev/null)
+	tsa_flag=$(printf '%s' "$bundles" | jq -r '.[0].tsa // false' 2>/dev/null)
+	rekor_flag=$(printf '%s' "$bundles" | jq -r '.[0].rekor // false' 2>/dev/null)
+fi
 bid=$(printf '%s' "$bundles" | jq -r '.[0].id // empty' 2>/dev/null)
 bdig=$(printf '%s' "$bundles" | jq -r '.[0].digest // empty' 2>/dev/null)
 bwhen=$(printf '%s' "$bundles" | jq -r '.[0].created // empty' 2>/dev/null)

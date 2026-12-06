@@ -1450,6 +1450,15 @@ func (c *streamCounter) Close() error {
 // withheld replaces a data response the caller may not have with an empty 429.
 func withheld(resp *http.Response) {
 	const msg = "slow down\n"
+	// Release the upstream before swapping its body. Without this the origin keeps
+	// writing a response nobody reads: the connection leaks in production, and in
+	// tests the server's Close waits for that handler forever. A bounded drain lets
+	// the transport reuse the connection when the body was small; closing aborts it
+	// when it was not.
+	if resp.Body != nil {
+		_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
+		_ = resp.Body.Close()
+	}
 	resp.StatusCode = http.StatusTooManyRequests
 	resp.Status = "429 Too Many Requests"
 	resp.Header = http.Header{
