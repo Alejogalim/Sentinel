@@ -31,7 +31,7 @@ export function Dialog({
     const timer = window.setTimeout(() => {
       setMounted(false)
       setClosing(false)
-    }, 120)
+    }, 280)
     return () => window.clearTimeout(timer)
   }, [open, mounted])
 
@@ -54,8 +54,8 @@ export function DialogContent({
       <DialogPrimitive.Overlay
         data-dialog-motion
         className={cn(
-          'fixed inset-0 z-40 bg-void/80 [animation:dialog-overlay-in_140ms_ease-out]',
-          'transition-opacity duration-100 ease-out',
+          'fixed inset-0 z-40 bg-void/80 [animation:dialog-overlay-in_180ms_ease-out]',
+          'transition-opacity duration-[180ms] ease-out',
           closing && 'pointer-events-none opacity-0',
         )}
       />
@@ -64,9 +64,9 @@ export function DialogContent({
         className={cn(
           'fixed left-1/2 top-1/2 z-50 w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2',
           'rounded-[10px] bg-basalt p-6 shadow-[0_24px_80px_rgba(0,0,0,0.55)]',
-          '[animation:dialog-panel-in_160ms_cubic-bezier(0.16,1,0.3,1)]',
-          'transition-[opacity,scale] duration-[120ms] ease-out',
-          closing && 'pointer-events-none scale-[0.98] opacity-0 [animation:none]',
+          '[animation:dialog-panel-in_240ms_cubic-bezier(0.22,1,0.36,1)]',
+          'transition-[opacity,scale,transform] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
+          closing && 'pointer-events-none scale-[0.96] opacity-0 [transform:translateY(6px)] [animation:none]',
           className,
         )}
         {...props}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   API,
   getJSON,
@@ -10,7 +10,10 @@ import {
   type SentinelEvent,
 } from '../api'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
+import { ChevronDown } from 'lucide-react'
 import { Badge } from '../components/ui/badge'
+import { Button } from '../components/ui/button'
+import { Card } from '../components/ui/card'
 import { cn } from '../lib/utils'
 
 // LEVEL_LABELS names the ladder levels, index = level.
@@ -37,6 +40,42 @@ const FEED_KINDS: Record<string, true> = {
 function bundleName(path: string): string {
   const base = path.split('/').pop() ?? path
   return base.replace(/\.bundle\.json$/i, '')
+}
+
+/** Level → dot colour, shared by group headers and session rows. */
+function levelDot(level: number): string {
+  return level >= 3
+    ? 'bg-ember'
+    : level === 2
+      ? 'bg-ember/70'
+      : level === 1
+        ? 'bg-gold'
+        : 'bg-ash/50'
+}
+
+/** A 0–1 risk as a thin meter. */
+function RiskBar({ value, alert, className }: { value: number; alert: boolean; className?: string }) {
+  const pct = Math.min(Math.max(value, 0), 1) * 100
+  return (
+    <span aria-hidden className={cn('block h-1 shrink-0 overflow-hidden bg-seam/70', className)}>
+      <span
+        className={cn('block h-full', alert ? 'bg-ember' : 'bg-gold')}
+        style={{ width: `${pct}%` }}
+      />
+    </span>
+  )
+}
+
+/** Compact "how long ago" for a session row. */
+function ago(iso: string): string {
+  const ms = Date.now() - new Date(iso).getTime()
+  if (!Number.isFinite(ms)) return '—'
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m}m`
+  const h = Math.round(m / 60)
+  return `${h}h`
 }
 
 // clampLevel folds an out-of-range level into 0..3.
@@ -73,57 +112,105 @@ function fastestDetection(sessions: PerimeterSession[]): number | null {
 function WatchRing({ alert }: { alert: boolean }) {
   return (
     <svg
-      className={cn('size-24 shrink-0', alert && 'watch-ring-alert')}
-      width="96"
-      height="96"
+      className={cn('size-28 shrink-0', alert && 'watch-ring-alert')}
+      width="112"
+      height="112"
       viewBox="0 0 96 96"
       role="img"
       aria-label={alert ? 'Agents detected' : 'Watching for agents'}
     >
+      <defs>
+        <radialGradient id="watch-sweep-gradient" cx="48" cy="48" r="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.12" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.55" />
+        </radialGradient>
+      </defs>
+
+      {/* Rim, range rings */}
       <circle
         className={cn('fill-none stroke-[1.5]', alert ? 'stroke-ember' : 'stroke-seam')}
         cx="48"
         cy="48"
         r="44"
       />
-      <defs>
-        <radialGradient id="watch-sweep-gradient" cx="48" cy="48" r="42" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.04" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0.22" />
-        </radialGradient>
-      </defs>
-      <circle className="fill-none stroke-raised stroke-1" cx="48" cy="48" r="34" />
-      <g className={cn(alert ? 'stroke-ember' : 'stroke-gold-deep')} strokeWidth="1">
-        <line x1="48" y1="5" x2="48" y2="11" transform="rotate(0 48 48)" />
-        <line x1="48" y1="5" x2="48" y2="11" transform="rotate(90 48 48)" />
-        <line x1="48" y1="5" x2="48" y2="11" transform="rotate(180 48 48)" />
-        <line x1="48" y1="5" x2="48" y2="11" transform="rotate(270 48 48)" />
+      {[34, 24, 14].map((r) => (
+        <circle
+          key={r}
+          className={cn('fill-none stroke-1', alert ? 'stroke-ember/35' : 'stroke-seam/70')}
+          cx="48"
+          cy="48"
+          r={r}
+        />
+      ))}
+
+      {/* Crosshair spokes */}
+      <g className={cn(alert ? 'stroke-ember/40' : 'stroke-seam/80')} strokeWidth="0.75">
+        {[0, 45, 90, 135].map((deg) => (
+          <line
+            key={deg}
+            x1="4"
+            y1="48"
+            x2="92"
+            y2="48"
+            transform={`rotate(${deg} 48 48)`}
+          />
+        ))}
       </g>
+
+      {/* Rim graduations: 60 minor, every fifth longer */}
+      <g className={cn(alert ? 'stroke-ember/70' : 'stroke-gold-deep')} strokeWidth="1">
+        {Array.from({ length: 60 }).map((_, i) => (
+          <line
+            key={i}
+            x1="48"
+            y1="4"
+            x2="48"
+            y2={i % 5 === 0 ? '11' : '8'}
+            transform={`rotate(${i * 6} 48 48)`}
+          />
+        ))}
+      </g>
+
+      {/* Sweep */}
       <g className={cn('watch-sweep', alert ? 'text-ember' : 'text-gold')}>
-        <path fill="url(#watch-sweep-gradient)" d="M48 48 L48 6 A42 42 0 0 1 74 14 Z" />
+        <path fill="url(#watch-sweep-gradient)" d="M48 48 L48 6 A42 42 0 0 1 78 18 Z" />
       </g>
-      <circle className={cn(alert ? 'fill-ember' : 'fill-gold')} cx="48" cy="48" r="3" />
+
+      <circle className={cn(alert ? 'fill-ember' : 'fill-gold')} cx="48" cy="48" r="2.5" />
     </svg>
   )
 }
 
-// Sparkline draws a session's risk history as a 120x24 line.
-function Sparkline({ history, alert }: { history: number[]; alert: boolean }) {
+// Sparkline draws a session's risk history as a line. Defaults match the table.
+function Sparkline({
+  history,
+  alert,
+  width = 120,
+  height = 24,
+  className,
+}: {
+  history: number[]
+  alert: boolean
+  width?: number
+  height?: number
+  className?: string
+}) {
   const values = history.length > 0 ? history : [0]
-  const step = values.length > 1 ? 120 / (values.length - 1) : 0
+  const pad = 2
+  const step = values.length > 1 ? (width - pad * 2) / (values.length - 1) : 0
   const d = values
     .map((v, i) => {
       const clamped = Math.min(Math.max(Number.isFinite(v) ? v : 0, 0), 1)
-      const y = 22 - clamped * 20
-      return `${i === 0 ? 'M' : 'L'}${(i * step).toFixed(2)},${y.toFixed(2)}`
+      const y = height - pad - clamped * (height - pad * 2)
+      return `${i === 0 ? 'M' : 'L'}${(pad + i * step).toFixed(2)},${y.toFixed(2)}`
     })
     .join(' ')
   return (
     <svg
-      className={cn('inline-block align-middle', alert ? 'text-ember' : 'text-gold')}
-      width="120"
-      height="24"
-      viewBox="0 0 120 24"
+      className={cn('inline-block align-middle', className, alert ? 'text-ember' : 'text-gold')}
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
       role="img"
       aria-label={`Risk history, ${values.length} points`}
     >
@@ -138,6 +225,10 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
   const [feed, setFeed] = useState<SentinelEvent[]>([])
   const [config, setConfig] = useState<PerimeterConfig | null>(null)
   const [detail, setDetail] = useState<PerimeterSession | null>(null)
+  const [openLevels, setOpenLevels] = useState<Set<number>>(new Set([0, 1, 2, 3]))
+  const [showAllLevels, setShowAllLevels] = useState<Set<number>>(new Set())
+  const [levelFilter, setLevelFilter] = useState<'all' | number>('all')
+  const [query, setQuery] = useState('')
 
   // The event stream drives the feed and triggers a reconcile, so the table is
   // never more than a beat behind without polling it every second.
@@ -202,6 +293,55 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
   const agents = sessions.filter((s) => s.level >= 2).length
   const fastest = fastestDetection(sessions)
 
+  const grouped = useMemo(
+    () =>
+      [3, 2, 1, 0]
+        .map((level) => {
+          const list = sessions
+            .filter((s) => clampLevel(s.level) === level)
+            .sort((a, b) => b.risk - a.risk || b.requests - a.requests)
+          return {
+            level,
+            label: LEVEL_LABELS[level],
+            sessions: list,
+            requests: list.reduce((n, s) => n + s.requests, 0),
+          }
+        })
+        .filter((g) => g.sessions.length > 0),
+    [snapshot],
+  )
+  const levelCounts = [3, 2, 1, 0].map(
+    (level) => sessions.filter((s) => clampLevel(s.level) === level).length,
+  )
+  const filtering = levelFilter !== 'all' || query.trim() !== ''
+  const visibleGroups = grouped
+    .map((g) => {
+      const q = query.trim().toLowerCase()
+      return {
+        ...g,
+        sessions: g.sessions.filter((s) => {
+          if (levelFilter !== 'all' && g.level !== levelFilter) return false
+          if (!q) return true
+          return (
+            s.id.toLowerCase().includes(q) ||
+            s.reason.toLowerCase().includes(q) ||
+            s.ua.toLowerCase().includes(q)
+          )
+        }),
+      }
+    })
+    .filter((g) => g.sessions.length > 0)
+  const matched = visibleGroups.reduce((n, g) => n + g.sessions.length, 0)
+
+  function toggleLevel(level: number) {
+    setOpenLevels((prev) => {
+      const next = new Set(prev)
+      if (next.has(level)) next.delete(level)
+      else next.add(level)
+      return next
+    })
+  }
+
   const stats: { label: string; value: string }[] = [
     { label: 'Sessions', value: String(sessions.length) },
     { label: 'Agents caught', value: String(agents) },
@@ -242,7 +382,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
       )}
 
       {config && (
-        <section className="rounded-lg bg-panel p-4">
+        <section className="border bg-transparent p-6">
           <div className="flex items-baseline justify-between">
             <h2 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Response ladder</h2>
             <span className="text-[11px] text-ash-dim">applies live</span>
@@ -300,7 +440,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
             <button
               type="button"
               onClick={onOpenMaze}
-              className="min-h-6 rounded px-1 text-[11px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+              className="btn-fill border border-gold/60 px-3 py-1.5 text-[11px] font-medium text-gold [--btn-fill:var(--color-gold)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
             >
               Open Maze
             </button>
@@ -308,65 +448,220 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
         </section>
       )}
 
-      <div className="overflow-x-auto rounded-lg bg-panel">
-        <table className="w-full border-collapse text-[13px]">
-          <caption className="sr-only">Active Perimeter sessions</caption>
-          <thead>
-            <tr className="text-left">
-              {['Session', 'Risk', 'Level', 'Requests', 'Detected in', 'Reason'].map((head) => (
-                <th
-                  key={head}
-                  scope="col"
-                  className="whitespace-nowrap px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim"
-                >
-                  {head}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {sessions.map((s) => {
-              const level = clampLevel(s.level)
-              const alert = s.level >= 2
+      {sessions.length === 0 && !offline ? (
+        <Card className="py-12 text-center">
+          <p className="text-[13px] text-ash">No sessions yet.</p>
+          <p className="mt-1 text-[12px] text-ash-dim">
+            Start Perimeter with <code className="font-mono text-ivory">make dev</code> and traffic
+            will appear here.
+          </p>
+        </Card>
+      ) : (
+        <section className="border bg-transparent" aria-label="Live sessions">
+          <div className="flex flex-wrap items-center justify-between gap-3 p-6">
+            <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
+              <h2 className="text-[13px] font-semibold text-ivory">Sessions</h2>
+              <p className="text-[12px] text-ash">
+                {sessions.length} live · {agents} flagged
+              </p>
+              <ul className="flex flex-wrap gap-3" aria-label="Sessions by level">
+                {[3, 2, 1, 0]
+                  .filter((level) => levelCounts[3 - level] > 0)
+                  .map((level) => (
+                    <li key={level} className="flex items-baseline gap-1">
+                      <span
+                        className={cn(
+                          'font-mono text-[12px]',
+                          level >= 2 ? 'text-ember' : level === 1 ? 'text-gold' : 'text-ash',
+                        )}
+                      >
+                        {levelCounts[3 - level]}
+                      </span>
+                      <span className="text-[11px] text-ash-dim">{LEVEL_LABELS[level]}</span>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+            <div className="flex items-center gap-3">
+              {filtering && (
+                <span role="status" className="text-[11px] text-ash-dim">
+                  Showing {matched} of {sessions.length}
+                </span>
+              )}
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter sessions"
+                aria-label="Filter sessions"
+                className="h-9 w-56 border border-ash/40 bg-void px-3 text-[12px] text-ivory placeholder:text-ash"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 px-6 pb-4" role="group" aria-label="Filter by level">
+            {(['all', 3, 2, 1, 0] as const).map((level) => {
+              const count = level === 'all' ? sessions.length : levelCounts[3 - level]
+              if (level !== 'all' && count === 0) return null
+              const active = levelFilter === level
               return (
-                <tr
-                  key={s.id}
-                  className="transition-colors even:bg-white/[0.015] hover:bg-raised/40"
+                <button
+                  key={String(level)}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setLevelFilter(level)}
+                  className={cn(
+                    'btn-fill border px-3 py-1 text-[10px] uppercase tracking-wide',
+                    '[--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)]',
+                    '[--btn-hover-color:var(--color-gold-bright)]',
+                    active ? 'border-gold/60 text-ivory' : 'border-seam text-ash',
+                  )}
                 >
-                  <td className="whitespace-nowrap px-4 py-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setDetail(s)}
-                      className="min-h-6 rounded px-1 font-mono text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                    >
-                      {s.id}
-                    </button>
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-1.5">
-                    <span className={cn('mr-2.5 font-mono tabular-nums', alert ? 'text-ember' : s.level === 1 ? 'text-gold' : 'text-ivory')}>
-                      {s.risk.toFixed(2)}
-                    </span>
-                    <Sparkline history={s.history} alert={alert} />
-                  </td>
-                  <td className="px-4 py-1.5">
-                    <Badge className={LEVEL_TONES[level]}>{LEVEL_LABELS[level]}</Badge>
-                  </td>
-                  <td className="px-4 py-1.5 font-mono tabular-nums text-ivory">{s.requests}</td>
-                  <td className="px-4 py-1.5 font-mono tabular-nums text-ivory">
-                    {fmtSeconds(s.latency_ms)}
-                  </td>
-                  <td className="max-w-[42ch] truncate px-4 py-1.5 text-ash" title={s.reason || undefined}>{s.reason || '—'}</td>
-                </tr>
+                  {level === 'all' ? 'All' : LEVEL_LABELS[level]}
+                  <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{count}</span>
+                </button>
               )
             })}
-          </tbody>
-        </table>
-        {sessions.length === 0 && !offline && (
-          <p className="px-4 py-6 text-center text-[13px] text-ash-dim">No sessions yet.</p>
-        )}
-      </div>
+          </div>
 
-      <section aria-labelledby="feed-title" className="rounded-lg bg-panel p-4">
+          {visibleGroups.length === 0 ? (
+            <div className="border-t px-6 py-10 text-center">
+              <p className="text-[13px] text-ash">No sessions match this filter.</p>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="mt-3"
+                onClick={() => {
+                  setLevelFilter('all')
+                  setQuery('')
+                }}
+              >
+                Clear filters
+              </Button>
+            </div>
+          ) : (
+            visibleGroups.map((g) => {
+              const open = openLevels.has(g.level) || filtering
+              const rows = filtering || showAllLevels.has(g.level) ? g.sessions : g.sessions.slice(0, 10)
+              return (
+                <div key={g.level} className="border-t">
+                  <h3 className="m-0">
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      aria-controls={`lvl-rows-${g.level}`}
+                      onClick={() => toggleLevel(g.level)}
+                      className="flex w-full items-center gap-3 px-6 py-3 text-left transition-colors hover:bg-raised/40"
+                    >
+                      <ChevronDown
+                        aria-hidden
+                        strokeWidth={1.5}
+                        className={cn(
+                          'size-4 shrink-0 text-ash transition-transform',
+                          open && 'rotate-180',
+                        )}
+                      />
+                      <span
+                        aria-hidden
+                        className={cn('size-2 shrink-0 rounded-full', levelDot(g.level))}
+                      />
+                      <span className="text-[13px] text-ivory">{g.label}</span>
+                      <span className="text-[11px] text-ash-dim">
+                        {g.sessions.length} {g.sessions.length === 1 ? 'session' : 'sessions'} ·{' '}
+                        {g.requests} requests
+                      </span>
+                    </button>
+                  </h3>
+
+                  <div
+                    id={`lvl-rows-${g.level}`}
+                    inert={!open}
+                    className={cn(
+                      'grid overflow-hidden transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
+                      open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+                    )}
+                  >
+                    <div className="min-h-0">
+                      <ul>
+                        {rows.map((s) => (
+                          <li key={s.id} className="border-t border-seam/40">
+                            <button
+                              type="button"
+                              onClick={() => setDetail(s)}
+                              className="flex w-full items-center gap-3 px-6 py-2 text-left transition-colors hover:bg-raised/40"
+                            >
+                              <span
+                                aria-hidden
+                                className={cn(
+                                  'size-1.5 shrink-0 rounded-full',
+                                  levelDot(clampLevel(s.level)),
+                                )}
+                              />
+                              <span
+                                className="w-20 shrink-0 truncate font-mono text-[12px] text-ash"
+                                title={s.id}
+                              >
+                                …{s.id.slice(-6)}
+                              </span>
+                              <RiskBar value={s.risk} alert={s.level >= 2} className="w-16" />
+                              <span
+                                className={cn(
+                                  'w-9 shrink-0 text-right font-mono text-[12px] tabular-nums',
+                                  s.level >= 2
+                                    ? 'text-ember'
+                                    : s.level === 1
+                                      ? 'text-gold'
+                                      : 'text-ivory',
+                                )}
+                              >
+                                {s.risk.toFixed(2)}
+                              </span>
+                              <span className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-ash sm:block">
+                                {s.requests}
+                              </span>
+                              <span className="w-14 shrink-0 text-right font-mono text-[11px] text-ash-dim">
+                                {ago(s.last_seen)}
+                              </span>
+                              <span
+                                className="min-w-0 flex-1 truncate text-[12px] text-ash"
+                                title={s.reason || undefined}
+                              >
+                                {s.reason || '—'}
+                              </span>
+                              <span className="sr-only">Open session {s.id}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      {!filtering && g.sessions.length > 10 && (
+                        <div className="border-t border-seam/40 px-6 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowAllLevels((prev) => {
+                                const next = new Set(prev)
+                                if (next.has(g.level)) next.delete(g.level)
+                                else next.add(g.level)
+                                return next
+                              })
+                            }
+                            className="rounded text-[11px] text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                          >
+                            {showAllLevels.has(g.level)
+                              ? 'Show fewer'
+                              : `Show all ${g.sessions.length}`}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )
+            })
+          )}
+        </section>
+      )}
+
+      <section aria-labelledby="feed-title" className="border bg-transparent p-6">
         <h2 id="feed-title" className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
           Live feed
         </h2>
@@ -392,44 +687,94 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
 
       <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
         <DialogContent>
-          <DialogTitle>Session {detail?.id}</DialogTitle>
-          <DialogDescription>
-            Every number here came from Perimeter; nothing is inferred in the UI.
-          </DialogDescription>
+          <div className="pr-8">
+            <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Session</div>
+            <DialogTitle className="mt-1 break-all font-mono text-[14px]">
+              {detail?.id ?? '—'}
+            </DialogTitle>
+            <DialogDescription>
+              A live Perimeter session. Every number comes from the gateway; nothing is inferred
+              here.
+            </DialogDescription>
+          </div>
+
           {detail && (
-            <div className="mt-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Badge className={LEVEL_TONES[clampLevel(detail.level)]}>
-                  {LEVEL_LABELS[clampLevel(detail.level)]}
-                </Badge>
-                <span className="font-mono text-[12px] text-ivory">risk {detail.risk.toFixed(2)}</span>
+            <div className="mt-6 space-y-6">
+              <div>
+                <div className="flex items-end justify-between gap-4">
+                  <div>
+                    <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Risk</div>
+                    <div
+                      className={cn(
+                        'mt-1 font-mono text-[40px] leading-none tabular-nums',
+                        detail.level >= 2
+                          ? 'text-ember'
+                          : detail.level === 1
+                            ? 'text-gold'
+                            : 'text-ivory',
+                      )}
+                    >
+                      {detail.risk.toFixed(2)}
+                    </div>
+                  </div>
+                  <Badge className={LEVEL_TONES[clampLevel(detail.level)]}>
+                    {LEVEL_LABELS[clampLevel(detail.level)]}
+                  </Badge>
+                </div>
+                <RiskBar value={detail.risk} alert={detail.level >= 2} className="mt-3 w-full" />
               </div>
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-[12px]">
+
+              <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                 {[
                   ['Requests', String(detail.requests)],
                   ['Detected in', fmtSeconds(detail.latency_ms)],
                   ['First seen', clock(detail.first_seen)],
                   ['Last seen', clock(detail.last_seen)],
-                ].map(([k, v]) => (
-                  <div key={k} className="flex justify-between gap-4 pb-1">
-                    <dt className="text-ash">{k}</dt>
-                    <dd className="font-mono tabular-nums text-ivory">{v}</dd>
+                ].map(([label, value]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                      {label}
+                    </dt>
+                    <dd className="mt-1 font-mono text-[13px] tabular-nums text-ivory">{value}</dd>
                   </div>
                 ))}
               </dl>
+
               <div>
-                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Risk history</div>
-                <div className="mt-1 text-gold">
-                  <Sparkline history={detail.history} alert={detail.level >= 2} />
+                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                  Risk history
                 </div>
+                {detail.history.length > 1 ? (
+                  <div className="mt-2">
+                    <Sparkline
+                      history={detail.history}
+                      alert={detail.level >= 2}
+                      width={440}
+                      height={44}
+                      className="w-full"
+                    />
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[12px] text-ash-dim">
+                    Not enough requests yet for a history.
+                  </p>
+                )}
               </div>
-              <div>
-                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Reason</div>
-                <p className="mt-1 text-[13px] leading-snug text-ivory">{detail.reason || '—'}</p>
+
+              <div className="border-l-2 border-amber pl-4">
+                <div className="text-[10px] uppercase tracking-[0.08em] text-amber">
+                  Why it was flagged
+                </div>
+                <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
+                  {detail.reason || '—'}
+                </p>
               </div>
+
               <div>
-                <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">User agent</div>
-                <p className="mt-1 break-all font-mono text-[11px] leading-snug text-ash">
+                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                  User agent
+                </div>
+                <p className="mt-1 break-all font-mono text-[12px] leading-relaxed text-ash">
                   {detail.ua || '—'}
                 </p>
               </div>
