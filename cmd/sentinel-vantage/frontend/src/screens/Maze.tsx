@@ -385,28 +385,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         </Card>
       )}
 
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
-            >
-              {a.name}
-              <span className="ml-2 text-ash/60">{a.isURL ? 'URL' : 'folder'}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       {draftProblem && <ProblemNotice problem={draftProblem} />}
       {approveProblem && <ProblemNotice problem={approveProblem} />}
 
@@ -512,7 +490,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                     <div
                       role="tablist"
                       aria-label="Honest agent files"
-                      className="flex flex-wrap gap-1 border-b border-seam pb-2"
+                      className="flex flex-wrap gap-1 pb-2"
                     >
                       {files.map(([name], i) => (
                         <button
@@ -800,7 +778,7 @@ function LinterPanel({
         </p>
       )}
 
-      <div className="mt-4 border-t border-seam pt-3">
+      <div className="mt-4 pt-3">
         <Button
           type="button"
           variant="secondary"
@@ -858,7 +836,7 @@ function TwoTiers() {
   const [open, setOpen] = useState<TierKey | null>('honest')
 
   return (
-    <section className="rounded-lg bg-basalt/70 p-5 ring-1 ring-inset ring-white/[0.06]">
+    <section className="rounded-lg bg-basalt/70 p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-[13px] font-medium text-ivory">
           Two tiers, and only one of them is a trick
@@ -866,7 +844,7 @@ function TwoTiers() {
         <span className="font-mono text-[11px] text-ash-dim">truth first · trap second</span>
       </div>
 
-      <div className="mt-4 divide-y divide-seam/40">
+      <div className="mt-4">
         {TIERS.map((tier) => {
           const isOpen = open === tier.key
           return (

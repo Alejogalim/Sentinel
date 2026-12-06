@@ -16,6 +16,7 @@ import { AddAppDialog } from './components/AddAppDialog'
 import { AsciiRain } from './components/AsciiRain'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
+import { SentinelMark } from './components/SentinelMark'
 import { Apps } from './screens/Apps'
 import { Dragnet } from './screens/Dragnet'
 import { Maze } from './screens/Maze'
@@ -27,7 +28,6 @@ import { useApps } from './lib/useApps'
 import { AppSelectionProvider, useAppSelection } from './lib/appSelection'
 import { useCore, type CoreStatus } from './lib/useCore'
 import { useEvents } from './lib/useEvents'
-import { SentinelMark } from './components/SentinelMark'
 import { cn } from './lib/utils'
 
 type Mode = 'simple' | 'advanced'
@@ -97,7 +97,7 @@ function Shell({
   core: ReturnType<typeof useCore>
   events: ReturnType<typeof useEvents>
 }) {
-  const { setSelectedId } = useAppSelection()
+  const { selectedId, setSelectedId } = useAppSelection()
   const [mode, setMode] = useState<Mode>('simple')
   const [screen, setScreen] = useState<ScreenId>('apps')
   const [addOpen, setAddOpen] = useState(false)
@@ -106,81 +106,44 @@ function Shell({
     () => nav.filter((n) => mode === 'advanced' || simpleScreens.includes(n.id)),
     [mode],
   )
-  const current = nav.find((n) => n.id === screen)
-  const title = current?.label ?? 'Settings'
+  const title = nav.find((n) => n.id === screen)?.label ?? 'Settings'
+  const showApps = screen !== 'apps' && screen !== 'settings'
 
   return (
-    <div className="relative flex h-full min-h-screen text-ivory">
+    <div className="relative min-h-screen text-ivory">
       <AsciiRain />
 
-      <aside className="relative z-10 flex w-56 shrink-0 flex-col border-r border-seam/60">
-        {/* Name and strapline stay together in the lockup; the rule below them
-            is the same 72px datum as the header's border. */}
-        <div className="flex h-[72px] items-center gap-2.5 border-b border-seam/60 px-4">
-          <SentinelMark className="h-10 w-auto shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="font-lockup text-[16px] font-semibold leading-none tracking-[0.06em] text-ivory">
-              SENTINEL
-            </div>
-            <div className="mt-2 font-mono text-[7px] uppercase leading-none tracking-[0.12em] text-ash">
-              You were here first
-            </div>
-          </div>
-        </div>
-
-        <nav className="flex-1 space-y-5 px-2 py-2">
-          {(['overview', 'protect'] as const).map((section) => {
-            const items = visible.filter((n) => n.section === section)
-            if (items.length === 0) return null
-            return (
-              <div key={section}>
-                <div className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-ash-dim">
-                  {section === 'overview' ? 'Overview' : 'Protect'}
-                </div>
-                <div className="space-y-0.5">
-                  {items.map((item) => (
-                    <NavButton
-                      key={item.id}
-                      item={item}
-                      active={screen === item.id}
-                      onClick={() => setScreen(item.id)}
-                    />
-                  ))}
-                </div>
+      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
+        <header className="flex flex-wrap items-center gap-x-7 gap-y-4 py-5">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <SentinelMark className="h-9 w-auto" />
+            <div>
+              <div className="font-lockup text-[15px] font-semibold leading-none tracking-[0.06em] text-ivory">
+                SENTINEL
               </div>
-            )
-          })}
-        </nav>
-
-        <div className="border-t border-seam/60 px-2 py-2">
-          <NavButton
-            item={{ id: 'settings', label: 'Settings', section: 'overview', icon: SettingsIcon }}
-            active={screen === 'settings'}
-            onClick={() => setScreen('settings')}
-          />
-        </div>
-      </aside>
-
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-        <header className="flex h-[72px] items-center justify-between gap-4 border-b border-seam/60 px-6">
-          <div className="flex min-w-0 items-baseline gap-2">
-            {screen !== 'apps' && screen !== 'settings' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setScreen('apps')}
-                  className="rounded text-[13px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                >
-                  Apps
-                </button>
-                <span aria-hidden className="text-[13px] text-ash-dim">
-                  /
-                </span>
-              </>
-            )}
-            <h1 className="truncate text-[15px] font-medium text-ivory">{title}</h1>
+              <div className="mt-1.5 font-mono text-[7px] uppercase leading-none tracking-[0.12em] text-ash">
+                You were here first
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-4">
+
+          <nav className="flex flex-wrap items-center gap-0.5" aria-label="Features">
+            {visible.map((item) => (
+              <NavButton
+                key={item.id}
+                item={item}
+                active={screen === item.id}
+                onClick={() => setScreen(item.id)}
+              />
+            ))}
+            <NavButton
+              item={{ id: 'settings', label: 'Settings', section: 'overview', icon: SettingsIcon }}
+              active={screen === 'settings'}
+              onClick={() => setScreen('settings')}
+            />
+          </nav>
+
+          <div className="ml-auto flex items-center gap-4">
             <div className="flex items-center gap-2">
               <span
                 aria-hidden
@@ -197,7 +160,6 @@ function Shell({
                     : 'core offline'}
               </span>
             </div>
-            <span aria-hidden className="h-4 w-px bg-seam/60" />
             <span className="text-[11px] text-ash-dim">
               {apps.length === 0
                 ? 'Nothing protected yet'
@@ -209,17 +171,42 @@ function Shell({
           </div>
         </header>
 
-        <main className="scroll-thin flex-1 overflow-y-auto px-6 py-6">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={screen}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: 'easeOut' }}
-              className="mx-auto w-full max-w-[76rem]"
-            >
-              {screen === 'apps' && (
+        <main className="scroll-thin flex-1 pb-10">
+          <h1 className="text-[22px] font-medium tracking-[-0.01em] text-ivory">{title}</h1>
+
+          {showApps && apps.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Selected app">
+              <span className="mr-1 text-[10px] uppercase tracking-widest text-ash-dim">App</span>
+              {apps.map((app) => (
+                <button
+                  key={app.id}
+                  type="button"
+                  aria-pressed={app.id === selectedId}
+                  onClick={() => setSelectedId(app.id)}
+                  className={cn(
+                    'rounded-full px-3 py-1 text-[11px] transition-colors',
+                    app.id === selectedId
+                      ? 'bg-raised text-ivory'
+                      : 'text-ash hover:bg-raised/40 hover:text-ivory',
+                  )}
+                >
+                  {app.name}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-5">
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={screen}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                className="w-full"
+              >
+                {screen === 'apps' && (
                   <Apps
                     apps={apps}
                     status={core.status}
@@ -250,24 +237,25 @@ function Shell({
                 {screen === 'maze' && <Maze apps={apps} status={core.status} />}
                 {screen === 'witness' && <Witness apps={apps} status={core.status} />}
                 {screen === 'perimeter' && <Monitor onOpenMaze={() => setScreen('maze')} />}
-              {screen === 'settings' && (
-                <Settings
-                  status={core.status}
-                  version={core.version}
-                  events={events.state}
-                  eventCount={events.count}
-                  mode={mode}
-                  onModeChange={setMode}
-                />
-              )}
-              {screen !== 'apps' &&
-                screen !== 'settings' &&
-                screen !== 'dragnet' &&
-                screen !== 'maze' &&
-                screen !== 'witness' &&
-                screen !== 'perimeter' && <FeatureScreen screenKey={screen} />}
-            </motion.div>
-          </AnimatePresence>
+                {screen === 'settings' && (
+                  <Settings
+                    status={core.status}
+                    version={core.version}
+                    events={events.state}
+                    eventCount={events.count}
+                    mode={mode}
+                    onModeChange={setMode}
+                  />
+                )}
+                {screen !== 'apps' &&
+                  screen !== 'settings' &&
+                  screen !== 'dragnet' &&
+                  screen !== 'maze' &&
+                  screen !== 'witness' &&
+                  screen !== 'perimeter' && <FeatureScreen screenKey={screen} />}
+              </motion.div>
+            </AnimatePresence>
+          </div>
         </main>
       </div>
 
@@ -292,17 +280,14 @@ function NavButton({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'group relative flex h-8 w-full items-center gap-2.5 rounded px-2.5 text-left text-[13px] transition-colors',
+        'flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px] transition-colors',
         active ? 'bg-raised/70 text-ivory' : 'text-ash hover:bg-raised/40 hover:text-ivory',
       )}
     >
-      {active && (
-        <span aria-hidden className="absolute left-0 top-1.5 h-5 w-0.5 rounded-full bg-gold" />
-      )}
       <Icon
         aria-hidden
         strokeWidth={1.5}
-        className={cn('size-4 shrink-0', active ? 'text-gold' : 'text-ash/70 group-hover:text-ash')}
+        className={cn('size-4 shrink-0', active ? 'text-gold' : 'text-ash/70')}
       />
       <span className="truncate">{item.label}</span>
     </button>

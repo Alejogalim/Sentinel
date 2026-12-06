@@ -1,5 +1,7 @@
 // Core API base URL: the local Vantage daemon, overridable at build time.
-export const API = import.meta.env.VITE_SENTINEL_API ?? "http://127.0.0.1:7710"
+export const API = import.meta.env.DEV
+    ? ""
+    : (import.meta.env.VITE_SENTINEL_API ?? "http://127.0.0.1:7710")
 
 export interface App {
     id: number

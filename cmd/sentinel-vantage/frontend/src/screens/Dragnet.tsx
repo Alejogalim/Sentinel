@@ -256,28 +256,6 @@ export function Dragnet({
         </Card>
       )}
 
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
-            >
-              {a.name}
-              <span className="ml-2 text-ash-dim">{a.isURL ? 'URL' : 'folder'}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       {error && (
         <div className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember">
           {error}
@@ -329,7 +307,7 @@ export function Dragnet({
                 {scanning ? 'Scanning…' : 'Scan again'}
               </Button>
               {otherNotes.length > 0 && (
-                <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash-dim">
+                <div className="mt-4 pt-3 text-left text-[10px] text-ash-dim">
                   {otherNotes.map((n) => (
                     <div key={n} className="mb-1">
                       {n}
@@ -408,12 +386,12 @@ export function Dragnet({
 
                 <div
                   key={severityFilter}
-                  className="overflow-hidden rounded-lg bg-basalt/70 ring-1 ring-inset ring-white/[0.06] [animation:fade-in_160ms_ease-out]"
+                  className="overflow-hidden rounded-lg bg-basalt/70 [animation:fade-in_160ms_ease-out]"
                 >
                 <table className="w-full border-collapse text-[13px]">
                   <caption className="sr-only">Findings, most severe first</caption>
                   <thead>
-                    <tr className="border-b border-seam/60 text-left">
+                    <tr className="text-left">
                       <th scope="col" className="w-28 px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
                         Severity
                       </th>
@@ -433,7 +411,7 @@ export function Dragnet({
                         const open = expanded === f.id
                         return (
                           <Fragment key={f.id}>
-                            <tr className="border-b border-seam/30 last:border-0 hover:bg-raised/40">
+                            <tr className="hover:bg-raised/40">
                               <td className="relative px-4 py-2.5">
                                 <span
                                   aria-hidden
@@ -475,7 +453,7 @@ export function Dragnet({
                               </td>
                             </tr>
                             {open && (
-                              <tr id={`finding-${f.id}`} className="border-b border-seam/30 bg-void/40 [animation:fade-rise_140ms_cubic-bezier(0.23,1,0.32,1)]">
+                              <tr id={`finding-${f.id}`} className="bg-void/40 [animation:fade-rise_140ms_cubic-bezier(0.23,1,0.32,1)]">
                                 <td colSpan={4} className="px-4 py-4">
                                   <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
                                     {f.evidence}

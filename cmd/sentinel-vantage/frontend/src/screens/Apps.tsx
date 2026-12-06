@@ -77,7 +77,7 @@ export function Apps({
       </div>
 
       {status !== 'online' && (
-        <div className="mb-5 rounded-md bg-basalt px-4 py-3 text-[13px] text-ash ring-1 ring-inset ring-white/[0.06]">
+        <div className="mb-5 rounded-md bg-basalt px-4 py-3 text-[13px] text-ash">
           <span className="font-medium text-ivory">Vantage core is not running.</span> The app list
           lives in the core's store on <code className="font-mono text-ivory">:7710</code>; start the
           app with <code className="font-mono text-ivory">make dev</code> and this screen fills in.
@@ -102,7 +102,7 @@ export function Apps({
               Object.values(summaries).filter((s) => s && (s.critical > 0 || s.high > 0)).length,
             ],
           ].map(([label, value]) => (
-            <div key={label} className="rounded-lg bg-basalt/70 p-4 ring-1 ring-inset ring-white/[0.06]">
+            <div key={label} className="rounded-lg bg-basalt/70 p-4">
               <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{label}</div>
               <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
                 {value}
@@ -113,7 +113,7 @@ export function Apps({
       )}
 
       {status === 'online' && apps.length === 0 ? (
-        <Card className="border border-dashed border-seam/80 py-16 text-center">
+        <Card className="py-16 text-center">
           <CardTitle className="text-[15px]">No apps yet</CardTitle>
           <CardBody className="mx-auto mt-2 max-w-[46ch] text-[13px]">
             Add the app you want to protect. Start with the one you would hate to see cloned: a quote
@@ -206,7 +206,7 @@ export function Apps({
       {undo && (
         <div
           role="status"
-          className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-md bg-raised px-4 py-2.5 text-[13px] text-ivory ring-1 ring-inset ring-white/[0.08] [animation:toast-in_180ms_cubic-bezier(0.23,1,0.32,1)]"
+          className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-md bg-raised px-4 py-2.5 text-[13px] text-ivory [animation:toast-in_180ms_cubic-bezier(0.23,1,0.32,1)]"
         >
           <span>{undo.name} removed</span>
           <button

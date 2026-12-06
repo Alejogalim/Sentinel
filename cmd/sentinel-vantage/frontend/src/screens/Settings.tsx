@@ -95,7 +95,7 @@ export function Settings({
 
       <div className="mb-5 grid grid-cols-3 gap-4">
         {tiles.map(([label, value]) => (
-          <div key={label} className="rounded-lg bg-basalt/70 p-4 ring-1 ring-inset ring-white/[0.06]">
+          <div key={label} className="rounded-lg bg-basalt/70 p-4">
             <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{label}</div>
             <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
               {value}
@@ -121,7 +121,7 @@ export function Settings({
                 {group.rows.map(([k, v]) => (
                   <div
                     key={k}
-                    className="flex justify-between gap-6 border-b border-seam/60 pb-2 last:border-0 last:pb-0"
+                    className="flex justify-between gap-6 pb-2 last:pb-0"
                   >
                     <dt className="text-[13px] text-ash">{k}</dt>
                     <dd className="font-mono text-[12px] text-ivory">{v}</dd>
@@ -183,11 +183,11 @@ export function Settings({
           <CardBody>
             {ai.state === 'ready' ? (
               <dl className="grid gap-y-2">
-                <div className="flex justify-between gap-6 border-b border-seam/60 pb-2">
+                <div className="flex justify-between gap-6 pb-2">
                   <dt className="text-[13px] text-ash">Provider</dt>
                   <dd className="font-mono text-[12px] text-ivory">{ai.ai.provider}</dd>
                 </div>
-                <div className="flex justify-between gap-6 border-b border-seam/60 pb-2">
+                <div className="flex justify-between gap-6 pb-2">
                   <dt className="text-[13px] text-ash">Model</dt>
                   <dd className="font-mono text-[12px] text-ivory">{ai.ai.model}</dd>
                 </div>

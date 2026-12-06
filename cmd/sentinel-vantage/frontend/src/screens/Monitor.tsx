@@ -235,7 +235,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
       )}
 
       {config && (
-        <section className="rounded-lg bg-basalt/70 p-4 ring-1 ring-inset ring-white/[0.06]">
+        <section className="rounded-lg bg-basalt/70 p-4">
           <div className="flex items-baseline justify-between">
             <h2 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Response ladder</h2>
             <span className="text-[11px] text-ash-dim">applies live</span>
@@ -280,7 +280,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
               )
             })}
           </div>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-seam/40 pt-3 text-[11px]">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 text-[11px]">
             <span className="text-ash-dim">
               {config.maze_bundle ? (
                 <>
@@ -301,11 +301,11 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
         </section>
       )}
 
-      <div className="overflow-x-auto rounded-lg bg-basalt/70 ring-1 ring-inset ring-white/[0.06]">
+      <div className="overflow-x-auto rounded-lg bg-basalt/70">
         <table className="w-full border-collapse text-[13px]">
           <caption className="sr-only">Active Perimeter sessions</caption>
           <thead>
-            <tr className="border-b border-seam/60 text-left">
+            <tr className="text-left">
               {['Session', 'Risk', 'Level', 'Requests', 'Detected in', 'Reason'].map((head) => (
                 <th
                   key={head}
@@ -324,7 +324,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
               return (
                 <tr
                   key={s.id}
-                  className="border-b border-seam/30 transition-colors last:border-0 hover:bg-raised/40"
+                  className="transition-colors hover:bg-raised/40"
                 >
                   <td className="whitespace-nowrap px-4 py-2">
                     <button
@@ -359,14 +359,11 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
         )}
       </div>
 
-      <section
-        aria-labelledby="feed-title"
-        className="rounded-lg bg-basalt/70 p-4 ring-1 ring-inset ring-white/[0.06]"
-      >
+      <section aria-labelledby="feed-title" className="rounded-lg bg-basalt/70 p-4">
         <h2 id="feed-title" className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
           Live feed
         </h2>
-        <ul className="mt-2 divide-y divide-seam/30">
+        <ul className="mt-2">
           {feed.map((e, i) => (
             <li
               key={`${e.ts}-${e.session}-${e.kind}-${i}`}
@@ -407,7 +404,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
                   ['First seen', clock(detail.first_seen)],
                   ['Last seen', clock(detail.last_seen)],
                 ].map(([k, v]) => (
-                  <div key={k} className="flex justify-between gap-4 border-b border-seam/40 pb-1">
+                  <div key={k} className="flex justify-between gap-4 pb-1">
                     <dt className="text-ash">{k}</dt>
                     <dd className="font-mono tabular-nums text-ivory">{v}</dd>
                   </div>

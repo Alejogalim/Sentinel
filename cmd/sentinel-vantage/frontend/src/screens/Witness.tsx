@@ -260,28 +260,6 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
         </Card>
       )}
 
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
-            >
-              {a.name}
-              <span className="ml-2 text-ash/60">{a.isURL ? 'URL' : 'folder'}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
       {snapshotProblem && (
         <div role="alert" className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3">
           <p className="text-sm text-ember">{snapshotProblem.message}</p>
@@ -345,7 +323,7 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
             </Button>
           </div>
 
-          <ol className="space-y-3 border-l border-seam pl-5">
+          <ol className="space-y-3">
             {bundles.map((b) => {
               const missing = missingHalves(b)
               const result = results[b.id]
