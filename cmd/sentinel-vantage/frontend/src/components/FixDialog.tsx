@@ -26,7 +26,7 @@ const diffTone: Record<DiffTone, string> = {
   add: 'bg-verdigris/10 text-verdigris',
   remove: 'bg-ember/10 text-ember',
   hunk: 'text-ash',
-  meta: 'text-ash/80',
+  meta: 'text-ash',
   context: 'text-ivory/85',
 }
 

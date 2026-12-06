@@ -23,9 +23,17 @@ const categoryLabel: Record<Finding['category'], string> = {
 
 const severityTone: Record<Finding['severity'], string> = {
   critical: 'text-ember border-ember/40',
-  high: 'text-ember/90 border-ember/30',
+  high: 'text-ember border-ember/30',
   medium: 'text-gold border-gold/30',
   low: 'text-ash border-seam',
+}
+
+/** The word is the state; the colour only reinforces it. */
+const severityLabel: Record<Finding['severity'], string> = {
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
 }
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
@@ -62,6 +70,8 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const [error, setError] = useState<string | null>(null)
   /** The finding whose patch is open in the dialog. */
   const [fixFor, setFixFor] = useState<Finding | null>(null)
+  /** The button that opened the dialog, so focus returns there when it closes. */
+  const fixTrigger = useRef<HTMLButtonElement | null>(null)
   /** findingId -> file the core wrote, so a card can say what already happened. */
   const [applied, setApplied] = useState<Record<string, string>>({})
   const [aiOn, setAiOn] = useState(false)
@@ -216,37 +226,51 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
         <Card className="py-10 text-center">
           <CardTitle className="text-base">Nothing to scan yet</CardTitle>
           <CardBody className="mx-auto mt-2 max-w-md">
-            Add an app on the Apps screen first — a live URL for a quick exposure check, or a source
+            Add an app on the Apps screen first — a link for a quick exposure check, or a source
             folder for the full pass.
           </CardBody>
         </Card>
       )}
 
       {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2">
+        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to scan">
           {apps.map((a) => (
             <button
               key={a.id}
               type="button"
               aria-pressed={a.id === selected}
+              aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
               onClick={() => setSelected(a.id)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs',
                 a.id === selected
-                  ? 'border-gold/50 bg-raised text-ivory'
+                  ? 'border-gold/50 bg-raised font-medium text-ivory'
                   : 'border-seam text-ash hover:text-ivory',
               )}
             >
+              {a.id === selected && (
+                <span aria-hidden className="mr-1.5 text-gold">
+                  ✓
+                </span>
+              )}
               {a.name}
-              <span className="ml-2 text-ash/60">{a.isURL ? 'URL' : 'folder'}</span>
+              <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
             </button>
           ))}
         </div>
       )}
 
       {error && (
-        <div className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember">
-          {error}
+        <div
+          role="alert"
+          className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember"
+        >
+          <p className="font-medium">The scan did not run.</p>
+          <p className="mt-1 break-words">{error}</p>
+          <p className="mt-1 text-xs text-ash">
+            Nothing was uploaded. Check that the core is running, that the app still exists, then
+            scan again.
+          </p>
         </div>
       )}
 
@@ -254,11 +278,14 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
         <div className="grid gap-5 lg:grid-cols-[240px_1fr]">
           <div className="space-y-2">
             <Card className="h-fit text-center">
-              <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
+              <h2 className="text-[10px] uppercase tracking-widest text-ash">Copyability</h2>
               <div className={cn('font-display text-6xl leading-none mt-2', scoreTone(report.score))}>
                 {report.score}
               </div>
-              <div className="mt-1 text-xs text-ash">out of 100 · lower is worse</div>
+              <p className="mt-2 text-[11px] leading-snug text-ash">
+                How easily someone else could copy this app from what it hands out, out of 100.
+                Lower is worse.
+              </p>
               <div className="mt-4 space-y-1 text-left text-[11px] text-ash">
                 <div className="flex justify-between">
                   <span>Findings</span>
@@ -278,7 +305,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                 </div>
               </div>
               {otherNotes.length > 0 && (
-                <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash/70">
+                <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash">
                   {otherNotes.map((n) => (
                     <div key={n} className="mb-1">
                       {n}
@@ -291,7 +318,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
             {triageLine && (
               // One line, not the notes dump: what the AI step sent, in the core's
               // own words. The full sentence stays in the DOM for screen readers.
-              <p className="truncate text-[11px] leading-snug text-ash/80" title={triageLine}>
+              <p className="truncate text-[11px] leading-snug text-ash" title={triageLine}>
                 <span className="text-ash">AI triage · </span>
                 {triageLine}
               </p>
@@ -300,8 +327,8 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
           <div className="space-y-3">
             {report.kind === 'url' && report.findings.length > 0 && (
-              <p className="text-xs text-ash/80">
-                URL scans read the live page, so there is no file to patch. Copy a fix to take it to
+              <p className="text-xs text-ash">
+                Link scans read the live page, so there is no file to patch. Copy a fix to take it to
                 your code.
               </p>
             )}
@@ -315,30 +342,35 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                 </CardBody>
               </Card>
             ) : (
-              SEVERITIES.filter((sev) => report.findings.some((f) => f.severity === sev)).map((sev) => (
+              SEVERITIES.filter((sev) => report.findings.some((f) => f.severity === sev)).map((sev) => {
+                const inGroup = report.findings.filter((f) => f.severity === sev)
+                return (
                 <section key={sev} aria-labelledby={`sev-${sev}`}>
                   <h2
                     id={`sev-${sev}`}
                     className="mb-2 mt-1 text-[11px] uppercase tracking-widest text-ash"
                   >
-                    {sev} · {report.findings.filter((f) => f.severity === sev).length}
+                    {severityLabel[sev]} · {inGroup.length}{' '}
+                    {inGroup.length === 1 ? 'finding' : 'findings'}
                   </h2>
                   <div className="space-y-3">
-                    {report.findings.filter((f) => f.severity === sev).map((f) => (
+                    {inGroup.map((f) => (
                 <Card key={f.id}>
                   <CardHeader>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className={cn('rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide', severityTone[f.severity])}>
-                          {f.severity}
+                          {severityLabel[f.severity]}
                         </span>
-                        <CardTitle>{categoryLabel[f.category]}</CardTitle>
+                        <h3 className="text-sm font-semibold tracking-wide text-ivory">
+                          {categoryLabel[f.category]}
+                        </h3>
                       </div>
                       <p className="mt-1 truncate font-mono text-[11px] text-ash" title={shortLocation(f)}>
                         {shortLocation(f)}
                       </p>
                     </div>
-                    <span className="text-[10px] text-ash/60">{f.id}</span>
+                    <span className="text-[10px] text-ash">{f.id}</span>
                   </CardHeader>
                   <CardBody>
                     <p className="rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90 overflow-hidden">
@@ -364,7 +396,10 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                             variant="secondary"
                             size="sm"
                             className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
-                            onClick={() => setFixFor(f)}
+                            onClick={(e) => {
+                              fixTrigger.current = e.currentTarget
+                              setFixFor(f)
+                            }}
                           >
                             Fix…
                             <span className="sr-only"> — {categoryLabel[f.category]}</span>
@@ -383,7 +418,8 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                     ))}
                   </div>
                 </section>
-              ))
+                )
+              })
             )}
           </div>
         </div>
@@ -404,7 +440,12 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
           key={fixFor?.id ?? 'none'}
           open={fixFor !== null}
           onOpenChange={(open) => {
-            if (!open) setFixFor(null)
+            if (!open) {
+              setFixFor(null)
+              // The dialog remounts per finding, so Radix cannot hand focus back
+              // to its trigger; put the keyboard user back on the button they used.
+              window.requestAnimationFrame(() => fixTrigger.current?.focus())
+            }
           }}
           appId={selected}
           finding={fixFor}

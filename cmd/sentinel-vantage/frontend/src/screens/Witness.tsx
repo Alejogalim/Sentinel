@@ -31,14 +31,14 @@ function readProblem(e: unknown): Problem {
     }
     return {
       message: said || `The core answered ${e.status}.`,
-      hint: 'No code was uploaded.',
+      hint: 'No code was uploaded. Try again; if it keeps failing, the core log on :7710 has the reason.',
       unavailable: false,
     }
   }
   const said = e instanceof Error ? e.message.trim() : ''
   return {
     message: said || 'The core did not answer.',
-    hint: 'Witness runs on the local core at :7710. No code was uploaded.',
+    hint: 'Witness runs on the local core at :7710. Start it with make dev and try again. No code was uploaded.',
     unavailable: false,
   }
 }
@@ -81,6 +81,8 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const [results, setResults] = useState<Record<number, VerifyResult>>({})
   const [verifyErrors, setVerifyErrors] = useState<Record<number, Problem>>({})
   const [detailFor, setDetailFor] = useState<WitnessView | null>(null)
+  /** The button that opened the bundle dialog, so focus returns there on close. */
+  const bundleTrigger = useRef<HTMLButtonElement | null>(null)
   /** One sentence per action for screen readers; the visible panels say the rest. */
   const [announcement, setAnnouncement] = useState('')
 
@@ -265,22 +267,28 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
       )}
 
       {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App">
+        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to witness">
           {apps.map((a) => (
             <button
               key={a.id}
               type="button"
               aria-pressed={a.id === selected}
+              aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
               onClick={() => setSelected(a.id)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs',
                 a.id === selected
-                  ? 'border-gold/50 bg-raised text-ivory'
+                  ? 'border-gold/50 bg-raised font-medium text-ivory'
                   : 'border-seam text-ash hover:text-ivory',
               )}
             >
+              {a.id === selected && (
+                <span aria-hidden className="mr-1.5 text-gold">
+                  ✓
+                </span>
+              )}
               {a.name}
-              <span className="ml-2 text-ash/60">{a.isURL ? 'URL' : 'folder'}</span>
+              <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
             </button>
           ))}
         </div>
@@ -318,11 +326,12 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
           <CardBody className="mt-2 max-w-2xl space-y-2">
             <p>
               A snapshot reads the app as it is right now, hashes every file, and folds those hashes
-              into one digest. FreeTSA stamps that digest with a time, and Rekor writes it to a public
-              transparency log — so anyone can check that this version existed when you say it did.
+              into one digest — a fingerprint for that exact version. FreeTSA, an outside timestamp
+              authority, stamps the fingerprint with a time. Rekor, a public transparency log, writes
+              it down. Anyone can then check that this version existed when you say it did.
             </p>
             <p>
-              Nothing leaves this machine except the hashes and the digest — never your code.
+              Nothing leaves this machine except the hashes and the fingerprint — never your code.
               Verifying later re-reads the app and names the files that changed since.
             </p>
           </CardBody>
@@ -348,6 +357,10 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
               {listLoading ? 'Refreshing…' : 'Refresh'}
             </Button>
           </div>
+          <p className="mb-3 text-[11px] leading-snug text-ash">
+            FreeTSA is an outside timestamp authority; Rekor is a public transparency log. A snapshot
+            is only verified when both halves check out.
+          </p>
 
           <ol className="space-y-3 border-l border-seam pl-5">
             {bundles.map((b) => {
@@ -393,7 +406,9 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-seam bg-void/60 px-3 py-2">
-                      <span className="text-[10px] uppercase tracking-widest text-ash">Digest</span>
+                      <span className="text-[10px] uppercase tracking-widest text-ash">
+                        Digest (fingerprint)
+                      </span>
                       {b.digest ? (
                         <>
                           <code
@@ -437,11 +452,14 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
                           type="button"
                           variant="ghost"
                           size="sm"
-                          onClick={() => setDetailFor(b)}
+                          onClick={(e) => {
+                            bundleTrigger.current = e.currentTarget
+                            setDetailFor(b)
+                          }}
                           disabled={status !== 'online'}
                         >
-                          Bundle
-                          <span className="sr-only"> for snapshot from {stamp(b.created)}</span>
+                          Details
+                          <span className="sr-only"> of the snapshot from {stamp(b.created)}</span>
                         </Button>
                       </div>
                     </div>
@@ -461,7 +479,7 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
           </ol>
 
           {pendingHalves && (
-            <p className="mt-3 text-[11px] leading-snug text-ash/80">
+            <p className="mt-3 text-[11px] leading-snug text-ash">
               A half that was still pending when the snapshot was taken can land a moment later.
               Refresh to pick it up; a snapshot is only called verified when both FreeTSA and Rekor
               check out.
@@ -476,7 +494,12 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
           key={detailFor?.id ?? 'none'}
           open={detailFor !== null}
           onOpenChange={(open) => {
-            if (!open) setDetailFor(null)
+            if (!open) {
+              setDetailFor(null)
+              // The remount above takes Radix's own focus restore with it, so put
+              // the keyboard user back on the Bundle button they came from.
+              window.requestAnimationFrame(() => bundleTrigger.current?.focus())
+            }
           }}
           appId={selected}
           view={detailFor}
@@ -653,10 +676,10 @@ function BundleDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent aria-describedby="bundle-desc" className="w-[min(640px,calc(100vw-2rem))]">
-        <DialogTitle>Witness bundle</DialogTitle>
+        <DialogTitle>Snapshot details</DialogTitle>
         <DialogDescription id="bundle-desc">
-          The artifact the core keeps for this snapshot. It is what you would hand to someone who
-          doubts the date.
+          What the core stored for this snapshot — the artifact you would hand to someone who doubts
+          the date. FreeTSA is an outside timestamp authority; Rekor is a public transparency log.
         </DialogDescription>
 
         {loading && (
@@ -673,7 +696,12 @@ function BundleDialog({
         )}
 
         {bundle && (
-          <div className="scroll-thin mt-4 max-h-[60vh] space-y-4 overflow-y-auto pr-1 text-sm">
+          <div
+            className="scroll-thin mt-4 max-h-[60vh] space-y-4 overflow-y-auto pr-1 text-sm"
+            tabIndex={0}
+            role="group"
+            aria-label="Bundle contents"
+          >
             <dl className="space-y-1.5 text-xs">
               <div className="flex justify-between gap-4">
                 <dt className="text-ash">Taken</dt>
@@ -693,7 +721,9 @@ function BundleDialog({
             </dl>
 
             <div>
-              <div className="text-[10px] uppercase tracking-widest text-ash">Digest</div>
+              <div className="text-[10px] uppercase tracking-widest text-ash">
+                Digest (fingerprint)
+              </div>
               <p className="mt-1 break-all rounded border border-seam bg-void px-3 py-2 font-mono text-[11px] text-ivory">
                 {bundle.digest || 'No digest recorded in this bundle.'}
               </p>
@@ -714,7 +744,9 @@ function BundleDialog({
                 )}
               </div>
               <div className="rounded border border-seam px-3 py-2">
-                <div className="text-[10px] uppercase tracking-widest text-ash">Rekor</div>
+                <div className="text-[10px] uppercase tracking-widest text-ash">
+                  Rekor (public log)
+                </div>
                 {bundle.rekor ? (
                   <>
                     <p className="mt-1 truncate font-mono text-[11px] text-ivory" title={bundle.rekor.uuid}>

@@ -62,14 +62,14 @@ export function AiTriageToggle({
           className={cn('size-1.5 rounded-full', on ? 'bg-gold' : 'bg-ash/40')}
         />
         AI triage
-        <span aria-hidden className="text-[10px] text-ash/80">
+        <span aria-hidden className="text-[10px] text-ash">
           {on ? 'on' : 'off'}
         </span>
       </button>
       <p
         id={noteId}
         aria-live="polite"
-        className="text-right text-[11px] leading-snug text-ash/80"
+        className="text-right text-[11px] leading-snug text-ash"
       >
         {note()}
       </p>

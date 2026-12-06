@@ -14,7 +14,7 @@ import (
 // triageAsset is a small shipped bundle with the four things the demo cares
 // about: a key, a prompt, a scheduler and a pricing rule.
 const triageAsset = `// app bootstrap
-const OPENAI_KEY = "sk-proj-REALKEY1234567890abcdefXYZ"
+const OPENAI_KEY = "sk-proj-demo-fixture-not-a-real-key"
 export const SYSTEM = "You are StudyForge's tutor, you speak like a patient teacher"
 export function scheduleCard(card, grade) {
   const ease = card.ease * (grade === "easy" ? 1.3 : 1.0)
@@ -196,7 +196,7 @@ func TestTriagePrepareRedactsBeforePreview(t *testing.T) {
 		t.Fatalf("%d previews for %d chunks", len(con.Chunks), len(chunks))
 	}
 	for i, ch := range chunks {
-		if strings.Contains(ch.Text, "REALKEY") || strings.Contains(ch.Text, "sk-proj") {
+		if strings.Contains(ch.Text, "demo-fixture") || strings.Contains(ch.Text, "sk-proj") {
 			t.Fatalf("chunk %d still holds the raw key: %q", i, ch.Text)
 		}
 		preview := con.Chunks[i]
@@ -284,7 +284,7 @@ func TestTriageNeverSendsRawSecret(t *testing.T) {
 		t.Fatalf("model called %d times, want 1", fake.calls)
 	}
 	body := fake.body()
-	for _, secret := range []string{"REALKEY", "sk-proj"} {
+	for _, secret := range []string{"demo-fixture", "sk-proj"} {
 		if strings.Contains(body, secret) {
 			t.Fatalf("request body leaked %q:\n%s", secret, body)
 		}

@@ -144,7 +144,7 @@ export function ConsentDialog({
                   <span aria-hidden className="text-seam">
                     ·
                   </span>
-                  <span className="text-ash/80">showing the first {shown.length}</span>
+                  <span className="text-ash">showing the first {shown.length}</span>
                 </>
               )}
             </div>
@@ -164,7 +164,7 @@ export function ConsentDialog({
                 <ol className="space-y-3">
                   {shown.map((c) => (
                     <li key={c.index}>
-                      <div className="mb-1 font-mono text-[10px] text-ash/70">{lineRange(c)}</div>
+                      <div className="mb-1 font-mono text-[10px] text-ash">{lineRange(c)}</div>
                       <pre className="m-0 line-clamp-3 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-ivory/90">
                         {c.text.trim() || '(empty excerpt)'}
                       </pre>
@@ -174,7 +174,7 @@ export function ConsentDialog({
               )}
             </div>
 
-            <p className="mt-3 text-[11px] text-ash/70">
+            <p className="mt-3 text-[11px] text-ash">
               Redaction already happened in the core. Approving sends exactly this list; Cancel leaves
               everything on this machine.
             </p>

@@ -145,7 +145,7 @@ const PLANS: PlanCard[] = [
     summary: 'The Overclock features for students.',
     includes: [
       'Everything in Overclock',
-      'The same four gated features',
+      'The same four server features',
       'A token marked as a student licence',
     ],
     note: 'The rate is agreed when a token is issued. This screen only checks the signature, plan and expiry.',
@@ -360,7 +360,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
       if (next.active && next.plan !== 'free') {
         const when = next.expires ? ` Expires ${stamp(next.expires)}.` : ''
         setAnnouncement(
-          `${planName(next.plan)} activated. ${next.unlocked.length} of ${gatedFeatureKeys.length} gated features unlocked.${when}`,
+          `${planName(next.plan)} activated. ${next.unlocked.length} of ${gatedFeatureKeys.length} server features unlocked.${when}`,
         )
       } else if (next.plan !== 'free') {
         const problem = inactiveProblem(next)
@@ -397,7 +397,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
       setToken('')
       setActivationProblem(null)
       setConfirmOpen(false)
-      setAnnouncement('Licence removed. Vantage is on Free; the four gated features are locked again.')
+      setAnnouncement('Licence removed. Vantage is on Free; the four server features are locked again.')
     } catch (e) {
       const problem = readActivationProblem(e)
       setDeactivateProblem(problem)
@@ -426,7 +426,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
         </div>
         <div className="flex flex-col items-end gap-1">
           <PlanBadge state={state} />
-          <span className="text-[11px] text-ash/70">current plan</span>
+          <span className="text-[11px] text-ash">current plan</span>
         </div>
       </div>
 
@@ -500,7 +500,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
           <h2 id="overclock-activate" className="text-[11px] uppercase tracking-widest text-ash">
             Activate
           </h2>
-          <span className="text-[11px] text-ash/70">Checked on this machine, not by a server.</span>
+          <span className="text-[11px] text-ash">Checked on this machine, not by a server.</span>
         </div>
 
         <Card>
@@ -529,7 +529,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
               placeholder="Paste the token you were sent"
               aria-describedby={describedBy}
               className={cn(
-                'scroll-thin w-full resize-y rounded-md border bg-void/70 px-3 py-2 font-mono text-[11px] leading-relaxed text-ivory placeholder:text-ash/40',
+                'scroll-thin w-full resize-y rounded-md border bg-void/70 px-3 py-2 font-mono text-[11px] leading-relaxed text-ivory placeholder:text-ash',
                 'focus-visible:border-gold disabled:opacity-50',
                 activationProblem && FAILURE[activationProblem.kind].tone === 'ember'
                   ? 'border-ember/50'
@@ -542,7 +542,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-[11px] text-ash/70">⌘↵ or Ctrl↵ activates.</span>
+              <span className="text-[11px] text-ash">⌘↵ or Ctrl↵ activates.</span>
               <Button
                 type="button"
                 variant="primary"
@@ -579,7 +579,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
         <DialogContent aria-describedby="overclock-deactivate-desc">
           <DialogTitle>Deactivate this licence?</DialogTitle>
           <DialogDescription id="overclock-deactivate-desc">
-            The four gated features lock again and Vantage goes back to Free. Dragnet, Maze files,
+            The four server features lock again and Vantage goes back to Free. Dragnet, Maze files,
             Tripwire and Witness keep working. The licence is not cancelled — you can paste the same
             token back later.
           </DialogDescription>
@@ -682,15 +682,15 @@ function LicenceCard({
               </code>
               <CopyToken text={sessionToken} />
             </div>
-            <p className="mt-1 text-[11px] text-ash/70">
+            <p className="mt-1 text-[11px] text-ash">
               Shown for this visit only; reopen the app and the token is not displayed again.
             </p>
           </>
         )}
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-seam pt-3">
-          <p className="max-w-xl text-[11px] leading-snug text-ash/80">
-            Removing the licence here locks the four gated features again. Local tools keep working,
+          <p className="max-w-xl text-[11px] leading-snug text-ash">
+            Removing the licence here locks the four server features again. Local tools keep working,
             and the same token can be pasted back.
           </p>
           <Button
@@ -731,8 +731,8 @@ function LicenceCard({
             </div>
             <p className={cn('mt-1 text-sm leading-snug', past ? 'text-ember' : 'text-ash')}>
               {past
-                ? 'The expiry has passed, so the four gated features are locked again. Nothing on this machine was deleted.'
-                : 'The core will not unlock the four gated features with this token. Nothing on this machine was deleted.'}
+                ? 'The expiry has passed, so the four server features are locked again. Nothing on this machine was deleted.'
+                : 'The core will not unlock the four server features with this token. Nothing on this machine was deleted.'}
             </p>
           </div>
           <Badge tone={past ? 'ember' : 'ash'}>{past ? 'Expired' : 'Not active'}</Badge>
@@ -763,7 +763,7 @@ function LicenceCard({
         </div>
         <Badge tone="ash">Free</Badge>
       </div>
-      <p className="mt-3 max-w-2xl text-xs leading-snug text-ash/80">
+      <p className="mt-3 max-w-2xl text-xs leading-snug text-ash">
         The four features below need Sentinel's servers; they unlock when you activate a token.
         Nothing is broken or hidden — the local tools are the whole free product.
       </p>
@@ -816,10 +816,10 @@ function GatedFeatures({ license }: { license: LicenseStatus | null }) {
     <section aria-labelledby="overclock-gated" className="mb-8">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="overclock-gated" className="text-[11px] uppercase tracking-widest text-ash">
-          Gated features ·{' '}
+          Server features ·{' '}
           {license ? `${unlocked} of ${gatedFeatureKeys.length} unlocked` : 'state unknown'}
         </h2>
-        <span className="text-[11px] text-ash/70">
+        <span className="text-[11px] text-ash">
           Server-side work, which is what the licence pays for.
         </span>
       </div>
@@ -858,7 +858,7 @@ function GatedFeatures({ license }: { license: LicenseStatus | null }) {
         })}
       </ul>
 
-      <p className="mt-2 text-[11px] leading-snug text-ash/80">{summary}</p>
+      <p className="mt-2 text-[11px] leading-snug text-ash">{summary}</p>
     </section>
   )
 }
@@ -870,7 +870,7 @@ function Pricing({ license }: { license: LicenseStatus | null }) {
         <h2 id="overclock-pricing" className="text-[11px] uppercase tracking-widest text-ash">
           Plans
         </h2>
-        <p className="mt-1 max-w-2xl text-xs leading-snug text-ash/80">
+        <p className="mt-1 max-w-2xl text-xs leading-snug text-ash">
           This build takes no payments and there is no checkout here. Licences are issued by hand;
           the token you are sent is what the screen above verifies.
         </p>
@@ -907,7 +907,7 @@ function Pricing({ license }: { license: LicenseStatus | null }) {
                 ))}
               </ul>
 
-              <p className="mt-3 border-t border-seam pt-2 text-[11px] leading-snug text-ash/70">
+              <p className="mt-3 border-t border-seam pt-2 text-[11px] leading-snug text-ash">
                 {plan.note}
               </p>
             </Card>

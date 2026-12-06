@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"mime"
@@ -171,6 +172,70 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		events.ServeSSE(w, r, bus)
+	})
+
+	// ---- Settings ----
+	// One install, one AI configuration. The row lives in the store so a scan and
+	// the settings screen cannot disagree; with no row the SENTINEL_AI_* env the
+	// app has always used stays in charge, which is why existing demos keep
+	// working untouched.
+
+	// loadAISettings is the single decision point: stored row, else environment.
+	loadAISettings := func(ctx context.Context) (store.AISettings, error) {
+		stored, found, err := st.LoadAISettings(ctx)
+		if err != nil {
+			return store.AISettings{}, err
+		}
+		return resolveAISettings(stored, found), nil
+	}
+
+	// renderSettings is the GET and PUT body. It reloads instead of echoing the
+	// request so the UI always sees what the store now holds, including a key
+	// that was kept rather than replaced.
+	renderSettings := func(ctx context.Context) (settingsResponse, error) {
+		set, err := loadAISettings(ctx)
+		if err != nil {
+			return settingsResponse{}, err
+		}
+		return settingsResponse{AI: viewOfSettings(set), Ollama: probeOllama(ctx)}, nil
+	}
+
+	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		view, err := renderSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+
+	mux.HandleFunc("PUT /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+		var body settingsRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		current, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		next, err := validatedSettings(current, body.AI)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := st.SaveAISettings(r.Context(), next); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		view, err := renderSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
 	})
 
 	// ---- Overclock ----
@@ -418,10 +483,15 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		if !ok {
 			return
 		}
+		set, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 
 		ctx, cancel := context.WithTimeout(r.Context(), scanTimeout)
 		defer cancel()
-		rep, err := scanApp(ctx, *target, scanOptions(body.AI, body.Consent))
+		rep, err := scanApp(ctx, *target, scanOptions(body.AI, body.Consent, set))
 		if err != nil {
 			writeScanError(w, err)
 			return
@@ -467,9 +537,19 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	})
 
 	mux.HandleFunc("GET /api/ai/status", func(w http.ResponseWriter, r *http.Request) {
-		p := dragnet.ProviderFromEnv()
+		set, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		p, configured := providerFromSettings(set)
+		if !configured {
+			// Nothing usable yet: name the client that is missing a key rather
+			// than an empty provider, so the AI screen can say what to fill in.
+			p = dragnet.ProviderFromEnv()
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"configured": dragnet.Configured(p),
+			"configured": configured,
 			"local":      p.Local,
 			"provider":   p.Name,
 			"model":      p.Model,
@@ -495,7 +575,13 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 
 		// Local comes from the same provider decision a scan would make, so the UI
 		// can skip a preview exactly when a real scan would not need one.
-		local := dragnet.ProviderFromEnv().Local
+		set, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		p, _ := providerFromSettings(set)
+		local := p.Local
 		var preview dragnet.Consent
 		opts := dragnet.Options{
 			Local: local,
@@ -865,7 +951,14 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		// the caller must not forget the second step.
 		var decoys []maze.Decoy
 		draftProblems := []maze.Problem{}
-		if p := dragnet.ProviderFromEnv(); dragnet.Configured(p) {
+		// Drafting uses the same settings a scan would: a provider chosen in the
+		// settings screen must not be silently ignored here.
+		set, err := loadAISettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if p, ok := providerFromSettings(set); ok {
 			b, err := maze.Draft(ctx, ai.New(p), target.Name, routes, canaries)
 			if err != nil {
 				decoys = maze.DraftFromTemplates(target.Name, routes, canaries).Decoys
@@ -1019,20 +1112,282 @@ func allowOrigin(origin string) bool {
 	return false
 }
 
+// ollamaDefaultModel is the model dragnet's env default uses, repeated here so a
+// settings row with no model behaves like SENTINEL_AI_PROVIDER=ollama alone.
+const ollamaDefaultModel = "qwen2.5:3b"
+
+// The Ollama probe asks whatever serves $OLLAMA_URL, with a timeout short enough
+// that a settings screen never waits on it: the app has to open on a machine that
+// has never installed Ollama.
+const (
+	defaultOllamaURL   = "http://localhost:11434"
+	ollamaProbeTimeout = 1500 * time.Millisecond
+)
+
+// ollamaClient is separate from ai's shared client: a probe is a courtesy, and a
+// 120s timeout would hang the whole settings reply on a filtered port.
+var ollamaClient = &http.Client{Timeout: ollamaProbeTimeout}
+
+// ollamaStatus is the "can I use a local model?" half of GET /api/settings.
+type ollamaStatus struct {
+	Detected bool     `json:"detected"`
+	Models   []string `json:"models"`
+}
+
+// aiSettingsView is the AI half of GET /api/settings. It exists so the key can
+// never be serialised by accident: the store struct has no JSON tags and this
+// view has no key field, only hasKey.
+type aiSettingsView struct {
+	Provider       string `json:"provider"`
+	BaseURL        string `json:"baseURL"`
+	Model          string `json:"model"`
+	VisionModel    string `json:"visionModel"`
+	ConsentPreview bool   `json:"consentPreview"`
+	HasKey         bool   `json:"hasKey"`
+}
+
+// settingsResponse is the whole GET/PUT /api/settings body.
+type settingsResponse struct {
+	AI     aiSettingsView `json:"ai"`
+	Ollama ollamaStatus   `json:"ollama"`
+}
+
+// settingsRequest is the PUT body: {"ai":{...}}.
+type settingsRequest struct {
+	AI aiSettingsPatch `json:"ai"`
+}
+
+// aiSettingsPatch is the writable half of the settings screen. ConsentPreview is
+// a pointer so a client that omits it keeps the stored choice instead of silently
+// turning cloud previews off.
+type aiSettingsPatch struct {
+	Provider       string `json:"provider"`
+	BaseURL        string `json:"baseURL"`
+	APIKey         string `json:"apiKey"`
+	Model          string `json:"model"`
+	VisionModel    string `json:"visionModel"`
+	ConsentPreview *bool  `json:"consentPreview"`
+}
+
+// aiSettingsFromEnv derives the settings a scan used before this feature
+// existed: cloud when SENTINEL_AI_KEY is set, ollama when
+// SENTINEL_AI_PROVIDER=ollama, otherwise nothing configured. It reads through
+// dragnet.ProviderFromEnv so the settings screen cannot promise a provider a scan
+// would not use.
+func aiSettingsFromEnv() store.AISettings {
+	p := dragnet.ProviderFromEnv()
+	set := store.AISettings{ConsentPreview: true}
+	switch {
+	case p.Local:
+		set.Provider = store.AIProviderOllama
+		set.Model = p.Model
+	case p.APIKey != "":
+		set.Provider = store.AIProviderCloud
+		set.BaseURL = p.BaseURL
+		set.Model = p.Model
+		set.VisionModel = strings.TrimSpace(os.Getenv("SENTINEL_AI_VISION_MODEL"))
+	}
+	return set
+}
+
+// resolveAISettings decides what both a scan and the settings screen believe: a
+// stored row wins outright, and with no row the environment is the truth. It is
+// one function so the two answers can never drift apart.
+func resolveAISettings(stored store.AISettings, found bool) store.AISettings {
+	if found {
+		return normalizeAISettings(stored)
+	}
+	return normalizeAISettings(aiSettingsFromEnv())
+}
+
+// normalizeAISettings fills in the defaults the client would actually use, so the
+// form shows the endpoint and model a scan will call instead of empty fields whose
+// meaning the user has to guess.
+func normalizeAISettings(set store.AISettings) store.AISettings {
+	switch set.Provider {
+	case store.AIProviderCloud:
+		cloud := ai.SentinelCloud() // carries the same env defaults the client applies
+		if set.BaseURL == "" {
+			set.BaseURL = cloud.BaseURL
+		}
+		if set.Model == "" {
+			set.Model = cloud.Model
+		}
+		if set.VisionModel == "" {
+			set.VisionModel = strings.TrimSpace(os.Getenv("SENTINEL_AI_VISION_MODEL"))
+		}
+	case store.AIProviderOllama:
+		if set.Model == "" {
+			set.Model = ollamaDefaultModel
+		}
+		if set.BaseURL == "" {
+			set.BaseURL = ai.Ollama(set.Model).BaseURL
+		}
+	case store.AIProviderBYO:
+		// Nothing to default: PUT validation requires both the endpoint and the
+		// model, so an empty one here means a hand-edited row, which simply does
+		// not run.
+	}
+	return set
+}
+
+// providerFromSettings turns settings into the client a scan would call, and
+// reports whether there is a usable one. A local model needs nothing; a hosted
+// provider without a key cannot run.
+func providerFromSettings(set store.AISettings) (ai.Provider, bool) {
+	switch set.Provider {
+	case store.AIProviderCloud:
+		key := effectiveKey(set)
+		if key == "" {
+			return ai.Provider{}, false
+		}
+		return ai.Provider{Name: "Sentinel Cloud", BaseURL: set.BaseURL, Model: set.Model, APIKey: key}, true
+	case store.AIProviderBYO:
+		if set.BaseURL == "" || set.Model == "" {
+			return ai.Provider{}, false
+		}
+		return ai.BYO(set.BaseURL, effectiveKey(set), set.Model), true
+	case store.AIProviderOllama:
+		p := ai.Ollama(set.Model)
+		if set.BaseURL != "" {
+			p.BaseURL = set.BaseURL
+		}
+		return p, true
+	}
+	return ai.Provider{}, false
+}
+
+// effectiveKey is the key a call would send, and the only thing hasKey exposes.
+// Only the cloud preset falls back to SENTINEL_AI_KEY: a BYO endpoint without a
+// key may be a local server, and it must never be handed the Sentinel Cloud key
+// by accident.
+func effectiveKey(set store.AISettings) string {
+	if k := strings.TrimSpace(set.APIKey); k != "" {
+		return k
+	}
+	if set.Provider == store.AIProviderCloud {
+		return strings.TrimSpace(os.Getenv("SENTINEL_AI_KEY"))
+	}
+	return ""
+}
+
+// viewOfSettings renders resolved settings for the wire. hasKey is everything the
+// UI learns about the key; the key itself never leaves the machine.
+func viewOfSettings(set store.AISettings) aiSettingsView {
+	return aiSettingsView{
+		Provider:       set.Provider,
+		BaseURL:        set.BaseURL,
+		Model:          set.Model,
+		VisionModel:    set.VisionModel,
+		ConsentPreview: set.ConsentPreview,
+		HasKey:         effectiveKey(set) != "",
+	}
+}
+
+// validatedSettings applies patch to current and checks the result could work.
+// The error text is shown to the user as-is, so each one is a sentence naming the
+// field that has to change.
+func validatedSettings(current store.AISettings, patch aiSettingsPatch) (store.AISettings, error) {
+	next := store.AISettings{
+		Provider:       strings.TrimSpace(patch.Provider),
+		BaseURL:        strings.TrimSpace(patch.BaseURL),
+		APIKey:         strings.TrimSpace(patch.APIKey),
+		Model:          strings.TrimSpace(patch.Model),
+		VisionModel:    strings.TrimSpace(patch.VisionModel),
+		ConsentPreview: current.ConsentPreview,
+	}
+	if patch.ConsentPreview != nil {
+		next.ConsentPreview = *patch.ConsentPreview
+	}
+	if next.APIKey == "" {
+		// Empty means "keep the stored key" (the UI never sees it). Merging here
+		// as well as in the store keeps validation and the saved row in agreement.
+		next.APIKey = current.APIKey
+	}
+
+	switch next.Provider {
+	case store.AIProviderCloud:
+		// The key may already be stored or come from the environment, so an empty
+		// field is not "no key".
+		if effectiveKey(next) == "" {
+			return store.AISettings{}, errors.New("cloud needs an API key: paste one in, or set SENTINEL_AI_KEY")
+		}
+	case store.AIProviderBYO:
+		if next.BaseURL == "" {
+			return store.AISettings{}, errors.New("byo needs a baseURL, for example https://api.example.com/v1")
+		}
+		if next.Model == "" {
+			return store.AISettings{}, errors.New("byo needs a model name, for example gpt-4o-mini")
+		}
+	case store.AIProviderOllama:
+		// A local model needs no key: that is the point of running one.
+	default:
+		return store.AISettings{}, fmt.Errorf("provider must be cloud, byo or ollama, got %q", next.Provider)
+	}
+	return normalizeAISettings(next), nil
+}
+
+// probeOllama reports whether a local Ollama answers and which models it serves.
+// A failed probe is "not detected", never an endpoint error: a missing local
+// model is a normal install, not a broken request.
+func probeOllama(ctx context.Context) ollamaStatus {
+	out := ollamaStatus{Models: []string{}} // never null: the UI maps over it
+
+	base := strings.TrimSpace(os.Getenv("OLLAMA_URL"))
+	if base == "" {
+		base = defaultOllamaURL
+	}
+	ctx, cancel := context.WithTimeout(ctx, ollamaProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/tags", nil)
+	if err != nil {
+		return out
+	}
+	res, err := ollamaClient.Do(req)
+	if err != nil {
+		return out
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return out
+	}
+
+	var tags struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	// A local server is trusted, but a cap keeps a stuck stream from filling
+	// memory on a machine that is already short of it.
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&tags); err != nil {
+		return out
+	}
+	for _, m := range tags.Models {
+		if name := strings.TrimSpace(m.Name); name != "" {
+			out.Models = append(out.Models, name)
+		}
+	}
+	out.Detected = true
+	return out
+}
+
 // scanOptions decides whether a scan may use a model. Cloud providers are used
-// only when the request carries consent; a local provider needs none. With
-// neither configured the scan stays rules-only, which is the default.
-func scanOptions(want, consent bool) dragnet.Options {
+// only when the request carries consent and the install still previews cloud
+// calls (consent_preview); a local provider needs none. With nothing configured
+// the scan stays rules-only, which is the default.
+func scanOptions(want, consent bool, set store.AISettings) dragnet.Options {
 	if !want {
 		return dragnet.Options{}
 	}
-	p := dragnet.ProviderFromEnv()
-	if !dragnet.Configured(p) {
+	p, ok := providerFromSettings(set)
+	if !ok {
 		return dragnet.Options{}
 	}
 	// Local and Consent come from one provider decision, so /api/ai/status, the
-	// consent preview and the scan itself can never disagree about them.
-	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: p.Local || consent}
+	// consent preview and the scan itself can never disagree about them. The
+	// preview setting can only withhold consent, never add it.
+	return dragnet.Options{AI: ai.New(p), Local: p.Local, Consent: p.Local || (consent && set.ConsentPreview)}
 }
 
 // scanTimeout bounds one scan, whether counted from the HTTP request or from the

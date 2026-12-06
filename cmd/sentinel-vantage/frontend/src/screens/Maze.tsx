@@ -37,14 +37,14 @@ function readProblem(e: unknown): Problem {
     }
     return {
       message: said || `The core answered ${e.status}.`,
-      hint: 'Nothing was written to your app and nothing was signed.',
+      hint: 'Nothing was written to your app and nothing was signed. Try again; if it keeps failing, the core log on :7710 has the reason.',
       unavailable: false,
     }
   }
   const said = e instanceof Error ? e.message.trim() : ''
   return {
     message: said || 'The core did not answer.',
-    hint: 'Maze runs on the local core at :7710. Nothing was written to your app.',
+    hint: 'Maze runs on the local core at :7710. Start it with make dev and try again. Nothing was written to your app.',
     unavailable: false,
   }
 }
@@ -389,22 +389,28 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       )}
 
       {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App">
+        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to write for">
           {apps.map((a) => (
             <button
               key={a.id}
               type="button"
               aria-pressed={a.id === selected}
+              aria-label={`${a.name}, ${a.isURL ? 'link' : 'folder'}`}
               onClick={() => setSelected(a.id)}
               className={cn(
                 'rounded-md border px-3 py-1.5 text-xs',
                 a.id === selected
-                  ? 'border-gold/50 bg-raised text-ivory'
+                  ? 'border-gold/50 bg-raised font-medium text-ivory'
                   : 'border-seam text-ash hover:text-ivory',
               )}
             >
+              {a.id === selected && (
+                <span aria-hidden className="mr-1.5 text-gold">
+                  ✓
+                </span>
+              )}
               {a.name}
-              <span className="ml-2 text-ash/60">{a.isURL ? 'URL' : 'folder'}</span>
+              <span className="ml-2 text-ash">{a.isURL ? 'link' : 'folder'}</span>
             </button>
           ))}
         </div>
@@ -482,14 +488,16 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                   <h2 id="maze-files" className="text-[11px] uppercase tracking-widest text-ash">
                     Honest files · {files.length}
                   </h2>
-                  <span className="text-[11px] text-ash/70">
+                  <span className="text-[11px] text-ash">
                     Given to every agent, before any decoy.
                   </span>
                 </div>
 
                 {files.length === 0 ? (
                   <Card>
-                    <CardTitle>No files in this bundle</CardTitle>
+                    <h3 className="text-sm font-semibold tracking-wide text-ivory">
+                      No files in this bundle
+                    </h3>
                     <CardBody className="mt-1">
                       The core returned a bundle without honest files. Do not approve it — nothing
                       here is safe to serve until AGENTS.md, llms.txt and robots.txt exist.
@@ -516,7 +524,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                           className={cn(
                             'rounded-md px-2.5 py-1 font-mono text-[11px] transition-colors',
                             name === activeName
-                              ? 'bg-raised text-ivory'
+                              ? 'bg-raised font-semibold text-ivory'
                               : 'text-ash hover:bg-raised/60 hover:text-ivory',
                           )}
                         >
@@ -561,14 +569,16 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                   <h2 id="maze-decoys" className="text-[11px] uppercase tracking-widest text-ash">
                     Decoys · {decoys.length}
                   </h2>
-                  <span className="text-[11px] text-ash/70">
+                  <span className="text-[11px] text-ash">
                     Only for sessions Perimeter has flagged.
                   </span>
                 </div>
 
                 {decoys.length === 0 ? (
                   <Card>
-                    <CardTitle>No decoys in this bundle</CardTitle>
+                    <h3 className="text-sm font-semibold tracking-wide text-ivory">
+                      No decoys in this bundle
+                    </h3>
                     <CardBody className="mt-1">
                       A bundle with no decoys is still valid: every session, flagged or not, gets the
                       same honest files.
@@ -629,7 +639,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       )}
 
       {!bundle && !loadingStored && apps.length > 0 && selected !== null && (
-        <p className="mt-4 max-w-2xl text-xs leading-snug text-ash/80">
+        <p className="mt-4 max-w-2xl text-xs leading-snug text-ash">
           Drafting reads the app's licence and route table; it writes nothing into your app. Approving
           signs one bundle and stores it for Perimeter to load.
         </p>
@@ -668,7 +678,7 @@ function Counter({ stats }: { stats: MazeStats }) {
       className="mb-5 rounded-lg border border-seam bg-basalt/80 px-4 py-3"
     >
       <h2 id="maze-counter" className="text-[10px] uppercase tracking-widest text-ash">
-        Absorbed
+        Absorbed requests
       </h2>
       <p className="mt-1 text-sm text-ivory">
         Maze absorbed{' '}
@@ -770,7 +780,7 @@ function LinterPanel({
                 <p className="mt-1 text-xs leading-snug text-ash">
                   {p.detail || 'The linter gave no detail for this warning.'}
                 </p>
-                {p.rule && <p className="mt-1 font-mono text-[10px] text-ash/70">{p.rule}</p>}
+                {p.rule && <p className="mt-1 font-mono text-[10px] text-ash">{p.rule}</p>}
               </li>
             ))}
           </ul>
@@ -801,7 +811,7 @@ function LinterPanel({
           disabled={blockedReason !== null || approving}
           aria-describedby={blockedReason ? 'maze-approve-why' : undefined}
         >
-          {approving ? 'Signing…' : signed ? 'Approved' : 'Approve bundle'}
+          {approving ? 'Signing…' : signed ? 'Approved' : 'Approve and sign'}
         </Button>
         {blockedReason && (
           <p id="maze-approve-why" className="mt-2 text-[11px] leading-snug text-ash">

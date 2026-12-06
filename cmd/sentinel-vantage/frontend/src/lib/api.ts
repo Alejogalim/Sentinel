@@ -61,6 +61,53 @@ export type AIStatus = {
   model: string
 }
 
+/**
+ * Where the core gets its model from.
+ * - cloud: Sentinel's own hosted models (needs a licence)
+ * - byo: any OpenAI-compatible endpoint the user owns
+ * - ollama: a model running on this machine
+ */
+export type AIProviderKind = 'cloud' | 'byo' | 'ollama'
+
+/** One provider choice plus the knobs the UI may change. */
+export type AISettings = {
+  provider: AIProviderKind
+  baseURL: string
+  /** Text model: triage, fixes, copy. Empty means the core picks a default. */
+  model: string
+  /** Vision model: screenshots. Empty means no image work. */
+  visionModel: string
+  /** Show the redacted snippets before any cloud call. */
+  consentPreview: boolean
+  /** The core stores the key; the raw value is never returned. */
+  hasKey: boolean
+}
+
+/** What Ollama reports about this machine. */
+export type OllamaStatus = {
+  detected: boolean
+  models: string[]
+}
+
+/** GET /api/settings. Newer than the shell: 404 means this build has no route. */
+export type Settings = {
+  ai: AISettings
+  ollama: OllamaStatus
+}
+
+/**
+ * The PUT body. An empty or absent apiKey means "keep the stored key":
+ * the screen never has the old key to send back.
+ */
+export type AISettingsUpdate = {
+  provider: AIProviderKind
+  baseURL: string
+  model: string
+  visionModel: string
+  consentPreview: boolean
+  apiKey?: string
+}
+
 /** One redacted excerpt POST /api/dragnet/consent would send to a model. */
 export type ConsentChunk = {
   index: number
@@ -250,6 +297,43 @@ export function licenseUnlocked(license: LicenseStatus, key: GatedFeatureKey): b
   return license.active && license.unlocked.includes(key)
 }
 
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function aiProvider(value: unknown): AIProviderKind {
+  return value === 'byo' || value === 'ollama' || value === 'cloud' ? value : 'cloud'
+}
+
+/**
+ * The core's answer, made safe. A partial body does not crash the screen:
+ * unknown providers read as Sentinel Cloud, a missing consent flag reads on
+ * (the privacy-safe default), and hasKey is only true when the core says so.
+ */
+export function normaliseSettings(input: unknown): Settings {
+  const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  const rawAI = (raw.ai && typeof raw.ai === 'object' ? raw.ai : {}) as Record<string, unknown>
+  const rawOllama = (
+    raw.ollama && typeof raw.ollama === 'object' ? raw.ollama : {}
+  ) as Record<string, unknown>
+  return {
+    ai: {
+      provider: aiProvider(rawAI.provider),
+      baseURL: text(rawAI.baseURL),
+      model: text(rawAI.model),
+      visionModel: text(rawAI.visionModel),
+      consentPreview: rawAI.consentPreview !== false,
+      hasKey: rawAI.hasKey === true,
+    },
+    ollama: {
+      detected: rawOllama.detected === true,
+      models: Array.isArray(rawOllama.models)
+        ? rawOllama.models.filter((m): m is string => typeof m === 'string' && m.trim() !== '')
+        : [],
+    },
+  }
+}
+
 export type CoreEvent = {
   ts: string
   session: string
@@ -298,6 +382,15 @@ export const api = {
   // both as "not available yet" and say so, so Dragnet stays rule-only instead
   // of breaking.
   aiStatus: () => request<AIStatus>('/api/ai/status'),
+  // Settings routes are newer still. A core built before them answers 404 (and
+  // an unfinished one 501); useSettings names that state instead of failing.
+  // PUT with an empty apiKey keeps the key the core already stored.
+  getSettings: () => request<unknown>('/api/settings').then(normaliseSettings),
+  putSettings: (ai: AISettingsUpdate) =>
+    request<unknown>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ ai }),
+    }).then(normaliseSettings),
   consent: (appId: number) =>
     request<ConsentPreview>('/api/dragnet/consent', {
       method: 'POST',

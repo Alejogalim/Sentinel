@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useMemo, useState } from 'react'
 import { AddAppDialog } from './components/AddAppDialog'
 import { Badge } from './components/ui/badge'
@@ -11,6 +11,12 @@ import { Overclock } from './screens/Overclock'
 import { Witness } from './screens/Witness'
 import Monitor from './screens/Monitor'
 import { Settings } from './screens/Settings'
+import {
+  Wizard,
+  markWizardCompleted,
+  resetWizard,
+  wizardCompleted,
+} from './screens/Wizard'
 import { useApps } from './lib/useApps'
 import { useCore, type CoreStatus } from './lib/useCore'
 import { useEvents } from './lib/useEvents'
@@ -51,6 +57,8 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('simple')
   const [screen, setScreen] = useState<Screen['id']>('apps')
   const [addOpen, setAddOpen] = useState(false)
+  /** Simple mode opens on the three-step setup until it has been finished or skipped. */
+  const [wizardDone, setWizardDone] = useState(wizardCompleted)
 
   const core = useCore()
   const events = useEvents(core.status)
@@ -60,6 +68,30 @@ export default function App() {
     () => nav.filter((n) => mode === 'advanced' || simpleScreens.includes(n.id)),
     [mode],
   )
+
+  /** Setup replaces the Apps screen only in Simple mode, and only once. */
+  const inSetup = mode === 'simple' && !wizardDone && screen === 'apps'
+  const reduceMotion = useReducedMotion()
+
+  function finishSetup() {
+    markWizardCompleted()
+    setWizardDone(true)
+    setScreen('apps')
+  }
+
+  function switchToAdvanced() {
+    // Leaving setup on purpose counts as done: coming back must not trap anyone.
+    markWizardCompleted()
+    setWizardDone(true)
+    setMode('advanced')
+  }
+
+  function restartSetup() {
+    resetWizard()
+    setWizardDone(false)
+    setMode('simple')
+    setScreen('apps')
+  }
 
   return (
     <div className="flex h-full min-h-screen bg-void text-ivory">
@@ -83,7 +115,7 @@ export default function App() {
             if (items.length === 0) return null
             return (
               <div key={section}>
-                <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-ash/70">
+                <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-ash">
                   {section === 'overview'
                     ? 'Overview'
                     : section === 'protect'
@@ -140,29 +172,48 @@ export default function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between gap-4 border-b border-seam px-8 py-3">
           <div className="text-xs text-ash">
-            {apps.length === 0
-              ? 'Nothing protected yet'
-              : `${apps.length} app${apps.length === 1 ? '' : 's'} protected`}
+            {inSetup
+              ? apps.length === 0
+                ? 'No app added yet'
+                : `${apps.length} app${apps.length === 1 ? '' : 's'} added`
+              : apps.length === 0
+                ? 'Nothing protected yet'
+                : `${apps.length} app${apps.length === 1 ? '' : 's'} protected`}
           </div>
           <div className="flex items-center gap-3">
             <ModeToggle mode={mode} onChange={setMode} />
-            <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
-              Add app
-            </Button>
+            {!inSetup && (
+              <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+                Add app
+              </Button>
+            )}
           </div>
         </header>
 
         <main className="scroll-thin flex-1 overflow-y-auto px-8 py-7">
           <AnimatePresence mode="wait">
             <motion.div
-              key={screen + mode}
-              initial={{ opacity: 0, y: 6 }}
+              key={screen + mode + (inSetup ? '-setup' : '')}
+              initial={reduceMotion ? false : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: 'easeOut' }}
+              exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={reduceMotion ? { duration: 0 } : { duration: 0.16, ease: 'easeOut' }}
               className="max-w-5xl"
             >
-              {screen === 'apps' && (
+              {inSetup && (
+                <Wizard
+                  apps={apps}
+                  status={core.status}
+                  onAdd={addApp}
+                  onFinish={finishSetup}
+                  onOpenReport={() => {
+                    finishSetup()
+                    setScreen('dragnet')
+                  }}
+                  onSwitchToAdvanced={switchToAdvanced}
+                />
+              )}
+              {screen === 'apps' && !inSetup && (
                 <Apps
                   apps={apps}
                   status={core.status}
@@ -183,6 +234,8 @@ export default function App() {
                   version={core.version}
                   events={events.state}
                   eventCount={events.count}
+                  mode={mode}
+                  onRestartSetup={mode === 'simple' ? restartSetup : undefined}
                 />
               )}
               {screen !== 'apps' &&

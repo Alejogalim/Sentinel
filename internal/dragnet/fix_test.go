@@ -320,7 +320,7 @@ func TestFixSecretEnvGo(t *testing.T) {
 import "os"
 
 func main() {
-	apiKey := "sk-proj-go-demo-0123456789abcdef"
+	apiKey := "sk-proj-go-demo-not-a-real-key"
 	_ = apiKey
 	_ = os.Getenv
 }
@@ -349,7 +349,7 @@ func main() {
 	write(t, filepath.Join(noImport, "main.go"), `package main
 
 func main() {
-	apiKey := "sk-proj-go-demo-0123456789abcdef"
+	apiKey := "sk-proj-go-demo-not-a-real-key"
 	_ = apiKey
 }
 `)
@@ -543,7 +543,7 @@ func TestFixApplyRefusesAfterFileEdit(t *testing.T) {
 			name:    "secret rotated",
 			fixKind: KindSecretEnv,
 			edit: func(t *testing.T, p string, _ Fix) {
-				replaceInFile(t, p, "sk-proj-studyforge-demo-key-4f8a2c9e", "sk-proj-rotated-key-000000000000")
+				replaceInFile(t, p, "sk-proj-studyforge-demo-key-4f8a2c9e", "sk-proj-rotated-key-for-test")
 			},
 		},
 		{
