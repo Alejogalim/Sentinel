@@ -249,6 +249,8 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 		writeJSON(w, http.StatusOK, row)
 	})
 
+	v.registerVerify(mux, appByID)
+
 	mux.HandleFunc("POST /api/vantage/fix/preview", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AppID int64  `json:"appId"`

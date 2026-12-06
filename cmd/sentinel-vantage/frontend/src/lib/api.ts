@@ -841,6 +841,28 @@ export type VantageFindingRow = {
   lastRun?: number
   resolved?: string
   reopened?: boolean
+  /** The last verification's answer: did the fix hold? */
+  verdict?: 'closed' | 'still_open' | 'error'
+  verifiedAt?: string
+}
+
+/** One verification's answer for one finding. */
+export type VantageVerifyVerdict = {
+  fingerprint: string
+  title: string
+  verdict: 'closed' | 'still_open' | 'error'
+  detail?: string
+}
+
+/** The result of a verification run. */
+export type VantageVerifyResult = {
+  runId: string
+  target: string
+  mode: string
+  requests: number
+  duration: number
+  verdicts: VantageVerifyVerdict[]
+  summary: string
 }
 
 export type VantageRunSummary = {
@@ -1129,6 +1151,12 @@ export const api = {
     }),
   vantageClearAuth: (appId: number, slot?: 'cookie' | 'bearer') =>
     request<void>(`/api/vantage/auth/${appId}${slot ? `?slot=${slot}` : ''}`, { method: 'DELETE' }),
+  /** Re-run the checks behind open findings and answer whether each fix holds. */
+  vantageVerify: (appId: number, fingerprints?: string[], consent?: boolean) =>
+    request<VantageVerifyResult>('/api/vantage/verify', {
+      method: 'POST',
+      body: JSON.stringify({ appId, fingerprints, consent }),
+    }),
   vantageFindings: (appId: number, status?: string) =>
     request<VantageFindingRow[]>(
       `/api/vantage/findings?appId=${appId}${status ? `&status=${encodeURIComponent(status)}` : ''}`,

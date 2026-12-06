@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/Alejogalim/sentinel/internal/adversary"
 )
@@ -527,5 +529,46 @@ func TestReopenedRowKeepsItsResolvedTime(t *testing.T) {
 	}
 	if row.Resolved == nil {
 		t.Error("the resolved time was dropped: the row lost the fact that it had been fixed")
+	}
+}
+
+// A verdict is what a verification answers, and it is not the status: a person
+// can say "fixed" and a check can still prove the weakness.
+func TestSetFindingVerdict(t *testing.T) {
+	st, app := labApp(t)
+	ctx := context.Background()
+	fs := fingerprintSample([]adversary.Finding{urlRow("")})
+	if _, err := st.ReconcileFindings(ctx, app.ID, 1, fs, true, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	fp := fs[0].Fingerprint
+
+	if _, err := st.SetFindingVerdict(ctx, app.ID, fp, "closed", time.Now().UTC()); err != nil {
+		t.Fatalf("SetFindingVerdict: %v", err)
+	}
+	row, err := st.LoadFinding(ctx, app.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Verdict != "closed" {
+		t.Errorf("verdict = %q, want closed", row.Verdict)
+	}
+	if row.VerifiedAt == nil {
+		t.Error("no verified_at")
+	}
+	if row.Status != StatusOpen {
+		t.Errorf("a verdict changed the status to %q", row.Status)
+	}
+
+	for _, bad := range []string{"", "fixed", "no", "CLOSED"} {
+		if _, err := st.SetFindingVerdict(ctx, app.ID, fp, bad, time.Now()); err == nil {
+			t.Errorf("SetFindingVerdict(%q) succeeded", bad)
+		}
+	}
+	if _, err := st.SetFindingVerdict(ctx, app.ID, "", "closed", time.Now()); err == nil {
+		t.Error("an empty fingerprint was accepted")
+	}
+	if _, err := st.SetFindingVerdict(ctx, app.ID, "no-such", "closed", time.Now()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown fingerprint = %v, want ErrNotFound", err)
 	}
 }

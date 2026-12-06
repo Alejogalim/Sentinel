@@ -12,6 +12,7 @@ import {
   type VantageSeverity,
   type VantageStatus,
   type VantageStep,
+  type VantageVerifyResult,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
@@ -931,6 +932,9 @@ function FindingsHistory({ appId, reportVersion }: { appId: number; reportVersio
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<number | null>(null)
+  const [verifying, setVerifying] = useState(false)
+  const [verified, setVerified] = useState<VantageVerifyResult | null>(null)
+  const [verifyError, setVerifyError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!appId) return
@@ -950,6 +954,25 @@ function FindingsHistory({ appId, reportVersion }: { appId: number; reportVersio
   useEffect(() => {
     void load()
   }, [load, reportVersion])
+
+  // Verify re-runs the checks behind every open finding and answers which fixes
+  // hold. It is the loop the product was missing: "I fixed it" becomes "Vantage
+  // proves it".
+  async function verify() {
+    if (verifying) return
+    setVerifying(true)
+    setVerifyError(null)
+    setVerified(null)
+    try {
+      const res = await api.vantageVerify(appId)
+      setVerified(res)
+      await load()
+    } catch (e) {
+      setVerifyError(messageOf(e))
+    } finally {
+      setVerifying(false)
+    }
+  }
 
   async function decide(row: VantageFindingRow, status: 'acknowledged' | 'fixed' | 'false_positive' | 'open') {
     setBusy(row.id)
@@ -978,13 +1001,36 @@ function FindingsHistory({ appId, reportVersion }: { appId: number; reportVersio
         &ldquo;fixed&rdquo; by accident.
       </p>
 
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" onClick={() => void verify()} disabled={verifying} loading={verifying}>
+          Verify fixes
+        </Button>
+        <p className="text-xs text-ash">
+          Re-runs the checks behind every open finding and says which ones it can no longer prove.
+        </p>
+      </div>
+
+      {verified && (
+        <p className="mt-2 border border-verdigris/30 px-3 py-2 text-xs text-verdigris">
+          {verified.summary}{' '}
+          <span className="text-ash">
+            ({verified.requests} request{verified.requests === 1 ? '' : 's'}, {verified.mode})
+          </span>
+        </p>
+      )}
+      {verifyError && <p className="mt-2 text-xs text-ember">{verifyError}</p>}
+
       <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter findings">
         {historyFilters.map((f) => (
           <button
             key={f.key || 'all'}
             type="button"
             aria-pressed={filter === f.key}
-            onClick={() => setFilter(f.key)}
+            onClick={() => {
+              setFilter(f.key)
+              setVerified(null)
+              setVerifyError(null)
+            }}
             className={cn(
               'rounded-md border px-2.5 py-1 text-xs',
               filter === f.key
@@ -1016,6 +1062,16 @@ function FindingsHistory({ appId, reportVersion }: { appId: number; reportVersio
               <p className="text-ivory">
                 {r.title}
                 {r.reopened && <Badge tone="ember" className="ml-2">back again</Badge>}
+                {r.verdict === 'closed' && (
+                  <Badge tone="verdigris" className="ml-2">
+                    fix proven
+                  </Badge>
+                )}
+                {r.verdict === 'still_open' && r.status === 'fixed' && (
+                  <Badge tone="ember" className="ml-2">
+                    marked fixed, still provable
+                  </Badge>
+                )}
               </p>
               <p className="mt-0.5 break-words font-mono text-[11px] text-ash">{r.location}</p>
               <p className="mt-0.5 text-[11px] text-ash">

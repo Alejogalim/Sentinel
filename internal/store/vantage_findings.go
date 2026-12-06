@@ -53,6 +53,12 @@ type VantageFinding struct {
 	// Reopened is true when the row is open again after a fix: the scan cannot
 	// see the fix, so the row proves the weakness is back.
 	Reopened bool `json:"reopened,omitempty"`
+	// Verdict is the last verification's answer for this row: "closed",
+	// "still_open" or "error", with when it was recorded. It is separate from
+	// status because a person can mark a fix by hand and a check can prove it,
+	// and the two disagreeing is information.
+	Verdict    string     `json:"verdict,omitempty"`
+	VerifiedAt *time.Time `json:"verifiedAt,omitempty"`
 }
 
 // surfaceOf says which side of an app a finding was seen on. A run that only
@@ -152,7 +158,8 @@ func (s *Store) ReconcileFindings(ctx context.Context, appID, runID int64, findi
 	for fp, f := range seen {
 		row, err := scanVantageFinding(tx.QueryRowContext(ctx,
 			`SELECT id, app_id, fingerprint, severity, category, title, evidence, location, surface,
-			        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved
+			        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved,
+		        verdict, verified_at
 			 FROM vantage_findings WHERE app_id = ? AND fingerprint = ?`, appID, fp))
 		switch {
 		case errors.Is(err, ErrNotFound):
@@ -212,7 +219,8 @@ func (s *Store) ReconcileFindings(ctx context.Context, appID, runID int64, findi
 	// that stops seeing it changes nothing.
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, app_id, fingerprint, severity, category, title, evidence, location, surface,
-		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved
+		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved,
+		        verdict, verified_at
 		 FROM vantage_findings WHERE app_id = ? AND status IN (?, ?)`,
 		appID, StatusOpen, StatusAcknowledged)
 	if err != nil {
@@ -308,7 +316,8 @@ func (s *Store) insertFinding(ctx context.Context, tx *sql.Tx, appID, runID int6
 func (s *Store) suppressedFindings(ctx context.Context, appID int64) ([]VantageFinding, error) {
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT id, app_id, fingerprint, severity, category, title, evidence, location, surface,
-		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved
+		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved,
+		        verdict, verified_at
 		 FROM vantage_findings WHERE app_id = ? AND status IN (?, ?) ORDER BY last_seen DESC`,
 		appID, StatusAcknowledged, StatusFalsePositive)
 	if err != nil {
@@ -335,7 +344,8 @@ func (s *Store) suppressedFindings(ctx context.Context, appID int64) ([]VantageF
 // before.
 func (s *Store) ListVantageFindings(ctx context.Context, appID int64, status string) ([]VantageFinding, error) {
 	q := `SELECT id, app_id, fingerprint, severity, category, title, evidence, location, surface,
-	             depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved
+	             depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved,
+	             verdict, verified_at
 	      FROM vantage_findings WHERE app_id = ?`
 	args := []any{appID}
 	switch strings.TrimSpace(status) {
@@ -399,7 +409,8 @@ func (s *Store) SetFindingStatus(ctx context.Context, appID, findingID int64, st
 	}
 	row, err := scanVantageFinding(s.DB.QueryRowContext(ctx,
 		`SELECT id, app_id, fingerprint, severity, category, title, evidence, location, surface,
-		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved
+		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved,
+		        verdict, verified_at
 		 FROM vantage_findings WHERE id = ?`, findingID))
 	if err != nil {
 		return VantageFinding{}, err
@@ -411,7 +422,8 @@ func (s *Store) SetFindingStatus(ctx context.Context, appID, findingID int64, st
 func (s *Store) LoadFinding(ctx context.Context, appID, findingID int64) (VantageFinding, error) {
 	return scanVantageFinding(s.DB.QueryRowContext(ctx,
 		`SELECT id, app_id, fingerprint, severity, category, title, evidence, location, surface,
-		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved
+		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved,
+		        verdict, verified_at
 		 FROM vantage_findings WHERE id = ? AND app_id = ?`, findingID, appID))
 }
 
@@ -424,9 +436,10 @@ func scanVantageFinding(sc interface{ Scan(...any) error }) (VantageFinding, err
 		resolved            sql.NullString
 		firstRun, lastRun   sql.NullInt64
 	)
+	var verifiedAt sql.NullString
 	err := sc.Scan(&f.ID, &f.AppID, &f.Fingerprint, &f.Severity, &f.Category, &f.Title,
 		&f.Evidence, &f.Location, &f.Surface, &f.Depth, &f.Confidence, &autofix, &f.Status,
-		&firstSeen, &lastSeen, &firstRun, &lastRun, &resolved)
+		&firstSeen, &lastSeen, &firstRun, &lastRun, &resolved, &f.Verdict, &verifiedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return VantageFinding{}, ErrNotFound
 	}
@@ -448,6 +461,13 @@ func scanVantageFinding(sc interface{ Scan(...any) error }) (VantageFinding, err
 		}
 		f.Resolved = &at
 	}
+	if verifiedAt.Valid && verifiedAt.String != "" {
+		at, err := time.Parse(time.RFC3339, verifiedAt.String)
+		if err != nil {
+			return VantageFinding{}, fmt.Errorf("store: parse finding %d verified_at: %w", f.ID, err)
+		}
+		f.VerifiedAt = &at
+	}
 	// An open row that was resolved before is one the scan saw come back. The
 	// resolved time stays: it is the record of when it was fixed.
 	if f.Status == StatusOpen && f.Resolved != nil {
@@ -464,4 +484,40 @@ func findingDepth(f adversary.Finding) int {
 		return f.Depth
 	}
 	return adversary.CategoryDepth(f.Category)
+}
+
+// SetFindingVerdict records the answer of a verification. The verdict is not the
+// status: a person may mark a fix by hand and a check may then prove it, and
+// "marked fixed, still provable" is a real state worth keeping.
+func (s *Store) SetFindingVerdict(ctx context.Context, appID int64, fingerprint, verdict string, at time.Time) (VantageFinding, error) {
+	switch verdict {
+	case "closed", "still_open", "error":
+	default:
+		return VantageFinding{}, InvalidError("store: verdict must be closed, still_open or error")
+	}
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		return VantageFinding{}, InvalidError("store: a verdict needs a fingerprint")
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE vantage_findings SET verdict = ?, verified_at = ? WHERE app_id = ? AND fingerprint = ?`,
+		verdict, formatTime(at.UTC()), appID, fingerprint)
+	if err != nil {
+		return VantageFinding{}, fmt.Errorf("store: set finding verdict: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return VantageFinding{}, fmt.Errorf("store: set finding verdict: %w", err)
+	}
+	if n == 0 {
+		return VantageFinding{}, ErrNotFound
+	}
+	return scanVantageFinding(s.DB.QueryRowContext(ctx,
+		`SELECT id, app_id, fingerprint, severity, category, title, evidence, location, surface,
+		        depth, confidence, autofix, status, first_seen, last_seen, first_run, last_run, resolved,
+		        verdict, verified_at
+		 FROM vantage_findings WHERE app_id = ? AND fingerprint = ?`, appID, fingerprint))
 }

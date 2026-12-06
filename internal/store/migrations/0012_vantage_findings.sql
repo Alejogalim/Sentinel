@@ -38,8 +38,15 @@ CREATE TABLE vantage_findings (
 	first_run   INTEGER,
 	last_run    INTEGER,
 	resolved    TEXT,
+	verdict     TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('', 'closed', 'still_open', 'error')),
+	verified_at TEXT,
 	UNIQUE (app_id, fingerprint)
 ) STRICT;
 
 CREATE INDEX vantage_findings_app_status ON vantage_findings (app_id, status, last_seen DESC);
 CREATE INDEX vantage_findings_run ON vantage_findings (last_run);
+
+-- A verdict is the answer to "did my fix work": a verification re-runs the
+-- checks behind a finding and records closed / still_open / error. It is
+-- separate from status on purpose - a person can mark a fix by hand and a run
+-- can prove it, and the two disagreeing is information.

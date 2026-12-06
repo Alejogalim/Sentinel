@@ -418,6 +418,19 @@ PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> van
                                                 (400: slot/header mismatch, unknown slot, bad id;
                                                  503: no vault on this machine; empty value = delete)
 DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// Verify after fix: one route that re-runs the checks and answers whether a fix
+// holds. It runs as deep as the deepest finding it is checking, is read-only,
+// and needs a live URL (a fixed source folder proves nothing until it is served).
+POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
+                                                (409: no open finding / app has no URL;
+                                                 400: a fingerprint this app never proved, or a
+                                                 public target without consent; 404: unknown app)
+// verifyResult = { runId, target, mode, requests, duration, summary,
+//                  verdicts:[{ fingerprint, title, verdict:"closed|still_open|error", detail? }] }
+// Each verdict is also stored on the finding row (verdict + verifiedAt), so the
+// screen can mark a fix proven and the history keeps when it was proven. A
+// verification of nothing closed says so; it never answers "closed" for a
+// finding the run could not have produced.
 // A run reads the app's stored credential automatically; a refused credential
 // (401/403 on the target root) sets report.sessionRejected and adds a note, so
 // the report never implies it tested an authenticated app it could not enter.
