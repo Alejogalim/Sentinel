@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type ApplyResult, type Finding, type ScanReport } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { ChevronDown } from 'lucide-react'
@@ -13,16 +13,16 @@ import { copyText } from '../lib/clipboard'
 import type { CoreStatus } from '../lib/useCore'
 import { cn } from '../lib/utils'
 import { copyabilityBand, copyabilityOf } from '../lib/score'
+import {
+  SEVERITIES,
+  categoryLabel,
+  countTotals,
+  filterGroups,
+  type FindingCounts,
+  groupFindings,
+  shortLocation,
+} from '../lib/findings'
 import { useAppSelection } from '../lib/appSelection'
-
-const categoryLabel: Record<Finding['category'], string> = {
-  secret: 'Secret in the bundle',
-  logic_in_client: 'Business logic in the client',
-  sourcemap: 'Source map shipped',
-  endpoint_map: 'Endpoint map',
-  prompt_leak: 'Prompt leaked',
-  debug_artifact: 'Debug leftover',
-}
 
 const severityTone: Record<Finding['severity'], string> = {
   critical: 'bg-ember text-void border-ember',
@@ -30,8 +30,6 @@ const severityTone: Record<Finding['severity'], string> = {
   medium: 'border-ash/40 text-ivory',
   low: 'border-seam text-ash',
 }
-
-const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
 
 const severityText: Record<Finding['severity'], string> = {
   critical: 'text-ember',
@@ -45,12 +43,6 @@ const severityRail: Record<Finding['severity'], string> = {
   high: 'bg-ember/70',
   medium: 'bg-ash/40',
   low: 'bg-seam',
-}
-
-function shortLocation(f: Finding) {
-  const l = f.location
-  const where = l.url || l.file || ''
-  return l.line ? `${where}:${l.line}` : where
 }
 
 /** Wall-clock time of a scan, HH:MM. */
@@ -93,6 +85,8 @@ export function Dragnet({
   /** Table filters: severity chip plus a free-text filter. */
   const [severityFilter, setSeverityFilter] = useState<'all' | Finding['severity']>('all')
   const [query, setQuery] = useState('')
+  const [openGroups, setOpenGroups] = useState<Set<Finding['category']>>(new Set())
+  const [showAll, setShowAll] = useState<Set<Finding['category']>>(new Set())
   /** findingId -> file the core wrote, so a row can say what already happened. */
   const [applied, setApplied] = useState<Record<string, string>>({})
   const [aiOn, setAiOn] = useState(false)
@@ -211,18 +205,60 @@ export function Dragnet({
   const copyability = report ? copyabilityOf(report.score) : 0
   const band = copyabilityBand(copyability)
 
-  const visibleFindings = (report?.findings ?? [])
-    .filter((f) => severityFilter === 'all' || f.severity === severityFilter)
-    .filter((f) => {
-      const q = query.trim().toLowerCase()
-      if (!q) return true
-      return (
-        categoryLabel[f.category].toLowerCase().includes(q) ||
-        shortLocation(f).toLowerCase().includes(q) ||
-        f.id.toLowerCase().includes(q)
-      )
+  const grouped = useMemo(() => groupFindings(report?.findings ?? []), [report])
+  const totals = useMemo(() => countTotals(grouped), [grouped])
+  const filtering = severityFilter !== 'all' || query.trim() !== ''
+  const visibleGroups = useMemo(
+    () => filterGroups(grouped, severityFilter, query),
+    [grouped, severityFilter, query],
+  )
+  const matched = visibleGroups.reduce((n, g) => n + g.findings.length, 0)
+  const autofixCount = report?.findings.filter((f) => f.autofix).length ?? 0
+
+  // A fresh scan opens only the categories that contain something critical.
+  const scannedAt = report?.scannedAt
+  useEffect(() => {
+    if (!report) return
+    const fresh = groupFindings(report.findings)
+    setOpenGroups(new Set(fresh.filter((g) => g.counts.critical > 0).map((g) => g.category)))
+    setShowAll(new Set())
+    setExpanded(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scannedAt])
+
+  // Filtering reveals every match; clearing it returns to the default state
+  // (only categories with a critical finding open) rather than leaving all open.
+  const wasFiltering = useRef(false)
+  useEffect(() => {
+    if (filtering) {
+      wasFiltering.current = true
+      setOpenGroups(new Set(grouped.map((g) => g.category)))
+      return
+    }
+    if (wasFiltering.current) {
+      wasFiltering.current = false
+      setOpenGroups(new Set(grouped.filter((g) => g.counts.critical > 0).map((g) => g.category)))
+    }
+  }, [filtering, grouped])
+
+  function toggleGroup(category: Finding['category']) {
+    setOpenGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(category)) next.delete(category)
+      else next.add(category)
+      return next
     })
-    .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity))
+  }
+
+  function revealGroup(category: Finding['category']) {
+    setOpenGroups((prev) => new Set(prev).add(category))
+    document.getElementById(`h-${category}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }
+
+  function clearFilters() {
+    setSeverityFilter('all')
+    setQuery('')
+  }
 
   return (
     <>
@@ -360,14 +396,69 @@ export function Dragnet({
                 </CardBody>
               </Card>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-4">
+                <Card className="px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                      <p className="text-[13px] text-ivory">
+                        {totals.total} findings · {grouped.length}{' '}
+                        {grouped.length === 1 ? 'category' : 'categories'}
+                        {autofixCount > 0 && ` · ${autofixCount} autofixable`}
+                      </p>
+                      <ul className="flex flex-wrap gap-3" aria-label="Findings by severity">
+                        {SEVERITIES.filter((s) => totals[s] > 0).map((sev) => (
+                          <li key={sev} className="flex items-baseline gap-1">
+                            <span className={cn('font-mono text-[12px]', severityText[sev])}>
+                              {totals[sev]}
+                            </span>
+                            <span className="text-[11px] text-ash">{sev}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setOpenGroups(new Set(grouped.map((g) => g.category)))}
+                        className="rounded px-1 text-ash transition-colors hover:text-ivory"
+                      >
+                        Expand all
+                      </button>
+                      <span aria-hidden className="text-ash-dim">
+                        ·
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setOpenGroups(new Set())}
+                        className="rounded px-1 text-ash transition-colors hover:text-ivory"
+                      >
+                        Collapse all
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {grouped.map((g) => (
+                      <button
+                        key={g.category}
+                        type="button"
+                        onClick={() => revealGroup(g.category)}
+                        className="btn-fill rounded-full border border-seam px-2.5 py-1 text-[10px] text-ash [--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)] [--btn-hover-color:var(--color-gold-bright)]"
+                      >
+                        {g.label}
+                        <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{g.counts.total}</span>
+                        {g.counts.critical > 0 && (
+                          <span className="ml-1.5 text-ember">{g.counts.critical} crit</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </Card>
+
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by severity">
                     {(['all', ...SEVERITIES] as const).map((sev) => {
-                      const count =
-                        sev === 'all'
-                          ? report.findings.length
-                          : report.findings.filter((f) => f.severity === sev).length
+                      const count = sev === 'all' ? totals.total : totals[sev]
                       if (sev !== 'all' && count === 0) return null
                       const active = severityFilter === sev
                       return (
@@ -391,139 +482,229 @@ export function Dragnet({
                       )
                     })}
                   </div>
-                  <input
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Filter findings"
-                    aria-label="Filter findings"
-                    className="h-8 w-52 rounded-md border border-ash/40 bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash"
-                  />
+                  <div className="flex items-center gap-3">
+                    {filtering && (
+                      <span role="status" className="text-[11px] text-ash-dim">
+                        Showing {matched} of {totals.total}
+                      </span>
+                    )}
+                    <input
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Filter findings"
+                      aria-label="Filter findings"
+                      className="h-8 w-52 rounded-md border border-ash/40 bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash"
+                    />
+                  </div>
                 </div>
 
-                <div
-                  key={severityFilter}
-                  className="overflow-hidden rounded-lg bg-panel [animation:fade-in_160ms_ease-out]"
-                >
-                <table className="w-full border-collapse text-[13px]">
-                  <caption className="sr-only">Findings, most severe first</caption>
-                  <thead>
-                    <tr className="text-left">
-                      <th scope="col" className="w-28 px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
-                        Severity
-                      </th>
-                      <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
-                        Finding
-                      </th>
-                      <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
-                        Location
-                      </th>
-                      <th scope="col" className="w-10 px-4 py-2">
-                        <span className="sr-only">Details</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleFindings.map((f) => {
-                        const open = expanded === f.id
-                        return (
-                          <Fragment key={f.id}>
-                            <tr className="even:bg-white/[0.015] hover:bg-raised/40">
-                              <td className="relative px-4 py-2.5">
-                                <span
-                                  aria-hidden
-                                  className={cn('absolute left-0 top-0 h-full w-0.5', severityRail[f.severity])}
-                                />
-                                <span
-                                  className={cn(
-                                    'text-[10px] uppercase tracking-[0.08em]',
-                                    severityText[f.severity],
-                                  )}
-                                >
-                                  {f.severity}
-                                </span>
-                              </td>
-                              <td className="px-4 py-2.5 text-ivory">{categoryLabel[f.category]}</td>
-                              <td
-                                className="max-w-[38ch] truncate px-4 py-2.5 font-mono text-[11px] text-ash"
-                                title={shortLocation(f)}
-                              >
-                                {shortLocation(f)}
-                              </td>
-                              <td className="px-4 py-1.5 text-right">
-                                <button
-                                  type="button"
-                                  aria-expanded={open}
-                                  aria-controls={`finding-${f.id}`}
-                                  onClick={() => setExpanded(open ? null : f.id)}
-                                  className="rounded p-1 text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                                >
-                                  <ChevronDown
-                                    aria-hidden
-                                    className={cn('size-4 transition-transform', open && 'rotate-180')}
-                                    strokeWidth={1.5}
-                                  />
-                                  <span className="sr-only">
-                                    {open ? 'Hide' : 'Show'} details for {categoryLabel[f.category]}
-                                  </span>
-                                </button>
-                              </td>
-                            </tr>
-                            {open && (
-                              <tr id={`finding-${f.id}`} className="bg-void/40 [animation:fade-rise_140ms_cubic-bezier(0.23,1,0.32,1)]">
-                                <td colSpan={4} className="px-4 py-4">
-                                  <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
-                                    {f.evidence}
-                                  </p>
-                                  <p className="mt-3 text-ash">{f.why}</p>
-                                  <p className="mt-2 text-ivory">
-                                    <span className="text-ash">Fix: </span>
-                                    {f.fix}
-                                  </p>
-                                  {report.kind === 'url' ? (
-                                    <div className="mt-3">
-                                      <CopyFixButton finding={f} />
-                                    </div>
-                                  ) : (
-                                    f.autofix && (
-                                      <div className="mt-3 flex flex-wrap items-center gap-3">
-                                        <Badge tone="gold">autofix available</Badge>
-                                        <Button
-                                          type="button"
-                                          variant="secondary"
-                                          size="sm"
-                                          onClick={() => setFixFor(f)}
+                {visibleGroups.length === 0 ? (
+                  <Card className="py-10 text-center">
+                    <p className="text-[13px] text-ash">No findings match this filter.</p>
+                    <Button variant="secondary" size="sm" className="mt-3" onClick={clearFilters}>
+                      Clear filters
+                    </Button>
+                  </Card>
+                ) : (
+                  <div className="space-y-3">
+                    {visibleGroups.map((g) => {
+                      const open = openGroups.has(g.category)
+                      const rows =
+                        filtering || showAll.has(g.category)
+                          ? g.findings
+                          : g.findings.slice(0, 8)
+                      return (
+                        <section
+                          key={g.category}
+                          aria-labelledby={`h-${g.category}`}
+                          className="overflow-hidden rounded-lg bg-panel"
+                        >
+                          <h3 id={`h-${g.category}`} className="m-0">
+                            <button
+                              type="button"
+                              aria-expanded={open}
+                              aria-controls={`rows-${g.category}`}
+                              onClick={() => toggleGroup(g.category)}
+                              className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40"
+                            >
+                              <ChevronDown
+                                aria-hidden
+                                className={cn(
+                                  'size-4 shrink-0 text-ash transition-transform',
+                                  open && 'rotate-180',
+                                )}
+                                strokeWidth={1.5}
+                              />
+                              <span className="text-[13px] text-ivory">{g.label}</span>
+                              <Pips counts={g.counts} />
+                              <span className="ml-auto font-mono text-[11px] text-ash-dim">
+                                {filtering ? g.findings.length : g.counts.total}
+                              </span>
+                              <span className="sr-only">
+                                {g.counts.critical} critical, {g.counts.high} high, {g.counts.medium}{' '}
+                                medium, {g.counts.low} low
+                              </span>
+                            </button>
+                          </h3>
+
+                          <div id={`rows-${g.category}`} hidden={!open}>
+                            <table className="w-full border-collapse text-[13px]">
+                              <caption className="sr-only">
+                                {g.label}: {g.findings.length} findings
+                              </caption>
+                              <thead>
+                                <tr className="text-left">
+                                  <th scope="col" className="w-28 px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                                    Severity
+                                  </th>
+                                  <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                                    Evidence
+                                  </th>
+                                  <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                                    Location
+                                  </th>
+                                  <th scope="col" className="w-10 px-4 py-2">
+                                    <span className="sr-only">Details</span>
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {rows.map((f) => {
+                                  const isOpen = expanded === f.id
+                                  return (
+                                    <Fragment key={f.id}>
+                                      <tr className="even:bg-white/[0.015] hover:bg-raised/40">
+                                        <td className="relative px-4 py-2.5">
+                                          <span
+                                            aria-hidden
+                                            className={cn(
+                                              'absolute left-0 top-0 h-full w-0.5',
+                                              severityRail[f.severity],
+                                            )}
+                                          />
+                                          <span
+                                            className={cn(
+                                              'text-[10px] uppercase tracking-[0.08em]',
+                                              severityText[f.severity],
+                                            )}
+                                          >
+                                            {f.severity}
+                                          </span>
+                                        </td>
+                                        <td
+                                          className="max-w-[46ch] truncate px-4 py-2.5 text-ivory"
+                                          title={f.evidence}
                                         >
-                                          Fix…
-                                          <span className="sr-only">
-                                            {' '}
-                                            — {categoryLabel[f.category]}
-                                          </span>
-                                        </Button>
-                                        {applied[f.id] && (
-                                          <span className="text-[11px] text-verdigris">
-                                            patched <span className="font-mono">{applied[f.id]}</span>{' '}
-                                            · scan again to verify
-                                          </span>
-                                        )}
-                                      </div>
-                                    )
-                                  )}
-                                </td>
-                              </tr>
-                            )}
-                          </Fragment>
-                        )
-                      })}
-                    {visibleFindings.length === 0 && (
-                      <tr>
-                        <td colSpan={4} className="px-4 py-6 text-center text-[13px] text-ash-dim">
-                          No findings match this filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-                </div>
+                                          {f.evidence}
+                                        </td>
+                                        <td
+                                          className="max-w-[38ch] truncate px-4 py-2.5 font-mono text-[11px] text-ash"
+                                          title={shortLocation(f)}
+                                        >
+                                          {shortLocation(f)}
+                                        </td>
+                                        <td className="px-4 py-1.5 text-right">
+                                          <button
+                                            type="button"
+                                            aria-expanded={isOpen}
+                                            aria-controls={`finding-${f.id}`}
+                                            onClick={() => setExpanded(isOpen ? null : f.id)}
+                                            className="rounded p-1 text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                                          >
+                                            <ChevronDown
+                                              aria-hidden
+                                              className={cn(
+                                                'size-4 transition-transform',
+                                                isOpen && 'rotate-180',
+                                              )}
+                                              strokeWidth={1.5}
+                                            />
+                                            <span className="sr-only">
+                                              {isOpen ? 'Hide' : 'Show'} details for {shortLocation(f)}
+                                            </span>
+                                          </button>
+                                        </td>
+                                      </tr>
+                                      {isOpen && (
+                                        <tr
+                                          id={`finding-${f.id}`}
+                                          className="bg-void/40 [animation:fade-rise_140ms_cubic-bezier(0.23,1,0.32,1)]"
+                                        >
+                                          <td colSpan={4} className="px-4 py-4">
+                                            <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
+                                              {f.evidence}
+                                            </p>
+                                            <p className="mt-3 text-ash">{f.why}</p>
+                                            <p className="mt-2 text-ivory">
+                                              <span className="text-ash">Fix: </span>
+                                              {f.fix}
+                                            </p>
+                                            {report.kind === 'url' ? (
+                                              <div className="mt-3">
+                                                <CopyFixButton finding={f} />
+                                              </div>
+                                            ) : (
+                                              f.autofix && (
+                                                <div className="mt-3 flex flex-wrap items-center gap-3">
+                                                  <Badge tone="gold">autofix available</Badge>
+                                                  <Button
+                                                    type="button"
+                                                    variant="secondary"
+                                                    size="sm"
+                                                    onClick={() => setFixFor(f)}
+                                                  >
+                                                    Fix…
+                                                    <span className="sr-only">
+                                                      {' '}
+                                                      — {shortLocation(f)}
+                                                    </span>
+                                                  </Button>
+                                                  {applied[f.id] && (
+                                                    <span className="text-[11px] text-verdigris">
+                                                      patched{' '}
+                                                      <span className="font-mono">{applied[f.id]}</span>{' '}
+                                                      · scan again to verify
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              )
+                                            )}
+                                          </td>
+                                        </tr>
+                                      )}
+                                    </Fragment>
+                                  )
+                                })}
+                                {!filtering && g.findings.length > 8 && (
+                                  <tr>
+                                    <td colSpan={4} className="px-4 py-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setShowAll((prev) => {
+                                            const next = new Set(prev)
+                                            if (next.has(g.category)) next.delete(g.category)
+                                            else next.add(g.category)
+                                            return next
+                                          })
+                                        }
+                                        className="rounded text-[11px] text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                                      >
+                                        {showAll.has(g.category)
+                                          ? 'Show fewer'
+                                          : `Show all ${g.findings.length}`}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </section>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -570,6 +751,24 @@ export function Dragnet({
         />
       )}
     </>
+  )
+}
+
+/** A tiny severity distribution bar for a group header. */
+function Pips({ counts }: { counts: FindingCounts }) {
+  const total = counts.total || 1
+  return (
+    <span aria-hidden className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-raised sm:flex">
+      {SEVERITIES.map((sev) =>
+        counts[sev] > 0 ? (
+          <span
+            key={sev}
+            className={cn('h-full', severityRail[sev])}
+            style={{ flexGrow: counts[sev] / total }}
+          />
+        ) : null,
+      )}
+    </span>
   )
 }
 
