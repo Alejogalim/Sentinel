@@ -1151,6 +1151,9 @@ export const api = {
     }),
   vantageClearAuth: (appId: number, slot?: 'cookie' | 'bearer') =>
     request<void>(`/api/vantage/auth/${appId}${slot ? `?slot=${slot}` : ''}`, { method: 'DELETE' }),
+  /** The download URL for a run's self-contained HTML report. */
+  vantageReportUrl: (appId: number, runId: string) =>
+    `${CORE}/api/vantage/report?appId=${appId}&runId=${encodeURIComponent(runId)}`,
   /** Re-run the checks behind open findings and answer whether each fix holds. */
   vantageVerify: (appId: number, fingerprints?: string[], consent?: boolean) =>
     request<VantageVerifyResult>('/api/vantage/verify', {

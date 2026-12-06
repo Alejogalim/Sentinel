@@ -576,6 +576,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
             <ReportView
               report={report}
               appId={selected ?? 0}
+              runId={runId}
               canPatch={canPatch}
               autofixable={autofixable}
               diff={diff}
@@ -794,6 +795,7 @@ function SessionPanel({
 function ReportView({
   report,
   appId,
+  runId,
   canPatch,
   autofixable,
   diff,
@@ -802,6 +804,8 @@ function ReportView({
 }: {
   report: VantageReport
   appId: number
+  /** The live id, so the report link reaches the run's own document. */
+  runId: string | null
   canPatch: boolean
   autofixable: number
   diff: VantageStatus['diff'] | null
@@ -869,6 +873,15 @@ function ReportView({
           <Button variant="primary" onClick={onFixAll} disabled={!canPatch}>
             Fix all{autofixable ? ` ${autofixable}` : ''}
           </Button>
+          {runId && appId > 0 && (
+            <a
+              className="btn-fill inline-flex h-9 items-center rounded border border-seam px-4 text-xs text-ivory [--btn-fill:color-mix(in_oklab,var(--color-gold)_14%,transparent)]"
+              href={api.vantageReportUrl(appId, runId)}
+              download
+            >
+              Download report
+            </a>
+          )}
           <p className="text-xs text-ash">
             {!hasRoot
               ? 'This app has no source folder, so Vantage can only explain the fixes. Add the folder to patch it.'

@@ -418,6 +418,12 @@ PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> van
                                                 (400: slot/header mismatch, unknown slot, bad id;
                                                  503: no vault on this machine; empty value = delete)
 DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// The report is a file the operator can send: one self-contained HTML document,
+// no script, no external asset, so it survives a mail attachment and opens on a
+// machine that has never heard of Sentinel. Everything from the target is
+// escaped; the evidence is quoted as it came back.
+GET /api/vantage/report?appId=&runId=  -> text/html (attachment; filename vantage-<app>-<date>.html)
+                                         404: unknown run, or a run still going
 // Verify after fix: one route that re-runs the checks and answers whether a fix
 // holds. It runs as deep as the deepest finding it is checking, is read-only,
 // and needs a live URL (a fixed source folder proves nothing until it is served).

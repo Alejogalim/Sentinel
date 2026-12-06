@@ -16,6 +16,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/adversary"
 	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/report"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
@@ -250,6 +251,45 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 	})
 
 	v.registerVerify(mux, appByID)
+
+	// A report is a file the operator can send: self-contained HTML, no external
+	// asset, so it survives a mail attachment and opens on a machine that has
+	// never heard of Sentinel.
+	mux.HandleFunc("GET /api/vantage/report", func(w http.ResponseWriter, r *http.Request) {
+		appID, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
+			return
+		}
+		app, ok := appByID(w, r, appID)
+		if !ok {
+			return
+		}
+		rep, owner, err := v.report(r.Context(), r.URL.Query().Get("runId"))
+		if err != nil {
+			// A report of a run that does not exist, has not finished, or belongs to
+			// a deleted app is a 404; anything else is the store failing, which is
+			// ours to own.
+			status := http.StatusNotFound
+			if !errors.Is(err, store.ErrNotFound) &&
+				!strings.Contains(err.Error(), "unknown run") &&
+				!strings.Contains(err.Error(), "still going") {
+				status = appErrorStatus(err)
+			}
+			writeError(w, status, err)
+			return
+		}
+		if owner != 0 && owner != appID {
+			writeError(w, http.StatusConflict, errors.New("that run tested a different app"))
+			return
+		}
+		body := report.Render(report.Document{AppName: app.Name, Report: rep})
+		name := reportFilename(app.Name, rep)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write(body)
+	})
 
 	mux.HandleFunc("POST /api/vantage/fix/preview", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -569,4 +609,29 @@ func stampStatuses(fs []adversary.Finding, diff store.FindingDiff) {
 		}
 		fs[i].Status = m.status
 	}
+}
+
+// reportFilename is the download name: the app, sanitized, and the run's date, so
+// two reports for one app do not overwrite each other in a downloads folder.
+func reportFilename(appName string, rep adversary.Report) string {
+	base := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		case r == ' ' || r == '-' || r == '_':
+			return '-'
+		}
+		return -1
+	}, strings.TrimSpace(appName))
+	base = strings.Trim(base, "-")
+	if base == "" {
+		base = "app"
+	}
+	when := rep.Finished
+	if when.IsZero() {
+		when = time.Now().UTC()
+	}
+	return "vantage-" + base + "-" + when.UTC().Format("20060102-1504") + ".html"
 }
