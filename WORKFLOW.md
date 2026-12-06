@@ -189,10 +189,46 @@ func Decode(in io.Reader, canaries []string, ledger string) (Decoded, error)   /
 func DecodePath(p string, canaries []string, ledger string) (Decoded, error)   // file or folder walk
 // Decoded = { hits:[Hit], sessions:[SessionMatch], candidates?:[SessionMatch], skipped?:[string] }
 // Hit = { canary, kind, mark?, where }  // where is "input" or "file:line"; mark is 8 chars [A-Z2-7]
-// SessionMatch = { session, evidence[] }  // "mark BM-7741-Q-K3PZ8XYW", "key order of {..} records"
+// SessionMatch = { session, evidence[], firstSeen? }  // "mark BM-7741-Q-K3PZ8XYW", "key order of {..} records";
+//   firstSeen is the session's earliest ledger line, RFC 3339 (the Lineup report cites it)
 // Key-order evidence needs >= 6 keys, exactly one ledger session and a non-sorted order; anything
 // else is a candidate. A replaced canary set stays in the store retired, so old marks still decode.
 // CLI: sentinel-vantage tripwire decode <file|dir|-> prints Decoded JSON; warns on a skipped file
+```
+
+```jsonc
+// Lineup — clone comparison and its evidence pack (m3)
+// Core routes (JSON in, JSON out; screenshots in the pack and under ~/.local/share/sentinel/lineup/<id>/)
+POST /api/lineup/run     { appId, suspect:{url?,root?}, originalUrl?, ai?, consent? } -> Report (synchronous)
+                         // originalUrl is the original's live address for a folder app with no url
+                         // stage 2 needs ai:true and a usable provider; a cloud one also needs
+                         // consent:true and the install's consentPreview, as Dragnet does
+GET  /api/lineup/reports?appId= -> [ { id, appId, suspect:{url,root}, created, similarity, hits } ]
+GET  /api/lineup/report?id=     -> Report (404 unknown)
+GET  /api/lineup/shot?id=&name= -> image/png (name is a file inside that report's folder, never a path)
+GET  /api/lineup/export?id=     -> application/zip evidence pack
+// Report = { id, appId, app, suspect:{url,root}, created,
+//   steps:[{name, originalShot, suspectShot, phashDistance,
+//           status:"ok|missing_control|capture_error", error?}],
+//         // pHash 0..64; 64 = not comparable. Only status "ok" steps are scored.
+//   a11yJaccard: 0..1,     // 0 when neither side exposed a tree
+//   tripwire:{ hits:[{canary,kind,mark?,where}], sessions:[{session,evidence[],firstSeen?}], candidates:[],
+//              skipped?:[file] },   // files the folder walk did not decode
+//   stage2: null | { model, runs:2, dropped,
+//     claims:[{feature,evidence_nodes[],evidence_regions[],protectability:"expression|mixed|function",
+//              similarity,rationale}] },
+//   verdict:{ similarity:0..1, copied, inconclusive, summary },
+//   witness: null | { id, created, digest } }   // the original app's latest bundle
+// similarity = 0.4 * (1 - mean pHash/32, clamped to 0..1) + 0.3 * a11yJaccard
+//            [+ 0.3 * mean claim similarity when stage 2 ran and left a claim that is not
+//             "function"]; without a usable stage 2 the two stage-1 signals weigh 0.5 / 0.5.
+// copied = any Tripwire hit OR (not inconclusive AND similarity >= 0.75).
+// inconclusive = a step failed to capture; the run then could not look, and the summary says so
+// instead of "not copied". A screen the suspect lacks is a difference, not a failure to look, so
+// with no Tripwire hit at all the verdict is copied:false, inconclusive:false no matter how few
+// screens the two sides share.
+// CLI: sentinel-vantage lineup run --app <id|name> (--url <u> | --root <dir>) [--original <u>] [--ai]
+//        [--export <file.zip>]
 ```
 
 ```go

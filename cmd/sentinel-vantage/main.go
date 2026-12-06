@@ -32,6 +32,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "tripwire" {
 		os.Exit(runTripwireCLI(os.Args[2:]))
 	}
+	// `sentinel-vantage lineup run --app ...` runs the same comparison as the
+	// screen with no window, so a report and an evidence pack can be produced
+	// from a script.
+	if len(os.Args) > 1 && os.Args[1] == "lineup" {
+		os.Exit(runLineupCLI(os.Args[2:]))
+	}
 	// `sentinel-vantage core` serves the same API and the same built UI as the
 	// window, with no window: the screens are designed to work in a Chromium tab
 	// too, and the e2e harness needs the core without a desktop session.

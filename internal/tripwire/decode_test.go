@@ -343,3 +343,86 @@ func TestDecodeNoCanariesNoLedger(t *testing.T) {
 		t.Errorf("clean input produced findings: %+v", got)
 	}
 }
+
+// TestDecodeFirstSeen checks the ledger timestamp travels with the session it
+// names: the report says when the visiting agent was first seen, so a demo can
+// say "served on Dec 6 at 14:02" and be right.
+func TestDecodeFirstSeen(t *testing.T) {
+	ledger := writeLedgerLines(t,
+		// Out of order on purpose: the earliest line wins, not the first read.
+		`{"ts":"2026-12-06T14:09:00Z","session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q"}`,
+		`{"ts":"2026-12-06T14:02:00Z","session":"s_ab12","type":"other"}`,
+	)
+	got, err := Decode(strings.NewReader(`{"sku":"TQ-7741-Q-K3PZ7QXR"}`), []string{"TQ-7741-Q"}, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sessions) != 1 {
+		t.Fatalf("sessions: %+v", got.Sessions)
+	}
+	if got.Sessions[0].FirstSeen != "2026-12-06T14:02:00Z" {
+		t.Errorf("firstSeen = %q, want the earliest ledger line", got.Sessions[0].FirstSeen)
+	}
+
+	// A ledger with no timestamps leaves the field empty rather than inventing one.
+	bare := writeLedgerLines(t, `{"session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q"}`)
+	got, err = Decode(strings.NewReader(`{"sku":"TQ-7741-Q-K3PZ7QXR"}`), []string{"TQ-7741-Q"}, bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sessions) != 1 || got.Sessions[0].FirstSeen != "" {
+		t.Errorf("a timestamp-less ledger produced firstSeen %q", got.Sessions[0].FirstSeen)
+	}
+
+	// Candidates carry it too, since a possible session is still a session the
+	// ledger saw.
+	ambiguous := writeLedgerLines(t,
+		`{"ts":"2026-12-06T14:03:00Z","session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q"}`,
+		`{"ts":"2026-12-06T14:04:00Z","session":"s_cd34","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q"}`,
+	)
+	got, err = Decode(strings.NewReader(`{"sku":"TQ-7741-Q-K3PZ7QXR"}`), []string{"TQ-7741-Q"}, ambiguous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Candidates) != 2 {
+		t.Fatalf("candidates = %+v", got.Candidates)
+	}
+	for _, c := range got.Candidates {
+		if c.FirstSeen == "" {
+			t.Errorf("candidate %s has no firstSeen", c.Session)
+		}
+	}
+}
+
+// TestDecodeFolderSkipsNonRegularFiles pins the walk to regular files: a hostile
+// folder can hold a FIFO or a symlink to /dev/zero, and os.ReadFile on one of
+// those never returns.
+func TestDecodeFolderSkipsNonRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "page.html"), []byte("TQ-7741-Q <canary>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink is not a regular file either, and following this one never ends.
+	if err := os.Symlink("/dev/zero", filepath.Join(dir, "zero.txt")); err != nil {
+		t.Skip("cannot create a symlink on this platform:", err)
+	}
+
+	got, err := DecodePath(dir, []string{"TQ-7741-Q"}, "")
+	if err != nil {
+		t.Fatalf("DecodePath: %v", err)
+	}
+	if len(got.Hits) != 1 || got.Hits[0].Where != "page.html:1" {
+		t.Errorf("hits = %+v, want the regular page only", got.Hits)
+	}
+	for _, want := range []string{"zero.txt"} {
+		found := false
+		for _, s := range got.Skipped {
+			if s == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("skipped = %v, want %s named rather than read", got.Skipped, want)
+		}
+	}
+}

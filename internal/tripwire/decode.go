@@ -27,6 +27,10 @@ type Hit struct {
 type SessionMatch struct {
 	Session  string   `json:"session"`
 	Evidence []string `json:"evidence"`
+	// FirstSeen is the earliest ledger timestamp for this session, when the
+	// ledger recorded one. It is what makes "served on Dec 6 at 14:02" a fact
+	// rather than a claim.
+	FirstSeen string `json:"firstSeen,omitempty"`
 }
 
 // Decoded is what Decode returns: what was found, and which session it came
@@ -128,14 +132,22 @@ func DecodePath(p string, canaries []string, ledger string) (Decoded, error) {
 			}
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
 		rel, relErr := filepath.Rel(p, fp)
 		rel = filepath.ToSlash(rel)
 		if relErr != nil {
 			rel = fp
+		}
+		// Only regular files are read. A folder handed to us by a suspect may
+		// hold a FIFO, a device node or a symlink to /dev/zero, and os.ReadFile
+		// on one of those never ends.
+		if !d.Type().IsRegular() {
+			out.Skipped = append(out.Skipped, rel)
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			out.Skipped = append(out.Skipped, rel)
+			return nil
 		}
 		if info.Size() > maxDecodeBytes {
 			// A huge file is named, not silently treated as clean: a clone's
@@ -144,7 +156,11 @@ func DecodePath(p string, canaries []string, ledger string) (Decoded, error) {
 			return nil
 		}
 		body, err := os.ReadFile(fp)
-		if err != nil || isBinary(body) {
+		if err != nil {
+			out.Skipped = append(out.Skipped, rel)
+			return nil
+		}
+		if isBinary(body) {
 			return nil
 		}
 		got := decodeBody(body, rel, canaries, led)
@@ -156,7 +172,7 @@ func DecodePath(p string, canaries []string, ledger string) (Decoded, error) {
 	if err != nil {
 		return Decoded{}, fmt.Errorf("tripwire: walk %s: %w", p, err)
 	}
-	return finish(out), nil
+	return finish(out, led), nil
 }
 
 // skipDecodeDir names folders a folder walk does not read. Build output is
@@ -217,7 +233,7 @@ func decodeBody(body []byte, where string, canaries []string, orders ledgerView)
 	if len(orders.byShape) > 0 {
 		observeKeyOrder(body, orders, &out)
 	}
-	return finish(out)
+	return finish(out, orders)
 }
 
 // wanted is one canary prepared for matching.
@@ -351,7 +367,7 @@ func mergeSessions(a, b []SessionMatch) []SessionMatch {
 // finish de-duplicates hits and sorts everything, so two runs over the same
 // input print the same report. A session named by a mark is asserted, so it is
 // not also left among the candidates.
-func finish(d Decoded) Decoded {
+func finish(d Decoded, led ledgerView) Decoded {
 	seen := map[string]bool{}
 	hits := make([]Hit, 0, len(d.Hits))
 	for _, h := range d.Hits {
@@ -389,6 +405,16 @@ func finish(d Decoded) Decoded {
 	if d.Sessions == nil {
 		d.Sessions = []SessionMatch{}
 	}
+	for i := range d.Sessions {
+		if d.Sessions[i].FirstSeen == "" {
+			d.Sessions[i].FirstSeen = led.first[d.Sessions[i].Session]
+		}
+	}
+	for i := range candidates {
+		if candidates[i].FirstSeen == "" {
+			candidates[i].FirstSeen = led.first[candidates[i].Session]
+		}
+	}
 	return Decoded{Hits: hits, Sessions: d.Sessions, Candidates: candidates, Skipped: d.Skipped}
 }
 
@@ -397,6 +423,9 @@ func finish(d Decoded) Decoded {
 type ledgerView struct {
 	byMark  map[string][]string // mark -> sessions that served it
 	byShape map[string][]ledgerOrder
+	// first is the earliest timestamp the ledger carries for a session, so a
+	// report can say when the visiting agent was first seen.
+	first map[string]string
 }
 
 // ledgerOrder is one "order" line: which session emitted which order.
@@ -408,7 +437,7 @@ type ledgerOrder struct {
 // readLedger parses the JSONL ledger. A missing file is not an error: a machine
 // that never served a flagged session has no watermarks to attribute.
 func readLedger(path string) (ledgerView, error) {
-	out := ledgerView{byMark: map[string][]string{}, byShape: map[string][]ledgerOrder{}}
+	out := ledgerView{byMark: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}}
 	if strings.TrimSpace(path) == "" {
 		return out, nil
 	}
@@ -424,6 +453,7 @@ func readLedger(path string) (ledgerView, error) {
 			continue
 		}
 		var line struct {
+			TS      string   `json:"ts"`
 			Session string   `json:"session"`
 			Type    string   `json:"type"`
 			Shape   string   `json:"shape"`
@@ -432,6 +462,14 @@ func readLedger(path string) (ledgerView, error) {
 		}
 		if json.Unmarshal(raw, &line) != nil || line.Session == "" {
 			continue
+		}
+		// The ledger is append-only, but a clock that stepped back or a file
+		// written out of order must not make "first seen" later than a visit
+		// the ledger already holds.
+		if ts := strings.TrimSpace(line.TS); ts != "" {
+			if prev, ok := out.first[line.Session]; !ok || ts < prev {
+				out.first[line.Session] = ts
+			}
 		}
 		switch line.Type {
 		case "mark":

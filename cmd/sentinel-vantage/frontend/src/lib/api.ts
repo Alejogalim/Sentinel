@@ -292,6 +292,113 @@ export type TripwireApply = {
 }
 
 /**
+ * The suspect side of a comparison: a live URL or a local folder. The core
+ * records whichever one was given.
+ */
+export type LineupSuspect = { url?: string; root?: string }
+
+/** One recorded step, captured on both apps and compared by pHash. */
+export type LineupStep = {
+  name: string
+  /** Screenshot file name under the report's directory, empty if none was taken. */
+  originalShot: string
+  suspectShot: string
+  /** pHash Hamming distance: 0 is identical, higher is less alike. */
+  phashDistance: number
+  /**
+   * How the step was captured: "ok", "missing_control" (the step's control was
+   * not on the page) or "capture_error" (a timeout or a page that would not
+   * load). An empty string is an older report and reads as "ok".
+   */
+  status?: 'ok' | 'missing_control' | 'capture_error' | ''
+  /** Why the capture failed, when it did. */
+  error?: string
+}
+
+/** A session the ledger tied to a Tripwire hit, with when it was first seen. */
+export type LineupSession = TripwireSession & { firstSeen?: string }
+
+/** What Tripwire decoded from the suspect's pages, responses and files. */
+export type LineupTripwire = {
+  hits: TripwireHit[]
+  sessions: LineupSession[]
+  /** Ambiguous sessions: an ambiguous mark or key order. */
+  candidates?: LineupSession[]
+  /** Files the folder walk did not decode: too large or unreadable. */
+  skipped?: string[]
+}
+
+/** How protectable a copied feature is: expression is copyrightable, function is not. */
+export type LineupProtectability = 'expression' | 'mixed' | 'function'
+
+/** One area of one step the vision judge compared, with the evidence it cited. */
+export type LineupClaim = {
+  /** The flow step the claim is about, named exactly as the run captured it. */
+  step: string
+  /** One of the fixed areas: navigation, header, data table, form, summary, colour & type, copy, layout, icons. */
+  area: string
+  /** A short label the model chose; not a matching key. */
+  feature: string
+  evidence_nodes: string[]
+  evidence_regions: string[]
+  protectability: LineupProtectability
+  similarity: number
+  rationale: string
+}
+
+/** Stage 2 runs twice with the order swapped; dropped claims cited no evidence. */
+export type LineupStage2 = {
+  model: string
+  runs: number
+  claims: LineupClaim[]
+  dropped: number
+  /** Present when the judge failed; the stage-1 report is still usable. */
+  error?: string
+}
+
+export type LineupVerdict = {
+  similarity: number
+  copied: boolean
+  /** True when too little was captured or a step failed: similarity is not evidence of copying. */
+  inconclusive?: boolean
+  summary: string
+}
+
+/** The Witness bundle that matches this comparison, when one exists. */
+export type LineupWitnessRef = {
+  id: number
+  created: string
+  digest: string
+}
+
+/** The full comparison, as POST /api/lineup/run and GET /api/lineup/report return it. */
+export type LineupReport = {
+  id: number
+  appId: number
+  /** The original app's name. */
+  app: string
+  suspect: LineupSuspect
+  created: string
+  steps: LineupStep[]
+  /** Accessibility-tree shingle overlap, 0..1. */
+  a11yJaccard: number
+  tripwire: LineupTripwire
+  stage2: LineupStage2 | null
+  verdict: LineupVerdict
+  witness: LineupWitnessRef | null
+}
+
+/** One row of GET /api/lineup/reports: enough to pick a report, no screenshots. */
+export type LineupSummary = {
+  id: number
+  appId: number
+  suspect: LineupSuspect
+  created: string
+  similarity: number
+  hits: number
+}
+
+/**
  * What GET /api/license reports. A licence is a signed token, checked with a
  * key embedded in the build: `active` is an offline answer, not a round trip to
  * Nucleus. The core names which gated features are open; the UI never infers it.
@@ -564,9 +671,40 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text }),
     }),
-  // The licence routes are newer than the shell: a core built before them
-  // answers 404 (and an unfinished one 501). Overclock.tsx keeps the plans up
-  // and says the route is missing, rather than hiding the screen.
+  // Lineup routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Lineup.tsx says so inline instead of
+  // failing the screen.
+  // originalUrl is the original's live address: a folder app has no url of its
+  // own, yet capture still walks the original in a browser. A suspect folder
+  // likewise carries its running url in suspect.url next to its root.
+  lineupRun: (input: {
+    appId: number
+    originalUrl?: string
+    suspect: LineupSuspect
+    ai?: boolean
+    consent?: boolean
+  }) =>
+    request<LineupReport>('/api/lineup/run', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  lineupReports: (appId: number) =>
+    request<LineupSummary[]>(`/api/lineup/reports?appId=${appId}`),
+  lineupReport: (id: number) => request<LineupReport>(`/api/lineup/report?id=${id}`),
+  // The evidence pack is a zip, not JSON: fetch it whole so the browser saves
+  // exactly what the core built. Names are opaque to the UI.
+  lineupExport: async (id: number): Promise<Blob> => {
+    const res = await fetch(`${CORE}/api/lineup/export?id=${id}`)
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }))
+      throw new CoreError(res.status, body.error ?? res.statusText, '/api/lineup/export')
+    }
+    return res.blob()
+  },
+  // Screenshots are served by the core for one report; the <img> uses this URL.
+  lineupShotURL: (id: number, name: string) =>
+    `${CORE}/api/lineup/shot?id=${id}&name=${encodeURIComponent(name)}`,
+
   license: () => request<LicenseStatus>('/api/license'),
   // 422 means the token is expired, tampered with or malformed; the core's
   // {"error"} wording is shown verbatim so the user knows whether to renew or

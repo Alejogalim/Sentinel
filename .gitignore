@@ -26,3 +26,6 @@ demo/attacker/node_modules/
 demo/attacker/**/node_modules/
 demo/attacker/eval/out/
 demo/attacker/eval/results/
+
+# The clone's catalog and screenshots are scraped at runtime, never committed.
+demo/clone/data/
