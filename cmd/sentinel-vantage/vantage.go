@@ -96,6 +96,7 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 			Consent   bool  `json:"consent"`
 			Deep      bool  `json:"deep"`
 			Intrusive bool  `json:"intrusive"`
+			Browser   bool  `json:"browser"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<15)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -134,7 +135,10 @@ func (v *vantageAPI) register(mux *http.ServeMux, appByID func(http.ResponseWrit
 			writeError(w, http.StatusBadRequest, errors.New("intrusive mode needs deep mode and the authorization checkbox: it writes test records"))
 			return
 		}
-		opts := adversary.Options{AllowRemote: body.Consent, Deep: body.Deep, Intrusive: body.Intrusive}
+		opts := adversary.Options{
+			AllowRemote: body.Consent, Deep: body.Deep, Intrusive: body.Intrusive,
+			Browser: body.Browser,
+		}
 		if v.auth != nil {
 			if cred, ok := v.auth.credential(r.Context(), app.ID); ok {
 				opts.Auth = cred

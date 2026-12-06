@@ -207,6 +207,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const [aiOn, setAiOn] = useState(false)
   const [deep, setDeep] = useState(false)
   const [intrusive, setIntrusive] = useState(false)
+  /** Load the app in a real browser: the only way to see a single-page app. */
+  const [browser, setBrowser] = useState(false)
   const [fixOpen, setFixOpen] = useState(false)
 
   const ai = useAIStatus(status)
@@ -309,7 +311,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setDiff(null)
     setAnnouncement('Simulation started. The agents are working.')
     try {
-      const st = await api.vantageRun(selected, { ai: aiOn, consent, deep, intrusive })
+      const st = await api.vantageRun(selected, { ai: aiOn, consent, deep, intrusive, browser })
       setRunId(st.id)
       setSteps(st.steps)
       if (st.status !== 'running' && st.report) {
@@ -367,6 +369,19 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
               onChange={(e) => setDeep(e.target.checked)}
             />
             Exploit
+          </label>
+          <label
+            className="flex items-center gap-1.5 text-xs text-ash"
+            title="Load the app in headless Chromium and test the endpoints its own code calls. A single-page app has no other surface to see."
+          >
+            <input
+              type="checkbox"
+              className="accent-gold"
+              checked={browser}
+              disabled={running}
+              onChange={(e) => setBrowser(e.target.checked)}
+            />
+            Run in browser
           </label>
           <label className="flex items-center gap-1.5 text-xs text-ash">
             <input

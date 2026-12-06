@@ -418,6 +418,12 @@ PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> van
                                                 (400: slot/header mismatch, unknown slot, bad id;
                                                  503: no vault on this machine; empty value = delete)
 DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// Browser discovery (opt-in): POST /api/vantage/run gains browser:true, and the
+// CLI gains --browser. The target is loaded in headless Chromium, the same-origin
+// requests its own code makes are added to the endpoint map the probe and deep
+// stages test, and links only the rendered page shows are recorded. Bounded at
+// 25 s and 40 requests; no browser, or a page that never loads, is a note on the
+// report, never a failed run. SENTINEL_CHROMIUM overrides the binary.
 // Ownership (migration 0013). A public address must prove it is the operator's
 // before a run touches it: SENTINEL_VANTAGE_ALLOW_REMOTE=1 says this install may
 // test remote targets at all, and the token says this operator owns this one.

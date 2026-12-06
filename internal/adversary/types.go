@@ -261,6 +261,14 @@ type Options struct {
 	// callback, blind SQL injection, host-header injection, JWT analysis,
 	// GraphQL introspection and form CSRF. Still read-only, but active.
 	Deep bool
+	// Browser turns on JavaScript discovery: the target is loaded in headless
+	// Chromium and the endpoints its own code calls are added to the surface the
+	// other agents test. Off by default, because it needs a browser binary and is
+	// slower; a failure is a note, never a failed run.
+	Browser bool
+	// BrowserPath is the browser to use, when Browser is set. Empty asks for the
+	// usual candidates on this machine.
+	BrowserPath string
 	// Auth is sent on every request of this run, so an app behind a login is
 	// tested past the login page. The engine records which header carried it and
 	// never the value.

@@ -1136,7 +1136,7 @@ export const api = {
   // Vantage routes are newer than the shell: a core built before them answers
   // 404, and the screen says so inline. A run is asynchronous, so the UI polls
   // its status; steps stream into the transcript as the agents finish.
-  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean }) =>
+  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean; browser?: boolean }) =>
     request<VantageStatus>('/api/vantage/run', {
       method: 'POST',
       body: JSON.stringify({ appId, ...opts }),

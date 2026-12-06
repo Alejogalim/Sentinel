@@ -36,6 +36,7 @@ func runVantageCLI(args []string) int {
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	fixAll := fs.Bool("fix-all", false, "apply the automatic fixes to the app's folder")
 	branch := fs.Bool("branch", false, "with --fix-all, commit the batch on a branch of its own")
+	browser := fs.Bool("browser", false, "load the app in headless Chromium and test the endpoints its own code calls")
 	failOn := fs.String("fail-on", "none", "exit 1 when a finding at this severity or worse is not baselined: none, low, medium, high, critical")
 	baselinePath := fs.String("baseline", "", "a baseline file of accepted findings; they do not fail the build")
 	writeBaselinePath := fs.String("write-baseline", "", "write this run's findings to a baseline file and exit 0")
@@ -95,7 +96,10 @@ func runVantageCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "vantage: --intrusive writes test records and needs --deep and --consent")
 		return 2
 	}
-	opts := adversary.Options{AllowRemote: *consent, Deep: *deep || *intrusive, Intrusive: *intrusive}
+	opts := adversary.Options{
+		AllowRemote: *consent, Deep: *deep || *intrusive, Intrusive: *intrusive,
+		Browser: *browser,
+	}
 	if *useAI {
 		stored, found, err := st.LoadAISettings(ctx)
 		if err != nil {

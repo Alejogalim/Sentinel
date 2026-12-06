@@ -47,6 +47,9 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 
 	if strings.TrimSpace(t.URL) != "" {
 		s.recon(ctx)
+		if opts.Browser {
+			s.browser(ctx)
+		}
 		s.surface(ctx)
 		s.probe(ctx)
 		if opts.Deep || opts.Intrusive {
