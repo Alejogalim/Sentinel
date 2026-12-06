@@ -109,28 +109,7 @@ function fastestDetection(sessions: PerimeterSession[]): number | null {
 
 /** The gold scope. It sweeps slowly, and turns ember with a single pulse when
     agents are present. */
-function WatchRing({
-  sessions,
-  alert,
-}: {
-  sessions: PerimeterSession[]
-  alert: boolean
-}) {
-  // One blip per live session: angle from a stable hash of its id, distance from
-  // its risk, so the ring shows the shape of the room rather than decoration.
-  const blips = sessions.slice(0, 48).map((session) => {
-    let hash = 0
-    for (let i = 0; i < session.id.length; i++) hash = (hash * 31 + session.id.charCodeAt(i)) >>> 0
-    const angle = ((hash % 360) * Math.PI) / 180
-    const radius = 10 + Math.min(Math.max(session.risk, 0), 1) * 30
-    return {
-      id: session.id,
-      x: 48 + Math.cos(angle) * radius,
-      y: 48 + Math.sin(angle) * radius,
-      level: clampLevel(session.level),
-    }
-  })
-
+function WatchRing({ alert }: { alert: boolean }) {
   return (
     <svg
       className={cn('size-28 shrink-0', alert && 'watch-ring-alert')}
@@ -138,63 +117,63 @@ function WatchRing({
       height="112"
       viewBox="0 0 96 96"
       role="img"
-      aria-label={
-        alert
-          ? `Agents detected: ${sessions.length} live sessions`
-          : `Watching for agents: ${sessions.length} live sessions`
-      }
+      aria-label={alert ? 'Agents detected' : 'Watching for agents'}
     >
       <defs>
         <radialGradient id="watch-sweep-gradient" cx="48" cy="48" r="42" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.04" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0.22" />
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.12" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.55" />
         </radialGradient>
       </defs>
 
-      {/* Rim and range rings */}
+      {/* Rim, range rings */}
       <circle
         className={cn('fill-none stroke-[1.5]', alert ? 'stroke-ember' : 'stroke-seam')}
         cx="48"
         cy="48"
         r="44"
       />
-      <circle className="fill-none stroke-seam/70 stroke-1" cx="48" cy="48" r="34" />
-      <circle className="fill-none stroke-seam/50 stroke-1" cx="48" cy="48" r="24" />
-      <circle className="fill-none stroke-seam/40 stroke-1" cx="48" cy="48" r="14" />
+      {[34, 24, 14].map((r) => (
+        <circle
+          key={r}
+          className={cn('fill-none stroke-1', alert ? 'stroke-ember/35' : 'stroke-seam/70')}
+          cx="48"
+          cy="48"
+          r={r}
+        />
+      ))}
 
-      {/* Compass ticks every 30°, longer on the quarters */}
-      <g className={cn(alert ? 'stroke-ember/80' : 'stroke-gold-deep')} strokeWidth="1">
-        {Array.from({ length: 12 }).map((_, i) => (
+      {/* Crosshair spokes */}
+      <g className={cn(alert ? 'stroke-ember/40' : 'stroke-seam/80')} strokeWidth="0.75">
+        {[0, 45, 90, 135].map((deg) => (
           <line
-            key={i}
-            x1="48"
-            y1="5"
-            x2="48"
-            y2={i % 3 === 0 ? '11' : '8'}
-            transform={`rotate(${i * 30} 48 48)`}
+            key={deg}
+            x1="4"
+            y1="48"
+            x2="92"
+            y2="48"
+            transform={`rotate(${deg} 48 48)`}
           />
         ))}
       </g>
 
-      {/* Live sessions as blips; the sweep passes over them */}
-      <g>
-        {blips.map((b) => (
-          <circle
-            key={b.id}
-            cx={b.x.toFixed(2)}
-            cy={b.y.toFixed(2)}
-            r="1.3"
-            className={cn(
-              b.level >= 2 ? 'fill-ember' : b.level === 1 ? 'fill-gold' : 'fill-ash',
-              b.level >= 2 ? 'opacity-90' : 'opacity-60',
-            )}
+      {/* Rim graduations: 60 minor, every fifth longer */}
+      <g className={cn(alert ? 'stroke-ember/70' : 'stroke-gold-deep')} strokeWidth="1">
+        {Array.from({ length: 60 }).map((_, i) => (
+          <line
+            key={i}
+            x1="48"
+            y1="4"
+            x2="48"
+            y2={i % 5 === 0 ? '11' : '8'}
+            transform={`rotate(${i * 6} 48 48)`}
           />
         ))}
       </g>
 
       {/* Sweep */}
       <g className={cn('watch-sweep', alert ? 'text-ember' : 'text-gold')}>
-        <path fill="url(#watch-sweep-gradient)" d="M48 48 L48 6 A42 42 0 0 1 74 14 Z" />
+        <path fill="url(#watch-sweep-gradient)" d="M48 48 L48 6 A42 42 0 0 1 78 18 Z" />
       </g>
 
       <circle className={cn(alert ? 'fill-ember' : 'fill-gold')} cx="48" cy="48" r="2.5" />
@@ -360,7 +339,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
   return (
     <section className="space-y-6" aria-label="Perimeter">
       <div className="flex flex-wrap items-center gap-6">
-        <WatchRing sessions={sessions} alert={agents > 0} />
+        <WatchRing alert={agents > 0} />
         <dl className="grid min-w-0 flex-1 grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-4">
           {stats.map((stat) => (
             <div key={stat.label} className="min-w-0">
