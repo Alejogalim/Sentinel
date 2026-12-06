@@ -52,13 +52,27 @@ type Usage struct {
 	CompletionTokens int `json:"completion_tokens"`
 }
 
+// TruncatedError reports a reply that stopped on max_tokens before emitting any
+// text. It carries the provider's usage so callers can account for the budget
+// the model consumed; use errors.As to retrieve it.
+type TruncatedError struct {
+	FinishReason string
+	Usage        Usage
+	provider     string
+	maxTokens    int
+}
+
+func (e *TruncatedError) Error() string {
+	return fmt.Sprintf("ai: %s: reply cut off by max_tokens (%d) before any text; reasoning models need a larger budget", e.provider, e.maxTokens)
+}
+
 // Client sends chat requests (WORKFLOW.md contract).
 type Client interface {
 	Chat(ctx context.Context, msgs []Message, opts ChatOpts) (Reply, error)
 }
 
-// httpClient is the single http.Client shared by every client (120s timeout).
-var httpClient = &http.Client{Timeout: 120 * time.Second}
+// httpClient is the single http.Client shared by every client (300s timeout).
+var httpClient = &http.Client{Timeout: 300 * time.Second}
 
 // client is the stdlib implementation of Client.
 type client struct{ p Provider }
@@ -189,7 +203,12 @@ func (c *client) Chat(ctx context.Context, msgs []Message, opts ChatOpts) (Reply
 	choice := out.Choices[0]
 	if choice.Message.Content == "" {
 		if choice.FinishReason == "length" {
-			return Reply{}, fmt.Errorf("ai: %s: reply cut off by max_tokens (%d) before any text; reasoning models need a larger budget", c.p.Name, opts.MaxTokens)
+			return Reply{}, &TruncatedError{
+				FinishReason: choice.FinishReason,
+				Usage:        out.Usage,
+				provider:     c.p.Name,
+				maxTokens:    opts.MaxTokens,
+			}
 		}
 		return Reply{}, fmt.Errorf("ai: %s: empty reply (finish_reason %s)", c.p.Name, choice.FinishReason)
 	}

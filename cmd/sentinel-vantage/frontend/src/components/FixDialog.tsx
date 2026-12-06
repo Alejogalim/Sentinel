@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type ApplyResult, type Finding, type FixPreview } from '../lib/api'
 import { Button } from './ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
-import { cn } from '../lib/utils'
+import { Diff } from './Diff'
 
 /**
  * The core reports errors as {"error": "..."} and lib/api turns them into a
@@ -20,77 +20,6 @@ function readError(e: unknown): { message: string; hint: string } {
   return { message, hint: 'Nothing on disk was changed.' }
 }
 
-type DiffTone = 'add' | 'remove' | 'hunk' | 'meta' | 'context'
-
-const diffTone: Record<DiffTone, string> = {
-  add: 'bg-verdigris/10 text-verdigris',
-  remove: 'bg-ember/10 text-ember',
-  hunk: 'text-ash',
-  meta: 'text-ash/80',
-  context: 'text-ivory/85',
-}
-
-function toneOf(line: string): DiffTone {
-  // Content decides, not the first character: --- and +++ are file headers, not
-  // a removal and an addition.
-  if (line.startsWith('---') || line.startsWith('+++')) return 'meta'
-  if (line.startsWith('@@')) return 'hunk'
-  if (/^(diff |index |new file|deleted file|old mode|new mode|similarity |rename |Binary files)/.test(line))
-    return 'meta'
-  if (line.startsWith('+')) return 'add'
-  if (line.startsWith('-')) return 'remove'
-  return 'context'
-}
-
-function Diff({ diff, files }: { diff: string; files: string[] }) {
-  const labelId = useId()
-  const lines = diff.replace(/\r\n/g, '\n').split('\n')
-  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
-
-  const added = lines.filter((l) => toneOf(l) === 'add').length
-  const removed = lines.filter((l) => toneOf(l) === 'remove').length
-  const empty = lines.join('').trim() === ''
-
-  return (
-    <figure className="mt-4">
-      <figcaption
-        id={labelId}
-        className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-ash"
-      >
-        <span>
-          {files.length === 1
-            ? `Proposed patch for ${files[0]}`
-            : `Proposed patch across ${files.length} files`}
-        </span>
-        {!empty && (
-          <span className="font-mono text-[11px]">
-            <span className="text-verdigris">+{added}</span>{' '}
-            <span className="text-ember">−{removed}</span>
-          </span>
-        )}
-      </figcaption>
-      <div
-        role="group"
-        aria-labelledby={labelId}
-        tabIndex={0}
-        className="scroll-thin mt-2 max-h-72 overflow-auto rounded-md border border-seam bg-void p-3 font-mono text-[11px] leading-relaxed"
-      >
-        {empty ? (
-          <p className="text-ash">The core returned an empty patch.</p>
-        ) : (
-          <pre className="m-0">
-            {lines.map((line, i) => (
-              <span key={i} className={cn('block whitespace-pre px-1', diffTone[toneOf(line)])}>
-                {line.length === 0 ? '\u00a0' : line}
-              </span>
-            ))}
-          </pre>
-        )}
-      </div>
-    </figure>
-  )
-}
-
 function ErrorNote({ error }: { error: { message: string; hint: string } }) {
   return (
     <div role="alert" className="mt-4 rounded-md border border-ember/40 bg-void px-4 py-3">
@@ -105,6 +34,7 @@ export function FixDialog({
   onOpenChange,
   appId,
   finding,
+  canBranch,
   onApplied,
   onScanAgain,
 }: {
@@ -112,6 +42,8 @@ export function FixDialog({
   onOpenChange: (open: boolean) => void
   appId: number
   finding: Finding | null
+  /** Folder apps may keep the patch on a branch; a URL app has no files. */
+  canBranch?: boolean
   onApplied?: (result: ApplyResult, finding: Finding) => void
   onScanAgain: () => void
 }) {
@@ -152,12 +84,12 @@ export function FixDialog({
     void loadPreview()
   }, [open, loadPreview])
 
-  async function apply() {
+  async function apply(branch = false) {
     if (findingId === null || applying) return
     setApplying(true)
     setApplyError(null)
     try {
-      const res = await api.fixApply(appId, findingId, true)
+      const res = await api.fixApply(appId, findingId, branch ? { branch: true } : undefined)
       if (!res.applied) {
         setApplyError(new Error('The core answered but reported that nothing was applied.'))
         return
@@ -190,7 +122,9 @@ export function FixDialog({
         : 'Preparing fix'
 
   const description = result
-    ? 'The patch is on disk. Re-scanning is what proves it worked.'
+    ? result.branch
+      ? 'The fix is committed on the branch below. Your own branch is untouched and the working tree is clean.'
+      : 'The patch is on disk. Re-scanning is what proves it worked.'
     : applying
       ? 'Writing the patch to disk. Nothing else is touched.'
       : previewProblem
@@ -245,18 +179,26 @@ export function FixDialog({
               Patch written to{' '}
               <span className="font-mono text-ivory">{result.path || preview?.path || 'the file'}</span>.
             </p>
-            {result.branch ? (
-              <p className="mt-1 text-sm text-ash">
-                Written on a new branch{' '}
-                <span className="font-mono text-ivory">{result.branch}</span>. Your current branch is
-                untouched — merge it when you are happy.
-              </p>
-            ) : (
-              <p className="mt-1 text-sm text-ash">
-                Scan again to verify: Dragnet re-reads the app, and the copyability score should move
-                if the leak is gone.
-              </p>
+            {result.branch && (
+              <>
+                <p className="mt-1 text-sm text-ash">
+                  Committed on branch{' '}
+                  <span className="font-mono text-ivory">{result.branch}</span>. You are back on{' '}
+                  <span className="font-mono text-ivory">{result.from ?? 'your branch'}</span>.
+                </p>
+                <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ash">
+                  <span>Review it with</span>
+                  <code className="rounded border border-seam bg-void px-2 py-0.5 font-mono text-[11px] text-ivory">
+                    git diff {result.from ?? '<branch>'}..{result.branch}
+                  </code>
+                  <span>then merge or delete it.</span>
+                </p>
+              </>
             )}
+            <p className="mt-1 text-sm text-ash">
+              Scan again to verify: Dragnet re-reads the app, and the copyability score should move
+              if the leak is gone.
+            </p>
           </div>
         )}
 
@@ -292,6 +234,17 @@ export function FixDialog({
                   Cancel
                 </Button>
               </DialogClose>
+              {canBranch && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void apply(true)}
+                  disabled={loading || applying || !preview}
+                  title="Commit the fix on a branch of its own and leave your branch and working tree untouched"
+                >
+                  Apply on new branch
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="primary"

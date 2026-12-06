@@ -31,6 +31,22 @@ const packageCompose = `services:
       - ./perimeter.yaml:/etc/sentinel/perimeter.yaml:ro
 `
 
+// packageYAMLHeader documents the two deployment facts the generated config cannot infer.
+const packageYAMLHeader = `# Sentinel Perimeter configuration.
+#
+# Client IP: every per-address budget is keyed on the address that connects to Perimeter.
+# Behind a CDN, load balancer, Docker Desktop or rootless Docker that is the proxy's own
+# address, so every visitor would share one budget and one pin. Set trusted_proxies to the
+# proxy's CIDR ranges: when the connecting peer is trusted, the client is the rightmost
+# X-Forwarded-For hop that is not itself trusted. Left empty, X-Forwarded-For is ignored
+# (it would only ever be what the client claims).
+#
+# Upstream reachability: the container must be able to reach upstream. Tradequote binds
+# 127.0.0.1:8080 by default, which a container cannot reach through host.docker.internal;
+# start it with -addr 0.0.0.0:8080 (or point upstream at an address the container can
+# reach) before starting the gateway.
+`
+
 // packageFiles names the files a package contains.
 var packageFiles = []string{"perimeter.yaml", "Dockerfile", "docker-compose.yml"}
 
@@ -45,6 +61,7 @@ func WritePackage(dir string, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("perimeter: package: %w", err)
 	}
+	yml = append([]byte(packageYAMLHeader), yml...)
 	files := map[string][]byte{
 		"perimeter.yaml":     yml,
 		"Dockerfile":         []byte(packageDockerfile),

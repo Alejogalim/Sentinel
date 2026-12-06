@@ -1,0 +1,164 @@
+package adversary
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Run performs one attack simulation. It never writes to the target: every
+// request is a GET, HEAD, OPTIONS or TRACE, and the only side effect is a log
+// line on the target's own server.
+//
+// A run with no URL still works: the static agent reads the folder, so a
+// desktop app or an unreleased build can be reviewed before it is deployed.
+func Run(ctx context.Context, t Target, opts Options) (Report, error) {
+	// Normalize before anything reads the target: CheckURL accepts a bare
+	// host:port and adds the scheme, and the simulation has to see that same
+	// string or its base URL is nil.
+	if strings.TrimSpace(t.URL) != "" {
+		u, err := CheckURL(ctx, t.URL, opts.AllowRemote)
+		if err != nil {
+			return Report{}, err
+		}
+		t.URL = u.String()
+	}
+	if err := CheckTarget(ctx, t, opts.AllowRemote); err != nil {
+		return Report{}, err
+	}
+
+	s := newSim(t, opts)
+	rep := Report{
+		Target:   targetLabel(t),
+		Kind:     runKind(t),
+		Started:  time.Now().UTC(),
+		Mode:     "standard",
+		Steps:    []Step{},
+		Findings: []Finding{},
+	}
+	if opts.Deep {
+		rep.Mode = "deep"
+	}
+	if opts.Intrusive {
+		rep.Mode = "intrusive"
+	}
+
+	if strings.TrimSpace(t.URL) != "" {
+		s.recon(ctx)
+		s.surface(ctx)
+		s.probe(ctx)
+		if opts.Deep || opts.Intrusive {
+			s.deep(ctx)
+		}
+		if opts.Intrusive {
+			s.breach(ctx)
+		}
+	} else {
+		s.step("recon", "Source-only target",
+			"No URL was given, so there is no live surface to probe; the static agent reads the folder instead.", 0)
+	}
+
+	s.static(ctx)
+
+	// Collapse repeats before numbering and before the plan: the summary must
+	// count the rows the screen shows, not the probes that fired.
+	s.findings = dedupe(s.findings)
+
+	// Number before the judge: the rules-only summary and the model prompt both
+	// cite finding ids, and an id assigned afterwards would be missing from both.
+	number(s.findings)
+
+	s.judge(ctx)
+
+	// Empty, never nil: the contract's arrays are arrays, and the screen maps
+	// over them without a guard.
+	rep.Findings = s.findings
+	rep.Steps = append([]Step{}, s.steps...)
+	rep.Notes = append([]string{}, s.notes...)
+	rep.Score = score(s.findings)
+	rep.Summary = s.summary
+	rep.Model = s.model
+	rep.Requests = s.requests
+	rep.Finished = time.Now().UTC()
+	rep.Duration = rep.Finished.Sub(rep.Started)
+
+	if ctx.Err() != nil {
+		rep.Notes = append(rep.Notes, "run stopped early: "+ctx.Err().Error())
+	}
+	s.step("done", "Simulation complete",
+		fmt.Sprintf("%d request(s) in %s; score %d/100 across %d finding(s)",
+			rep.Requests, rep.Duration.Round(time.Millisecond), rep.Score, len(rep.Findings)),
+		len(rep.Findings))
+	rep.Steps = append([]Step{}, s.steps...)
+	return rep, nil
+}
+
+// moreLikeRe finds the count suffix a previous fold added.
+var moreLikeRe = regexp.MustCompile(`\s*\(and \d+ more like it\)$`)
+
+// locKey is a location as one comparable string.
+func locKey(l Location) string {
+	return l.URL + "\x00" + l.File + "\x00" + itoa(l.Line)
+}
+
+// dedupe collapses the same weakness proved twice. A page with two forms that
+// share a problem is one finding with a count, not two rows; an exact repeat
+// (same category, title and location) is dropped outright.
+func dedupe(fs []Finding) []Finding {
+	out := make([]Finding, 0, len(fs))
+	seenExact := map[string]bool{}
+	byTitle := map[string]int{} // category|title -> index in out
+	counts := map[string]int{}
+	for _, f := range fs {
+		exact := string(f.Category) + "\x00" + f.Title + "\x00" + locKey(f.Location) + "\x00" + f.Location.Param
+		if seenExact[exact] {
+			continue
+		}
+		seenExact[exact] = true
+
+		key := string(f.Category) + "\x00" + f.Title
+		if f.Autofix {
+			// A patch is per file: two debug leftovers in two files are two
+			// fixes, and folding them would drop one before the fixer sees it.
+			// An advisory finding has no patch to lose, so it folds by title.
+			key += "\x00" + locKey(f.Location)
+		}
+		if i, ok := byTitle[key]; ok {
+			counts[key]++
+			// The first row keeps the first location; the count is appended
+			// once at the end so the evidence sentence stays readable.
+			out[i].Evidence = strings.TrimSuffix(out[i].Evidence, moreLikeRe.FindString(out[i].Evidence))
+			out[i].Evidence += fmt.Sprintf(" (and %d more like it)", counts[key]-1)
+			continue
+		}
+		byTitle[key] = len(out)
+		counts[key] = 1
+		out = append(out, f)
+	}
+	return out
+}
+
+// runKind names what the run actually looked at, which can be both sides of a
+// web app: the live server and the folder that builds it.
+func runKind(t Target) string {
+	url := strings.TrimSpace(t.URL) != ""
+	root := strings.TrimSpace(t.Root) != ""
+	switch {
+	case url && root:
+		return "url+folder"
+	case url:
+		return "url"
+	default:
+		return "folder"
+	}
+}
+
+// targetLabel is the one line the UI and the stored run name the target by.
+func targetLabel(t Target) string {
+	if strings.TrimSpace(t.URL) != "" {
+		return strings.TrimSpace(t.URL)
+	}
+	return strings.TrimSpace(t.Root)
+}

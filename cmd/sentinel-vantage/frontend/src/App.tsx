@@ -1,29 +1,29 @@
-import { AnimatePresence, motion } from 'motion/react'
-import {
-  LayoutGrid,
-  Moon,
-  Radar,
-  Route,
-  Rows3,
-  ScanSearch,
-  Settings as SettingsIcon,
-  Stamp,
-  Waypoints,
-  type LucideIcon,
-} from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { useMemo, useState } from 'react'
 import { AddAppDialog } from './components/AddAppDialog'
 import { AsciiRain } from './components/AsciiRain'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
 import lockup from './Logo/sentinel-lockup.png'
 import { Apps } from './screens/Apps'
-import { Dragnet } from './screens/Dragnet'
-import { Maze } from './screens/Maze'
-import { Monitor } from './screens/Monitor'
-import { Settings } from './screens/Settings'
+import { Carbon } from './screens/Carbon'
 import { FeatureScreen } from './screens/features'
+import { Dragnet } from './screens/Dragnet'
+import { Lineup } from './screens/Lineup'
+import { Maze } from './screens/Maze'
+import { Nightscope } from './screens/Nightscope'
+import { Overclock } from './screens/Overclock'
+import { Tripwire } from './screens/Tripwire'
+import { Vantage } from './screens/Vantage'
 import { Witness } from './screens/Witness'
+import Monitor from './screens/Monitor'
+import { Settings } from './screens/Settings'
+import {
+  Wizard,
+  markWizardCompleted,
+  resetWizard,
+  wizardCompleted,
+} from './screens/Wizard'
 import { useApps } from './lib/useApps'
 import { AppSelectionProvider, useAppSelection } from './lib/appSelection'
 import { useCore, type CoreStatus } from './lib/useCore'
@@ -31,47 +31,76 @@ import { useEvents } from './lib/useEvents'
 import { cn } from './lib/utils'
 
 type Mode = 'simple' | 'advanced'
-type ScreenId =
-  | 'apps'
-  | 'dragnet'
-  | 'perimeter'
-  | 'tripwire'
-  | 'maze'
-  | 'witness'
-  | 'lineup'
-  | 'nightscope'
-  | 'settings'
+type Screen =
+  | { id: 'apps' }
+  | { id: 'vantage' }
+  | { id: 'dragnet' }
+  | { id: 'perimeter' }
+  | { id: 'tripwire' }
+  | { id: 'maze' }
+  | { id: 'witness' }
+  | { id: 'lineup' }
+  | { id: 'nightscope' }
+  | { id: 'carbon' }
+  | { id: 'overclock' }
+  | { id: 'settings' }
 
-type NavItem = {
-  id: ScreenId
+const nav: {
+  id: Screen['id']
   label: string
-  section: 'overview' | 'protect'
-  icon: LucideIcon
-}
-
-const nav: NavItem[] = [
-  { id: 'apps', label: 'Apps', section: 'overview', icon: LayoutGrid },
-  { id: 'dragnet', label: 'Dragnet', section: 'protect', icon: ScanSearch },
-  { id: 'perimeter', label: 'Perimeter', section: 'protect', icon: Radar },
-  { id: 'tripwire', label: 'Tripwire', section: 'protect', icon: Waypoints },
-  { id: 'maze', label: 'Maze', section: 'protect', icon: Route },
-  { id: 'witness', label: 'Witness', section: 'protect', icon: Stamp },
-  { id: 'lineup', label: 'Lineup', section: 'protect', icon: Rows3 },
-  { id: 'nightscope', label: 'Nightscope', section: 'protect', icon: Moon },
+  section: 'overview' | 'vantage' | 'sentinel' | 'account'
+}[] = [
+  { id: 'apps', label: 'Apps', section: 'overview' },
+  // Two features, two groups: Vantage attacks the app, Sentinel defends it.
+  { id: 'vantage', label: 'Attack simulation', section: 'vantage' },
+  { id: 'dragnet', label: 'Dragnet', section: 'sentinel' },
+  { id: 'perimeter', label: 'Perimeter', section: 'sentinel' },
+  { id: 'tripwire', label: 'Tripwire', section: 'sentinel' },
+  { id: 'maze', label: 'Maze', section: 'sentinel' },
+  { id: 'witness', label: 'Witness', section: 'sentinel' },
+  { id: 'lineup', label: 'Lineup', section: 'sentinel' },
+  { id: 'nightscope', label: 'Nightscope', section: 'sentinel' },
+  { id: 'carbon', label: 'Carbon', section: 'sentinel' },
+  { id: 'overclock', label: 'Overclock', section: 'account' },
 ]
 
-// Simple mode keeps every demo beat; advanced only adds the unfinished screens.
-const simpleScreens: ScreenId[] = [
+const simpleScreens: Screen['id'][] = [
   'apps',
+  'vantage',
   'dragnet',
   'perimeter',
-  'tripwire',
-  'maze',
-  'witness',
+  'overclock',
   'settings',
 ]
 
 export default function App() {
+  const [mode, setMode] = useState<Mode>(() => {
+    // Remember the mode: a reload used to drop an Advanced user back into setup.
+    try {
+      return localStorage.getItem('sentinel.mode.v1') === 'advanced' ? 'advanced' : 'simple'
+    } catch {
+      return 'simple'
+    }
+  })
+
+  function changeMode(next: Mode) {
+    setMode(next)
+    try {
+      localStorage.setItem('sentinel.mode.v1', next)
+    } catch {
+      /* storage disabled: the session keeps the mode in memory */
+    }
+    if (next === 'advanced') {
+      // Choosing Advanced is leaving setup on purpose, however you got there.
+      markWizardCompleted()
+      setWizardDone(true)
+    }
+  }
+  const [screen, setScreen] = useState<Screen['id']>('apps')
+  const [addOpen, setAddOpen] = useState(false)
+  /** Simple mode opens on the three-step setup until it has been finished or skipped. */
+  const [wizardDone, setWizardDone] = useState(wizardCompleted)
+
   const core = useCore()
   const events = useEvents(core.status)
   const { apps, addApp, removeApp, error } = useApps(core.status)
@@ -124,6 +153,30 @@ function Shell({
   const title = nav.find((n) => n.id === screen)?.label ?? 'Settings'
   const showApps = screen !== 'apps' && screen !== 'settings'
 
+  /** Setup replaces the Apps screen only in Simple mode, and only once. */
+  const inSetup = mode === 'simple' && !wizardDone && screen === 'apps'
+  const reduceMotion = useReducedMotion()
+
+  function finishSetup() {
+    markWizardCompleted()
+    setWizardDone(true)
+    setScreen('apps')
+  }
+
+  function switchToAdvanced() {
+    // Leaving setup on purpose counts as done: coming back must not trap anyone.
+    markWizardCompleted()
+    setWizardDone(true)
+    setMode('advanced')
+  }
+
+  function restartSetup() {
+    resetWizard()
+    setWizardDone(false)
+    setMode('simple')
+    setScreen('apps')
+  }
+
   return (
     <div className="relative min-h-screen text-ivory">
       <AsciiRain />
@@ -134,9 +187,42 @@ function Shell({
         Skip to content
       </a>
 
-      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
-        <header className="sticky top-0 z-30 flex flex-wrap items-center gap-x-7 gap-y-4 bg-void py-5">
-          <img src={lockup} alt="Sentinel" className="h-8 w-auto shrink-0" />
+        <nav className="flex-1 space-y-6 px-3 py-2">
+          {(['overview', 'vantage', 'sentinel', 'account'] as const).map((section) => {
+            const items = visible.filter((n) => n.section === section)
+            if (items.length === 0) return null
+            return (
+              <div key={section}>
+                <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-ash">
+                  {section === 'overview'
+                    ? 'Overview'
+                    : section === 'vantage'
+                      ? 'Vantage'
+                      : section === 'sentinel'
+                        ? 'Sentinel'
+                        : 'Account'}
+                </div>
+                <div className="space-y-0.5">
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => setScreen(item.id)}
+                      aria-current={screen === item.id ? 'page' : undefined}
+                      className={cn(
+                        'w-full rounded-md px-2.5 py-2 text-left text-sm transition-colors',
+                        screen === item.id
+                          ? 'bg-raised text-ivory'
+                          : 'text-ash hover:bg-raised/60 hover:text-ivory',
+                      )}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </nav>
 
           <nav
             className="flex flex-1 flex-wrap items-center justify-center gap-0.5"
@@ -157,107 +243,99 @@ function Shell({
             />
           </nav>
 
-          <div className="flex shrink-0 items-center gap-3">
-            {core.status !== 'online' && (
-              <span className="flex items-center gap-2 text-[11px] text-ash-dim">
-                <span aria-hidden className="size-1.5 rounded-full bg-ash/40" />
-                offline
-              </span>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between gap-4 border-b border-seam px-8 py-3">
+          <div className="text-xs text-ash">
+            {inSetup
+              ? apps.length === 0
+                ? 'No app added yet'
+                : `${apps.length} app${apps.length === 1 ? '' : 's'} added`
+              : apps.length === 0
+                ? 'Nothing protected yet'
+                : `${apps.length} app${apps.length === 1 ? '' : 's'} protected`}
+          </div>
+          <div className="flex items-center gap-3">
+            <ModeToggle mode={mode} onChange={changeMode} />
+            {!inSetup && (
+              <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+                Add app
+              </Button>
             )}
-            <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
-              Add app
-            </Button>
           </div>
         </header>
 
-        <main id="main" tabIndex={-1} className="scroll-thin flex-1 pb-10 outline-none">
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-            <h1
-              ref={headingRef}
-              tabIndex={-1}
-              className="text-[24px] font-semibold tracking-[-0.015em] text-ivory outline-none"
+        <main className="scroll-thin flex-1 overflow-y-auto px-8 py-7">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={screen + mode + (inSetup ? '-setup' : '')}
+              initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: -4 }}
+              transition={reduceMotion ? { duration: 0 } : { duration: 0.16, ease: 'easeOut' }}
+              className="max-w-5xl"
             >
-              {title}
-            </h1>
-
-            {showApps && apps.length > 1 && (
-              <label className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-ash-dim">
-                App
-                <select
-                  value={selectedId ?? ''}
-                  onChange={(e) => setSelectedId(Number(e.target.value))}
-                  className="h-8 rounded-md border border-seam/60 bg-panel px-2 text-[12px] normal-case tracking-normal text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                >
-                  {apps.map((app) => (
-                    <option key={app.id} value={app.id}>
-                      {app.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-          </div>
-
-          <div className="mt-5">
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={screen}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4, transition: { duration: 0.08 } }}
-                transition={{ duration: 0.16, ease: 'easeOut' }}
-                className="w-full"
-              >
-                {screen === 'apps' && (
-                  <Apps
-                    apps={apps}
-                    status={core.status}
-                    error={error}
-                    coreError={core.lastError}
-                    onAdd={() => setAddOpen(true)}
-                    onRemove={removeApp}
-                    onReview={(id) => {
-                      setSelectedId(id)
-                      setScreen('dragnet')
-                    }}
-                    onRestore={(app) =>
-                      void addApp({
-                        name: app.name,
-                        kind: app.isURL ? 'url' : 'folder',
-                        target: app.target,
-                      })
-                    }
-                  />
-                )}
-                {screen === 'dragnet' && (
-                  <Dragnet
-                    apps={apps}
-                    status={core.status}
-                    onOpenApps={() => setScreen('apps')}
-                  />
-                )}
-                {screen === 'maze' && <Maze apps={apps} status={core.status} />}
-                {screen === 'witness' && <Witness apps={apps} status={core.status} />}
-                {screen === 'perimeter' && <Monitor onOpenMaze={() => setScreen('maze')} />}
-                {screen === 'settings' && (
-                  <Settings
-                    status={core.status}
-                    version={core.version}
-                    events={events.state}
-                    eventCount={events.count}
-                    mode={mode}
-                    onModeChange={setMode}
-                  />
-                )}
-                {screen !== 'apps' &&
-                  screen !== 'settings' &&
-                  screen !== 'dragnet' &&
-                  screen !== 'maze' &&
-                  screen !== 'witness' &&
-                  screen !== 'perimeter' && <FeatureScreen screenKey={screen} />}
-              </motion.div>
-            </AnimatePresence>
-          </div>
+              {inSetup && (
+                <Wizard
+                  apps={apps}
+                  status={core.status}
+                  onAdd={addApp}
+                  onFinish={finishSetup}
+                  onOpenReport={() => {
+                    finishSetup()
+                    setScreen('dragnet')
+                  }}
+                  onSwitchToAdvanced={switchToAdvanced}
+                />
+              )}
+              {screen === 'apps' && !inSetup && (
+                <Apps
+                  apps={apps}
+                  status={core.status}
+                  error={error}
+                  coreError={core.lastError}
+                  onAdd={() => setAddOpen(true)}
+                  onRemove={removeApp}
+                />
+              )}
+              {screen === 'vantage' && <Vantage apps={apps} status={core.status} />}
+              {screen === 'dragnet' && <Dragnet apps={apps} status={core.status} />}
+              {screen === 'maze' && <Maze apps={apps} status={core.status} />}
+              {screen === 'witness' && <Witness apps={apps} status={core.status} />}
+              {screen === 'tripwire' && <Tripwire apps={apps} status={core.status} />}
+              {screen === 'lineup' && <Lineup apps={apps} status={core.status} />}
+              {screen === 'nightscope' && (
+                <Nightscope
+                  apps={apps}
+                  status={core.status}
+                  onOpenLineup={() => setScreen('lineup')}
+                />
+              )}
+              {screen === 'carbon' && <Carbon status={core.status} />}
+              {screen === 'perimeter' && <Monitor status={core.status} />}
+              {screen === 'overclock' && <Overclock status={core.status} />}
+              {screen === 'settings' && (
+                <Settings
+                  status={core.status}
+                  version={core.version}
+                  events={events.state}
+                  eventCount={events.count}
+                  mode={mode}
+                  onRestartSetup={mode === 'simple' ? restartSetup : undefined}
+                />
+              )}
+              {screen !== 'apps' &&
+                screen !== 'settings' &&
+                screen !== 'dragnet' &&
+                screen !== 'maze' &&
+                screen !== 'witness' &&
+                screen !== 'tripwire' &&
+                screen !== 'lineup' &&
+                screen !== 'nightscope' &&
+                screen !== 'carbon' &&
+                screen !== 'perimeter' &&
+                screen !== 'overclock' && <FeatureScreen screenKey={screen} />}
+            </motion.div>
+          </AnimatePresence>
         </main>
       </div>
 

@@ -2,7 +2,12 @@
 
 Protect your web and desktop apps from being cloned by people and AI agents: find what you leak, catch agents mapping your app, mark every copy, prove you were first.
 
+Two features in one app: **Sentinel** defends (Dragnet, Perimeter, Tripwire, Maze, Witness,
+Lineup, Nightscope, Carbon) and **Vantage** attacks — an authorized attack simulation that maps
+an app, proves what it finds, and patches what a source folder can take.
+
 - Design: [`docs/superpowers/specs/2026-12-05-sentinel-design.md`](docs/superpowers/specs/2026-12-05-sentinel-design.md)
+- Vantage: [`plans/lead/06-vantage.md`](plans/lead/06-vantage.md) · measured runs: [`docs/results/vantage/`](docs/results/vantage/)
 - How we work: [`WORKFLOW.md`](WORKFLOW.md)
 - Task files: [`plans/lead/`](plans/lead/), [`plans/teammate/`](plans/teammate/)
 
@@ -19,5 +24,20 @@ macOS: `xcode-select --install`.
 Linux: gtk3, webkit2gtk-4.1, gcc, pkg-config (Arch: `sudo pacman -S gtk3 webkit2gtk-4.1 base-devel`).
 `wails doctor` may say libwebkit is missing on 4.1-only distros; the Makefile's `webkit2_41` tag handles it.
 
+### Try the attack demo
+
+```sh
+make vantage-lab      # intentionally vulnerable target on :8091 (loopback only)
+sentinel-vantage core # or the desktop app; then open Vantage → Attack simulation
+```
+
+Add `http://127.0.0.1:8091` with the folder `demo/vantage-lab` as one app, run **standard**,
+then **Deep attack**, then **Controlled writes**. The lab is ours, disposable, and never
+listens off this machine.
+
 Commands: `make dev` (Tradequote + Perimeter :8000/:7701 + Nucleus :7700 + Vantage, Ctrl+C stops all),
 `make build` (binaries in `bin/`; on macOS Vantage is `bin/Sentinel Vantage.app`), `make test`.
+
+Headless: `sentinel-vantage core` serves the same API and UI on `:7710` with no
+window (what `scripts/e2e.sh` talks to); `witness verify` and `maze verify` are
+the other headless commands.

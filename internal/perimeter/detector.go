@@ -3,16 +3,18 @@ package perimeter
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"math"
-	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,7 +23,6 @@ type Request struct {
 	T        time.Time
 	Path     string // URL path
 	RawQuery string
-	Referer  bool // Referer header present
 	Asset    bool // see IsAsset
 	Decoy    bool // hit a Maze decoy route
 }
@@ -30,7 +31,7 @@ type Request struct {
 const NumFeatures = 10
 
 // FeatureNames names each feature, in vector order (JSON keys in /sessions). rpm counts page requests only.
-var FeatureNames = [NumFeatures]string{"rpm", "unique_route_ratio", "route_entropy", "interarrival_cv", "backtrack_ratio", "seq_enum", "asset_ratio", "missing_referer_ratio", "decoy_hits", "headless_hints"}
+var FeatureNames = [NumFeatures]string{"rpm", "unique_route_ratio", "route_entropy", "interarrival_cv", "backtrack_ratio", "seq_enum", "asset_ratio", "no_js", "decoy_hits", "headless_hints"}
 
 // Features is one feature vector.
 type Features [NumFeatures]float64
@@ -62,17 +63,22 @@ func (w *Window) Add(r Request) {
 	}
 }
 
-// Features computes the vector over the window; headless is HeadlessHints of the session's latest request.
-func (w *Window) Features(headless float64) Features {
+// Features computes the vector over the window; headless is the session's automation hint
+// (max of the header hints and the beacon's automation facts). noJS is 1 when the session
+// loaded HTML, made ≥10 page requests, and never answered the beacon (see Gateway.observe).
+func (w *Window) Features(headless float64, noJS bool) Features {
 	var f Features
 	f[9] = unitClamp(headless)
+	if noJS {
+		f[7] = 1
+	}
 	n := len(w.reqs)
 	if n == 0 {
 		return f
 	}
 
 	pages := make([]Request, 0, n)
-	assets, decoys, missingRef := 0, 0, 0
+	assets, decoys := 0, 0
 	for _, r := range w.reqs {
 		if r.Decoy {
 			decoys++
@@ -82,9 +88,6 @@ func (w *Window) Features(headless float64) Features {
 			continue
 		}
 		pages = append(pages, r)
-		if !r.Referer {
-			missingRef++
-		}
 	}
 	f[6] = float64(assets) / float64(n)
 	f[0] = float64(len(pages)) // rpm counts page requests only: assets inflate the rate for humans
@@ -117,7 +120,6 @@ func (w *Window) Features(headless float64) Features {
 	}
 	f[1] = float64(len(counts)) / float64(len(pages))
 	f[2] = shannonEntropy(counts, len(pages))
-	f[7] = float64(missingRef) / float64(len(pages))
 
 	seen := make(map[string]int, len(pages))
 	back, same, inc := 0, 0, 0
@@ -138,7 +140,36 @@ func (w *Window) Features(headless float64) Features {
 	if same > 0 {
 		f[5] = float64(inc) / float64(same)
 	}
+	// Paging once or twice is normal; a run of ≥4 advancing pairs on one route is
+	// enumeration. The feature stays 0 below that run length.
+	if !enumerationRun(pages) {
+		f[5] = 0
+	}
 	return f
+}
+
+// enumerationAdvance is the run length at which sequential paging counts as enumeration.
+const enumerationAdvance = 4
+
+// enumerationRun reports whether pages holds ≥enumerationAdvance consecutive advancing
+// pairs on one route template.
+func enumerationRun(pages []Request) bool {
+	run, prev := 0, ""
+	for i := 1; i < len(pages); i++ {
+		a, b := pages[i-1], pages[i]
+		if RouteTemplate(a.Path) != RouteTemplate(b.Path) || !seqAdvance(a, b) {
+			run, prev = 0, ""
+			continue
+		}
+		if RouteTemplate(a.Path) != prev {
+			run, prev = 0, RouteTemplate(a.Path)
+		}
+		run++
+		if run >= enumerationAdvance {
+			return true
+		}
+	}
+	return false
 }
 
 // shannonEntropy is the Shannon entropy in bits of counts over total.
@@ -214,7 +245,13 @@ func unitClamp(v float64) float64 {
 // IsAsset reports a static asset by path extension alone, in .js .mjs .css .png .jpg .jpeg .gif .svg .webp .ico .woff .woff2 .ttf .map.
 // Headers are deliberately ignored: a crawler can send Sec-Fetch-Dest: image on every request to zero out page features.
 func IsAsset(r *http.Request) bool {
-	switch strings.ToLower(path.Ext(r.URL.Path)) {
+	return isAssetPath(r.URL.Path)
+}
+
+// isAssetPath reports a static asset by the extension of p, which callers pass normalized
+// (see normalizePath) so a path parameter cannot hide or fake one: /api/items;.css is data.
+func isAssetPath(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
 	case ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".map":
 		return true
 	}
@@ -254,9 +291,39 @@ func hasBrowserToken(ua string) bool {
 	return false
 }
 
-// RouteTemplate replaces path segments that are all digits, UUIDs, hex ≥8 chars, or contain both letters and digits (SKU-like, e.g. BM-7741-Q) by ":id".
+// normalizePath returns the form Shield and RouteTemplate match on: ';' parameters dropped,
+// duplicate slashes collapsed, "." and ".." resolved, a trailing slash removed (except the
+// root) and the result lowercased. Matching is the only use — the upstream still receives
+// the request's original path.
+func normalizePath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	segs := make([]string, 0, 8)
+	for _, seg := range strings.Split(p, "/") {
+		if i := strings.IndexByte(seg, ';'); i >= 0 {
+			seg = seg[:i] // a path parameter (/api/materials;v=1) is not part of the route
+		}
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if len(segs) > 0 {
+				segs = segs[:len(segs)-1]
+			}
+			continue
+		}
+		segs = append(segs, seg)
+	}
+	if len(segs) == 0 {
+		return "/"
+	}
+	return strings.ToLower("/" + strings.Join(segs, "/"))
+}
+
+// RouteTemplate replaces path segments that are all digits, UUIDs, hex ≥8 chars, or contain both letters and digits (SKU-like, e.g. BM-7741-Q) by ":id". It matches on the normalized path.
 func RouteTemplate(p string) string {
-	segs := strings.Split(p, "/")
+	segs := strings.Split(normalizePath(p), "/")
 	for i, s := range segs {
 		if opaqueID(s) {
 			segs[i] = ":id"
@@ -333,7 +400,8 @@ const keyerCookie = "snt_s"
 
 // Keyer assigns session IDs and signs the snt_s cookie (HMAC-SHA256).
 type Keyer struct {
-	secret []byte
+	secret   []byte
+	fallback atomic.Uint64
 }
 
 // NewKeyer returns a Keyer signing with secret.
@@ -341,16 +409,18 @@ func NewKeyer(secret []byte) *Keyer {
 	return &Keyer{secret: append([]byte(nil), secret...)}
 }
 
-// Key returns the request's session ID. A valid "snt_s" cookie (format "<id>.<base64url hmac>") yields its ID and a nil cookie.
-// Otherwise the ID is the fallback fingerprint "s_" + first 8 hex of sha256(client IP from RemoteAddr | User-Agent | Accept-Language)
-// and the returned cookie sets snt_s for that ID (Path=/, HttpOnly, SameSite=Lax, MaxAge 86400). X-Forwarded-For is NOT trusted.
+// Key returns the request's session ID. A valid "snt_s" cookie (format "<id>.<base64url hmac>")
+// yields its ID and a nil cookie. Otherwise the ID is a fresh random "s_" + 16 hex from
+// crypto/rand, returned with a cookie that sets snt_s for it (Path=/, HttpOnly,
+// SameSite=Lax, MaxAge 86400). No request header or address feeds the ID, so two clients
+// behind one NAT address never share a session and none of them can promote another's.
 func (k *Keyer) Key(r *http.Request) (id string, set *http.Cookie) {
 	if c, err := r.Cookie(keyerCookie); err == nil {
 		if sid, ok := k.keyerVerify(c.Value); ok {
 			return sid, nil
 		}
 	}
-	id = k.fingerprintID(r)
+	id = k.newSessionID()
 	return id, &http.Cookie{
 		Name:     keyerCookie,
 		Value:    k.keyerSign(id),
@@ -359,6 +429,18 @@ func (k *Keyer) Key(r *http.Request) (id string, set *http.Cookie) {
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   86400,
 	}
+}
+
+// newSessionID returns "s_" + 16 hex characters from crypto/rand. On the (impossible in
+// practice) failure to read the kernel entropy pool it falls back to the current time
+// and a per-process counter, so a session still never collides with another.
+func (k *Keyer) newSessionID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		k.fallback.Add(1)
+		binary.BigEndian.PutUint64(b[:], uint64(time.Now().UnixNano())^uint64(k.fallback.Load()<<32))
+	}
+	return "s_" + hex.EncodeToString(b[:])
 }
 
 // keyerSign returns "<id>.<base64url hmac>".
@@ -387,12 +469,37 @@ func (k *Keyer) keyerVerify(v string) (string, bool) {
 	return id, true
 }
 
-// fingerprintID derives a stable ID from RemoteAddr, User-Agent and Accept-Language.
-func (k *Keyer) fingerprintID(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
+// nonceAge is how many minutes past its minute a beacon nonce still verifies.
+const nonceAge = 30
+
+// Nonce returns the beacon nonce for session id at time t: base64url HMAC-SHA256 over
+// "<id>|<unix minute>", keyed with the cookie secret. The beacon script is served with it
+// and must echo it, so a client proves it fetched our HTML in the last half hour rather
+// than simply POSTing a clean-looking answer.
+func (k *Keyer) Nonce(id string, t time.Time) string {
+	return base64.RawURLEncoding.EncodeToString(k.nonceRaw(id, t))
+}
+
+// VerifyNonce reports whether nonce was minted for id within the last nonceAge minutes.
+func (k *Keyer) VerifyNonce(id, nonce string, now time.Time) bool {
+	if nonce == "" {
+		return false
 	}
-	sum := sha256.Sum256([]byte(host + "|" + r.Header.Get("User-Agent") + "|" + r.Header.Get("Accept-Language")))
-	return "s_" + hex.EncodeToString(sum[:])[:8]
+	got, err := base64.RawURLEncoding.DecodeString(nonce)
+	if err != nil {
+		return false
+	}
+	for i := 0; i <= nonceAge; i++ {
+		if hmac.Equal(got, k.nonceRaw(id, now.Add(-time.Duration(i)*time.Minute))) {
+			return true
+		}
+	}
+	return false
+}
+
+// nonceRaw is the beacon nonce for id at t's minute.
+func (k *Keyer) nonceRaw(id string, t time.Time) []byte {
+	m := hmac.New(sha256.New, k.secret)
+	m.Write([]byte(id + "|" + strconv.FormatInt(t.Unix()/60, 10)))
+	return m.Sum(nil)
 }

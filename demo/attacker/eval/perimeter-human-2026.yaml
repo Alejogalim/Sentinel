@@ -1,0 +1,17 @@
+# Perimeter config for the 2026 human false-positive run.
+#
+# DISCLOSURE: every simulated visitor comes from 127.0.0.1. The per-IP counters
+# would therefore merge 27 independent browser sessions into one address and
+# escalate them for each other's volume. Those two IP-level counters are raised
+# far above any run total here; the per-session anti-copy budget (300 distinct
+# records) and the cookieless DATA cap (5 per 10m) stay at their defaults. A real deployment with distinct client addresses needs none of
+# this, so this run does NOT test per-IP merging.
+listen: ":8041"
+upstream: "http://127.0.0.1:8080"
+admin: "127.0.0.1:7751"
+
+budget:
+  cookieless_per_10m: 1000000     # raised: all sessions share 127.0.0.1
+  cookieless_data_per_10m: 5      # default: browsers send the cookie on same-origin data
+  records_per_session: 300        # default: the anti-copy budget under test
+  records_per_ip_day: 1000000     # raised: all sessions share 127.0.0.1

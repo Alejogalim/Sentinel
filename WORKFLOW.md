@@ -31,6 +31,12 @@ Start here. This file says **who does what, in which order, and where our work m
 | Carbon | Hardening + measurement | Lead |
 | Nucleus | Server (licenses, Nightscope, hosted Perimeter) | Lead creates it; teammate adds license endpoint |
 
+The bundle is **Sentinel Vantage**. Its screens are grouped into two features: **Sentinel** defends
+(Dragnet, Perimeter, Tripwire, Maze, Witness, Lineup, Nightscope, Carbon) and **Vantage** attacks
+(one screen, Attack simulation). They share the app list, the store and the AI settings, and no
+route above changes. The engine is `internal/adversary`, a package with no UI dependency, so the
+offense side can become its own binary later without moving code.
+
 ## Order of work
 
 ```mermaid
@@ -118,6 +124,292 @@ Ports: Tradequote `:8080` · Perimeter proxy `:8000`, admin `:7701` · Nucleus `
 
 ## Shared contracts
 
+> **Perimeter change (m2): affects the teammate** — `PerimeterSession` gains `signals`, the snapshot gains `blocked`, and the Monitor talks to `POST /api/perimeter/sessions/{id}/reset`; nothing the teammate owns changes shape.
+
+```jsonc
+// Vantage core API — 127.0.0.1:7710, loopback origins only, writes are JSON
+GET    /api/health                        -> { ok, version }
+GET    /api/apps                          -> [ app ]
+POST   /api/apps         { name, kind, root?, url? } -> app (201)
+PATCH  /api/apps/{id}    { name?, kind?, root?, url? } -> app
+DELETE /api/apps/{id}                     -> 204, cascades findings/reports
+GET    /api/events                        -> SSE
+POST   /api/perimeter/sessions/{id}/reset?scope=ip -> 204 (404: no such session; 200 { ipPinned:true } when
+                                         the session's address stays pinned) — clears level, signals, records, window
+POST   /api/dragnet/consent { appId }     -> { chunks:[{index,line,endLine,text}], redactions, local,
+                                             chunksTotal } (409: no AI provider). Runs the real scan
+                                         with no provider, so the listed chunks are what a scan would send.
+POST   /api/dragnet/scan    { appId, ai, consent } -> report (persisted)
+GET    /api/dragnet/report?appId=         -> report (404 before the first scan)
+POST   /api/dragnet/fix/preview { appId, findingId } -> fix
+POST   /api/dragnet/fix/apply   { appId, findingId, branch? } -> { applied, path, branch?, from? }
+                                         branch: committed on sentinel/fix-<id>; from: the branch left behind
+GET    /api/ai/status                     -> { configured, local, provider, model }
+GET    /api/settings                      -> { ai:{provider,baseURL,model,visionModel,consentPreview,hasKey},
+                                             ollama:{detected,models[]} }  // the key is never returned
+PUT    /api/settings { ai:{...} }         -> same as GET; an empty apiKey keeps the stored one
+POST   /api/witness/snapshot { appId }    -> witness view (hashes, digest, TSA/Rekor state)
+GET    /api/witness/bundles?appId=        -> [ witness view ]
+GET    /api/witness/bundle?appId=&bundleId= -> <app>.witness.json
+POST   /api/witness/verify { appId, bundleId } -> { ok, digest, tsa, rekor, problems?, changed? }
+POST   /api/maze/draft { appId }          -> { bundle, problems[] }
+POST   /api/maze/approve { appId }        -> { bundle, problems[], approved } (signs it)
+GET    /api/maze/bundle?appId=            -> signed bundle (404 before approval)
+GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests } (relayed from
+                                             Perimeter's /sessions absorbed; 502 when Perimeter is down)
+GET    /api/tripwire/canaries?appId=      -> [ canary ]
+POST   /api/tripwire/generate { appId, regenerate? } -> [ canary ]  (a plain call keeps an app's
+                                             existing active set; {regenerate:true} retires it and
+                                             stores a new one - retired marks stay decodable)
+POST   /api/tripwire/patch/preview { appId } -> { diff, files, hash }  (409: app has no folder)
+POST   /api/tripwire/patch/apply { appId, branch?, diffHash } -> { applied, path, branch?, from? }
+                                             (409: no folder, already planted, or diffHash no longer
+                                             matches the rebuilt patch; branch: committed on
+                                             sentinel/fix-tripwire, from: the branch left behind)
+POST   /api/tripwire/decode { appId?, text } -> { hits:[{canary,kind,mark?,where}],
+                                             sessions:[{session,evidence[]}], candidates?:[...],
+                                             skipped?:[...] }  (appId omitted: every stored canary;
+                                             sessions assert only a unique, non-sorted watermark;
+                                             candidates are ambiguous; a file or folder is CLI-only)
+GET    /api/license                      -> { plan, email?, expires?, active, unlocked[], locked[] }
+POST   /api/license { token }             -> same; 422 on expired/tampered/malformed
+DELETE /api/license                      -> same, Free
+// app = { id, name, kind:"web|desktop", root?, url?, created }
+// canary = { value, kind:"function|field|endpoint|sku", where, created }
+//   value is shaped like the app's own naming (a function name, a field, a route, a SKU code); where is the
+//   file or route the patch plants it in. Canaries live only in SQLite, never in a committed file.
+// report = { target, kind:"url|folder", score, findings[], scannedAt, files, bytes, duration, notes? }
+```
+
+```go
+// internal/tripwire — canaries, the source patch that plants them, and the decoder
+type Canary struct{ Value, Kind, Where string; Created time.Time }
+func Generate(app store.App, n int) []Canary                      // shaped from the app's own naming
+func List(ctx, st *store.Store, appID int64) ([]Canary, error)    // what Witness and Maze take
+func Preview(app store.App, cans []Canary) (Patch, error)          // reviewable diff, writes nothing
+func Apply(app store.App, cans []Canary) (Patch, error)            // writes it; 409 when already planted
+func ApplyOnBranch(app store.App, cans []Canary) (Patch, string, string, error)
+func DiffHash(diff string) string                                  // SHA-256 of a previewed diff
+func ListForDecode(ctx, st, appID) ([]Canary, error)               // active + retired marks
+func Decode(in io.Reader, canaries []string, ledger string) (Decoded, error)   // text, JSON or HAR
+func DecodePath(p string, canaries []string, ledger string) (Decoded, error)   // file or folder walk
+// Decoded = { hits:[Hit], sessions:[SessionMatch], candidates?:[SessionMatch], skipped?:[string] }
+// Hit = { canary, kind, mark?, where }  // where is "input" or "file:line"; mark is 8 chars [A-Z2-7]
+// SessionMatch = { session, evidence[], firstSeen? }  // "mark <canary>-<8-char watermark>", "key order of {..} records";
+//   firstSeen is the session's earliest ledger line, RFC 3339 (the Lineup report cites it)
+// Key-order evidence needs >= 6 keys, exactly one ledger session and a non-sorted order; anything
+// else is a candidate. A replaced canary set stays in the store retired, so old marks still decode.
+// CLI: sentinel-vantage tripwire decode <file|dir|-> prints Decoded JSON; warns on a skipped file
+```
+
+```jsonc
+// Lineup — clone comparison and its evidence pack (m3)
+// Core routes (JSON in, JSON out; screenshots in the pack and under ~/.local/share/sentinel/lineup/<id>/)
+POST /api/lineup/run     { appId, suspect:{url?,root?}, originalUrl?, ai?, consent? } -> Report (synchronous)
+                         // originalUrl is the original's live address for a folder app with no url
+                         // stage 2 needs ai:true and a usable provider; a cloud one also needs
+                         // consent:true and the install's consentPreview, as Dragnet does
+GET  /api/lineup/reports?appId= -> [ { id, appId, suspect:{url,root}, created, similarity, hits } ]
+GET  /api/lineup/report?id=     -> Report (404 unknown)
+GET  /api/lineup/shot?id=&name= -> image/png (name is a file inside that report's folder, never a path)
+GET  /api/lineup/export?id=     -> application/zip evidence pack
+// Report = { id, appId, app, suspect:{url,root}, created,
+//   steps:[{name, originalShot, suspectShot, phashDistance,
+//           status:"ok|missing_control|capture_error", error?}],
+//         // pHash 0..64; 64 = not comparable. Only status "ok" steps are scored.
+//   a11yJaccard: 0..1,     // 0 when neither side exposed a tree
+//   tripwire:{ hits:[{canary,kind,mark?,where}], sessions:[{session,evidence[],firstSeen?}], candidates:[],
+//              skipped?:[file] },   // files the folder walk did not decode
+//   stage2: null | { model, runs:2, dropped,
+//     claims:[{feature,evidence_nodes[],evidence_regions[],protectability:"expression|mixed|function",
+//              similarity,rationale}] },
+//   verdict:{ similarity:0..1, copied, inconclusive, summary },
+//   witness: null | { id, created, digest } }   // the original app's latest bundle
+// similarity = 0.4 * (1 - mean pHash/32, clamped to 0..1) + 0.3 * a11yJaccard
+//            [+ 0.3 * mean claim similarity when stage 2 ran and left a claim that is not
+//             "function"]; without a usable stage 2 the two stage-1 signals weigh 0.5 / 0.5.
+// copied = any Tripwire hit OR (not inconclusive AND similarity >= 0.75).
+// inconclusive = a step failed to capture; the run then could not look, and the summary says so
+// instead of "not copied". A screen the suspect lacks is a difference, not a failure to look, so
+// with no Tripwire hit at all the verdict is copied:false, inconclusive:false no matter how few
+// screens the two sides share.
+// CLI: sentinel-vantage lineup run --app <id|name> (--url <u> | --root <dir>) [--original <u>] [--ai]
+//        [--export <file.zip>]
+```
+
+```jsonc
+// Nightscope — the clone radar (m4). The sweep runs in Nucleus (:7700, loopback for these
+// routes); the core reads the shared store and proxies only what needs the scheduler.
+// Core routes (127.0.0.1:7710)
+GET  /api/nightscope/hits?appId=&limit=   -> [ hit ]        // canary hits first, newest first
+GET  /api/nightscope/runs?appId=&limit=   -> [ run ]
+GET  /api/nightscope/status               -> { sources, apps:[{appId,app,lastRun?,due}], intervalHours }
+                                             // relayed from Nucleus; 502 when it is down
+POST /api/nightscope/run    { appId }     -> RunResult (synchronous; 502 when Nucleus is down)
+GET  /api/nightscope/settings             -> settings view (the webhook URL is never returned)
+PUT  /api/nightscope/settings { webhookURL?, clearWebhook?, ignoreRepos?, sources?, intervalHours? }
+                                             // an empty webhookURL keeps the stored one; a new URL
+                                             // must be http(s); intervalHours >= 1
+POST /api/nightscope/test-webhook         -> { ok, webhookHost } (409: no webhook configured)
+POST /api/nightscope/open-in-lineup { hitId } -> { suspect:{root?,url?} }
+                                             // GitHub hit: shallow clone into
+                                             // ~/.local/share/sentinel/nightscope/clones/<owner>__<repo>,
+                                             // refreshed if present; other sources answer their url
+// Nucleus routes — loopback only
+POST /nightscope/run    { appId }  -> RunResult
+GET  /nightscope/status            -> { sources, apps, intervalHours }
+// hit = { id, appId, source:"github|github-repos|itunes|web", kind:"canary|lookalike", canary?, url, title?,
+//         repo?, path?, snippet?, score?, firstSeen, lastSeen }
+// github-repos: GitHub's REST code search does not index every public repo, so this source finds
+//   candidates with repository search (app name in name/description) plus forks of
+//   SENTINEL_NIGHTSCOPE_WATCH_REPOS (owner/repo,...), downloads each default-branch tarball
+//   (max 10 repos, 25 MB, 30 s) and scans text files <= 512 KB in memory for every canary.
+//   Its URLs share the github form https://github.com/<repo>/blob/HEAD/<path>, so both dedupe.
+// run = { id, appId, started, finished, status:"ok|partial|error", error?, newHits, totalHits,
+//         sources:[{name, enabled, reason?, hits, error?}] }
+// RunResult = run + { app, hits:[hit], notified, notifyError? }
+// settings view = { webhookHost, hasWebhook, ignoreRepos[], sources[], intervalHours }
+// A hit is unique per (app, source, url, canary): a repo that keeps a mark is bumped, not
+// re-alerted, and the webhook is posted only for hits a run added. Discord gets {content, embeds},
+// Slack {text}, chosen from the URL host. Sweeps run every `intervalHours` (default 6), one app at
+// a time; the scheduler checks every 5 minutes.
+// Env: SENTINEL_GITHUB_TOKEN or GITHUB_TOKEN (code search; no token = source disabled with a reason),
+//      SENTINEL_BRAVE_KEY (web search; absent = source disabled), SENTINEL_NUCLEUS_URL
+//      (default http://127.0.0.1:7700).
+// CLI: sentinel-vantage nightscope run --app <id|name>  prints RunResult JSON
+```
+
+```jsonc
+// Carbon — hardening with a measured before/after (m5). Every number the screen shows is
+// aggregated from the per-run JSON logs under docs/results/carbon/ (SENTINEL_CARBON_RESULTS
+// overrides), so reruns accumulate and the table survives a restart. Only V=2 logs count;
+// v1 files are read past (a v2 harness run must rewrite the directory).
+GET  /api/carbon/results        -> { dir, rows:[row], runs:[run], logs, errors, warning? }
+POST /api/carbon/run { kind:"go"|"js", target?, pkg?, runs?, model?, consent? }
+                                -> the same shape plus `added`, the logs this batch wrote
+                                // One batch at a time: a second request while one is running
+                                // answers 409. runs is clamped to 1..20 (absent = builder default).
+                                // kind "go": `go build -trimpath` and `garble -literals -tiny build`
+                                //   for pkg, which must match ^\./[A-Za-z0-9_./-]+$ and contain no
+                                //   ".." (target is the package path when pkg is absent; both
+                                //   variants run every run). kind "js": rebuilds the Tradequote
+                                //   pricing bundle plain and obfuscated, asks a model to
+                                //   reconstruct computeQuote, and runs the answer against 50
+                                //   vectors. A cloud model needs consent:true AND the install's
+                                //   consentPreview (same predicate as Lineup: 409 errNoConsent); a
+                                //   local one needs neither. Whatever the batch measured is stored
+                                //   even when the batch also errored, then the error is reported.
+// row = { kind:"go"|"js", target, metric, model?, plainTool?, hardenedTool?, plain, hardened,
+//         plainN, hardenedN, n, unit, better:"lower"|"higher", plainMin, plainMax,
+//         hardenedMin, hardenedMax, maxTokens?, plainCapped?, hardenedCapped?, baselineExcluded? }
+//   one row per (kind,target,model,tool versions,metric): the mean over every stored run of the
+//   group; a row exists only when both variants have at least one counted run. Runs measured
+//   with a different model or build-tool version are a separate group, never averaged together.
+//   better is the direction that favours the defender. Go rows: binary size (MB), source names
+//   recovered %, string literals recovered %, build time (s); baselineExcluded is the count of
+//   names+strings a dependencies-only build already contains, shown as a methodology line, not
+//   a recovered count (nm symbols is gone: the plain build is stripped too).
+//   JS rows: reconstruction success %, vectors passed (of 50), tokens in, tokens out, rebuild
+//   time (s). maxTokens is the budget; plainCapped/hardenedCapped count runs that hit it, and
+//   a capped side's tokens out is a LOWER BOUND, rendered "≥" (and summarised as
+//   "k of n runs hit the MaxTokens cap").
+// run = { kind, target, variant:"plain"|"hardened", n, started, finished, seconds, tool, error? }
+//   newest first, capped at 50 in the route; a run with an error measured nothing, is stored,
+//   and is counted in `errors` but never moves a row.
+// Log file name: <started UTC 20060102T150405Z>-<kind>-<target>-<variant>-<n>.json
+// CLI: sentinel-vantage carbon go [--pkg ./cmd/sentinel-perimeter] [--runs N] [--target name]
+//      sentinel-vantage carbon js [--runs 5] [--model name] [--consent]  (same provider and
+//      consent predicate as the route; --consent plus consentPreview for a cloud model)
+//      sentinel-vantage carbon summary [--json]
+```
+
+```jsonc
+// Vantage — the attack simulation. The bounds are the feature: loopback and private
+// targets only, read-only requests (GET/HEAD/OPTIONS/TRACE, plus one read-only
+// GraphQL introspection POST in deep mode), ≤80 standard / ≤220 deep requests, and a
+// finding exists only when a probe's own response proves it. The target URL is
+// normalized once at the start of a run, and every agent uses that value. A public target needs
+// both SENTINEL_VANTAGE_ALLOW_REMOTE=1 in the core's environment and consent:true;
+// deep:true needs consent:true too, even for a local target. intrusive:true needs
+// deep:true and consent:true and is the only mode that writes (see below).
+// Model use follows Dragnet's one predicate: a local model needs nothing, a cloud one
+// needs this request's consent and the install's consentPreview; the model writes only
+// the plan, and receives ids, titles and locations, never evidence.
+POST /api/vantage/run    { appId, ai?, consent?, deep?, intrusive? } -> 202 vantageStatus
+                                             (id is a run token; 400: deep without consent, or
+                                             intrusive without deep+consent; 409: three runs live)
+GET  /api/vantage/run?id=                     -> vantageStatus          (404 unknown; a stored
+                                                 numeric id reads back after a restart)
+GET  /api/vantage/runs?appId=&limit=          -> [ vantageRun ]         (limit default 20)
+POST /api/vantage/fix/preview { appId, runId } -> { fixes:[vantageFix] } (409: app has no folder, or
+                                             the run belongs to another app)
+POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
+                                             (409: no folder, no automatic fix, or a patch no
+                                             longer matches; branch: committed on
+                                             sentinel/fix-vantage, from: the branch left behind)
+// vantageStatus = { id, appId, status:"running|done|error", steps:[step], report?, error?, warning?,
+//                  storedId? }  // warning: the run finished but its report could not be stored
+// step   = { agent:"recon|surface|probe|static|exploit|judge|done", title, detail, at, findings }
+// report = { target, kind:"url|folder|url+folder", mode:"standard|deep|intrusive", started, finished,
+//            duration, requests, steps[], findings[], score, summary, model?, notes? }
+// finding = { id:"V-001", severity:"critical|high|medium|low",
+//   category:"headers|cookies|tls|cors|injection|redirect|traversal|exposure|disclosure|
+//             methods|rate_limit|authz|csrf|ssrf|jwt|host_header|graphql|mass_assignment|
+//             stored_xss|login|client_secret|logic_in_client|sourcemap|endpoint_map|
+//             prompt_leak|debug_artifact",
+//   title, evidence, impact, fix, location:{url?,file?,line?,param?},
+//   confidence:"confirmed|likely", cwe?, autofix, originId? }
+//   originId is Dragnet's id for a static finding bridged into the report, which is how
+//   the fix route hands it back to Dragnet.Suggest.
+// score = 100 − 30·critical − 18·high − 8·medium − 3·low, floored at 0 (higher is better).
+// vantageRun = { id, appId, target, kind, created, score, findings }
+// vantageFix = { id:"FX-001", title, kind, summary, findingIds[], path, files[], diff }
+// vantageFixResult = { applied, files[], branch?, from?, fixes[] }
+// A batch is all-or-nothing: every patch is replayed on a temporary copy first, the
+// original→final text becomes one diff, and the same applier Dragnet uses writes it once.
+// Deep mode (deep:true) adds: forced browsing of 28 paths an SPA fallback is told apart
+// from; object enumeration at id±1 where a record carries sensitive fields; an SSRF
+// callback on a loopback listener (proof is the server connecting back); boolean SQL
+// injection on stable pages; Host / X-Forwarded-Host reflection; CRLF in a parameter;
+// JWT alg:none and a short list of common HMAC secrets; GraphQL introspection; and
+// token-less POST forms while a cookie is set. It writes nothing to the target.
+// Intrusive mode (intrusive:true) is the one that writes, under its own consent:
+// mass assignment (extra role/isAdmin fields against a POST form or a documented
+// create), stored XSS (a harmless <svg/onload=vantage-…> marker read back through
+// an HTML GET), and a login rate-limit probe (five wrong credentials, never a real
+// password, never user enumeration). A write happens only where a DELETE route was
+// proven first (OPTIONS allows DELETE, or the OpenAPI document says so); every record
+// carries a vantage- marker and is deleted again, and a refused DELETE is reported
+// with the URL that remains. A create answer with no id of its own is reported, never
+// guessed at: only an exact "id"/"<singular>Id" on the target's own origin is emptied.
+// At most two records per run. Budget: 320 requests.
+// CLI: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]
+//      sentinel-vantage vantage run --app <id|name> --fix-all [--branch]
+```
+
+```go
+// internal/adversary — the engine behind the Vantage section
+type Target struct{ Kind, URL, Root string } // Kind is the app's "web"|"desktop"; URL and Root may both be set
+type Options struct {
+    AllowRemote bool
+    AI          ai.Client // writes the plan only
+    Model       string
+    OnStep      func(Step) // the live transcript
+    MaxRequests int        // 0 = DefaultMaxRequests (80), or DeepMaxRequests (220) when Deep
+    Deep        bool       // active exploitation checks; see the contract above
+    Intrusive   bool       // controlled writes (implies Deep); see the contract above
+}
+func CheckTarget(ctx context.Context, t Target, allowRemote bool) error // scope guard: loopback/private
+func Run(ctx context.Context, t Target, opts Options) (Report, error)
+func Suggest(root string, rep Report) ([]Fix, error)      // folder only; empty for a URL-only report
+func ApplyAll(root string, fixes []Fix, branch bool) (FixResult, error)
+// Agents are stages with fixed probes, not free-running models: recon maps pages,
+// scripts, robots and routes; surface reads headers, cookies, TLS, CORS, methods,
+// well-known paths and error bodies; probe exercises discovered parameters for
+// reflected markup, SQL errors, open redirects and traversal; static bridges
+// Dragnet; judge writes the plan. Every request is counted against MaxRequests.
+```
+
 ```go
 // internal/ai
 type Provider struct{ Name, BaseURL, Model, APIKey string; Local bool }
@@ -137,8 +429,92 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
 ```
 
 ```jsonc
-// Perimeter event — SSE GET :7701/events
-{ "ts": "...", "session": "s_ab12", "kind": "request|score|ladder|decoy_hit|canary_served|tarpit",
+// Perimeter admin API — :7701, loopback only (Vantage reaches it via the core proxy above)
+GET  /healthz                    -> 200 "ok"
+GET  /events                     -> SSE (see Perimeter event below)
+GET  /sessions                   -> { absorbed, blocked, sessions:[ session ] }
+POST /sessions/{id}/reset[?scope=ip] -> 204 (404: unknown/expired session; 400: unknown scope);
+//   clears level, signals, records and window. scope=ip also clears the session's address
+//   state (its record set, cookie-less counters and record pin). Without a scope the session
+//   alone is cleared; if its address is still pinned the answer is 200 {"ipPinned":true}.
+GET  /api/materials/export       -> 403 unless snt_vouch carries a valid token (the VouchPath);
+                                 # every other path passes untouched. Configured by vouch_pub.
+GET  /config                     -> config
+PUT  /config { thresholds?, ladder? } -> config
+// session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
+//             history, features,
+//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"] }
+// records = distinct data records received (canonical JSON hashes); "budget" = session record
+//           budget crossed, "ip_budget" = the address's daily record budget is spent
+// absorbed = requests absorbed by Maze/tarpit; blocked = shield refusals since start (cumulative)
+
+// Perimeter beacon — served by Perimeter itself, never proxied, never scored
+GET  /__snt/b.js                 -> JS: POST /__snt/b { webdriver, headlessUA, outerZero, cdp, n }
+POST /__snt/b   { webdriver, headlessUA, outerZero, cdp, n } -> 204
+//   The script is no-store and served at a fixed path; Perimeter mints n for the requesting
+//   cookie's session at serve time (HMAC(secret, sessionID|unix-minute), valid for 30
+//   minutes). A cached HTML page therefore still asks for and receives a fresh nonce. A
+//   missing, forged or stale nonce makes the whole answer count for nothing: the session is
+//   not proven, so its model exemption is not granted (curl must at least fetch our script
+//   and echo the nonce it carries).
+//   webdriver  = navigator.webdriver === true
+//   headlessUA = /HeadlessChrome/i tests navigator.userAgent
+//   outerZero  = window.outerWidth === 0 && window.outerHeight === 0
+//   cdp        = the Runtime.enable console-preview side effect (error .stack getter); NOT a
+//                reliable headful-CDP tell (Chromium ≥ M137 and patched drivers return false)
+// Any true records the session's "automation" signal and sets headless_hints = 1; webdriver
+// also keeps its own "webdriver" signal.
+```
+
+```yaml
+# perimeter.yaml — the shield and budget blocks (both optional; defaults apply)
+trusted_proxies: []              # CIDRs of proxies whose X-Forwarded-For is believed; when the
+                                 #   peer is trusted, the client is the rightmost untrusted hop
+shield:
+  enabled: true
+  limits: [{ path: "/api/materials", param: "pageSize", max: 24 }]  # per-param numeric cap (UI never asks more)
+  max_body_bytes: 65536          # 64 KiB; larger bodies are refused (413)
+  writes_per_minute: 20          # POST/PUT/PATCH/DELETE per session (3x that per address)
+# The verified-client tier (T6). A token is "vch1.<payload>.<sig>", Ed25519 over the
+# payload with an "exp" claim; it is set as the snt_vouch cookie. Only the export
+# endpoint below requires it — every other path, the rest of /api included, is untouched.
+# An absent public key disables the gate (logged) rather than locking users out.
+vouch_pub: ~/.local/share/sentinel/vouch.pub.pem   # PERIMETER_VOUCH_PUB overrides it
+
+budget:
+  cookieless_per_10m: 30         # cookie-less page/API requests one IP may make per 10 min
+  cookieless_data_per_10m: 5     # cookie-less DATA responses per IP per 10 min (decided on the
+                                 #   response: JSON counts whatever the request claimed); past it: 429
+  records_per_session: 300       # distinct data records one session may receive (L2; 2x → L3)
+  records_per_ip_day: 800        # distinct records across an IP's sessions per rolling 24 h;
+                                 #   the page that would cross it is withheld and the address is
+                                 #   pinned L3 for data ("ip_budget") until the window clears
+
+# Tripwire's watermark ledger. Every session's JSON record key order (record objects of >= 6
+# keys only), and every decoy row's 8-character [A-Z2-7] mark, is appended to this JSONL file
+# once per session; `tripwire decode` reads it to tie pasted text, a HAR or a folder back to the
+# session that received it. The core does not read this file, so a YAML-only override must also
+# be exported as PERIMETER_TRIPWIRE_LEDGER or the core keeps decoding the default path.
+tripwire:
+  ledger: ~/.local/share/sentinel/tripwire-ledger.jsonl   # PERIMETER_TRIPWIRE_LEDGER overrides it
+
+# A record is one element of a proxied data response's record array: the largest array among the
+# value's fields, descended through nested objects up to three levels (Tradequote's
+# {"items":[…]} and envelopes that nest it), or a lone top-level object (a detail endpoint).
+# NDJSON is counted line by line; a text/plain body starting with "[" or "{" counts too; a UTF-8
+# BOM is ignored. Counting is by canonical hash, so pages, queries, methods, cookie rotation and
+# Range requests buy nothing (Range/If-Range are stripped from non-asset requests).
+# Paths are normalized (case, "//", ".", "..", ";params", trailing "/") for Shield matching,
+# asset detection and RouteTemplate only; the upstream receives the original path.
+# At level 3, and from a pinned address, every non-HTML, non-asset 200 is withheld (oversized
+# bodies included): documents, assets, the beacon, robots/llms/AGENTS and /api/healthz-style
+# health paths still work.
+```
+
+```jsonc
+// Perimeter event — SSE GET :7701/events (and relayed by the core at /api/perimeter/events)
+// attack = the shield refused a request; Reason is "<rule>: <detail>" and Path is the request path.
+{ "ts": "...", "session": "s_ab12", "kind": "request|score|ladder|decoy_hit|canary_served|tarpit|attack",
   "path": "/api/materials", "risk": 0.87, "level": 2, "reason": "34 routes/min, no assets loaded" }
 ```
 
@@ -146,7 +522,7 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
 // Witness bundle — <app>.witness.json
 { "v": 1, "subject": { "kind": "folder|url", "name": "tradequote",
     "files": [{ "path": "...", "sha256": "..." }], "screenshots": [{ "name": "...", "sha256": "..." }] },
-  "canaries": ["resolveTenantLedgerAliasV7", "SKU BM-7741-Q"],
+  "canaries": ["<function canary>", "<sku canary>"],
   "created": "...", "digest": "sha256 of RFC 8785 canonical subject+canaries",
   "tsa": { "url": "https://freetsa.org/tsr", "token": "base64" },
   "rekor": { "uuid": "...", "logIndex": 0, "inclusionProof": {} } }

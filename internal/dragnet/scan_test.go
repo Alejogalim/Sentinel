@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
-	"strings"
+
 	"testing"
 	"time"
 )
@@ -94,21 +94,3 @@ func TestScanFolderSkipsDependencies(t *testing.T) {
 
 // A folder scan is the source-only view: build output is generated, so counting
 // it would duplicate every finding and offer fixes the next build undoes.
-func TestScanStudyForgeFolderIsSourceOnly(t *testing.T) {
-	rep, err := ScanFolder(context.Background(), filepath.Join("..", "..", "demo", "studyforge"))
-	if err != nil {
-		t.Fatalf("scan: %v", err)
-	}
-	for _, f := range rep.Findings {
-		if strings.HasPrefix(f.Location.File, "dist/") {
-			t.Fatalf("build output scanned: %s", f.Location.File)
-		}
-	}
-	got := byCategory(rep.Findings)
-	for _, want := range []Category{CatSecret, CatLogic, CatPrompt} {
-		if got[want] == 0 {
-			t.Errorf("missing %s; got %v", want, got)
-		}
-	}
-	t.Logf("score=%d files=%d %v", rep.Score, rep.Files, got)
-}

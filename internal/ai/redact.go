@@ -20,7 +20,11 @@ var redactRules = []redactRule{
 	{"PRIVATE_KEY", regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), 0},
 	{"JWT", regexp.MustCompile(`eyJ[\w-]+\.[\w-]+\.[\w-]+`), 0},
 	{"API_KEY", regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|(?:pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|AIza[0-9A-Za-z_-]{35}|xox[abpr]-[A-Za-z0-9-]{10,})`), 0},
-	{"SECRET", regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret|token|password|passwd)\b["']?\s*[:=]\s*["']?([^\s"',;]{8,})`), 1},
+	// The \b in the older rule stopped at an identifier prefix, so the shapes
+	// that actually occur in source — DB_PASSWORD=, OPENAI_API_KEY=, dbPassword =,
+	// clientSecret: — were not redacted at all. Match the whole identifier.
+	{"SECRET", regexp.MustCompile(`(?i)[A-Za-z0-9_$]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["']?\s*[:=]\s*["']?([^\s"',;]{8,})`), 1},
+	{"BEARER", regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/-]{16,}`), 0},
 	{"EMAIL", regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`), 0},
 }
 

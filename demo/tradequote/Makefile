@@ -1,4 +1,5 @@
-# Tradequote demo app: Go API on :8080, Vite UI on :5175 (proxying /api to :8080).
+# Tradequote demo app: Go API on 127.0.0.1:8080, Vite UI on :5175 (proxying /api to it).
+# The API binds loopback only; Perimeter's :8000 is the only way in.
 # The root Makefile calls `make -C demo/tradequote dev`.
 
 .PHONY: dev build api web deps clean

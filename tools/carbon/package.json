@@ -1,0 +1,10 @@
+{
+  "name": "sentinel-carbon",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Bundling and obfuscation for Carbon's JS measurement (pinned toolchain).",
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "javascript-obfuscator": "5.11.0"
+  }
+}

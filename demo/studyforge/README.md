@@ -29,3 +29,10 @@ purpose and must stay in the build. Do not “fix” them:
 `npm run build` keeps all five: the key, the scheduler, the prompt and the `// TODO`
 comments all survive in `dist/assets/*.js`, and `dist/assets/*.js.map` carries the
 original TypeScript sources back.
+
+One difference from a real app: cards are generated offline in this build. The key in
+`src/config.ts` and the request in `src/lib/ai.ts` are still there — that is the leak
+Dragnet must find — but the key is a placeholder that cannot authenticate, so `ai.ts`
+falls back to the local splitter instead of posting a note to `api.openai.com`. A real
+key supplied at runtime (`localStorage.setItem("studyforge.hostedKey", "…")`) is used;
+a key edited into the source would end up in the bundle.

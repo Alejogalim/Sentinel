@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,7 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/overclock"
+
 	_ "modernc.org/sqlite"
+
+	"github.com/Alejogalim/sentinel/internal/dragnet"
 )
 
 //go:embed migrations/*.sql
@@ -90,28 +95,58 @@ func migrate(db *sql.DB) error {
 	}
 
 	for i, name := range names {
-		if i < version {
-			continue
-		}
 		body, err := migrations.ReadFile(migrationsDir + "/" + name)
 		if err != nil {
 			return fmt.Errorf("store: read migration %s: %w", name, err)
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("store: begin %s: %w", name, err)
+		if err := applyMigration(db, i, name, string(body)); err != nil {
+			return err
 		}
-		if _, err := tx.Exec(string(body)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("store: apply %s: %w", name, err)
-		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("store: record %s: %w", name, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("store: commit %s: %w", name, err)
-		}
+	}
+	return nil
+}
+
+// applyMigration applies one file on its own connection under BEGIN IMMEDIATE,
+// re-reading user_version inside the write lock.
+//
+// The re-read is what makes two processes starting together (the core and
+// Nucleus) safe: both would otherwise see the old version, both would try to
+// apply the same file, and the loser would fail on a table that already exists.
+// With the lock held first, the second one sees the new version and skips.
+func applyMigration(db *sql.DB, index int, name, body string) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: conn for %s: %w", name, err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("store: begin %s: %w", name, err)
+	}
+	rollback := func() { _, _ = conn.ExecContext(ctx, "ROLLBACK") }
+
+	var current int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		rollback()
+		return fmt.Errorf("store: read user_version in %s: %w", name, err)
+	}
+	if index < current {
+		// Another process applied it while this one waited for the lock.
+		rollback()
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, body); err != nil {
+		rollback()
+		return fmt.Errorf("store: apply %s: %w", name, err)
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", index+1)); err != nil {
+		rollback()
+		return fmt.Errorf("store: record %s: %w", name, err)
+	}
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		rollback()
+		return fmt.Errorf("store: commit %s: %w", name, err)
 	}
 	return nil
 }
@@ -133,7 +168,19 @@ func migrationNames() ([]string, error) {
 	return names, nil
 }
 
-// App is a protected app (web folder/URL or desktop build).
+// ErrNotFound reports that a row the caller named does not exist.
+var ErrNotFound = errors.New("store: not found")
+
+// InvalidError is a request the schema rejects: a required field missing or a
+// value outside the allowed set. It is a type rather than a sentinel so the
+// message stays specific while callers can still map it to a 400.
+type InvalidError string
+
+func (e InvalidError) Error() string { return string(e) }
+
+// App is a protected app. Kind is "web" when the app has a live address and
+// "desktop" when it is only a source folder; a web app may also carry a Root,
+// which is what lets a finding be patched as well as proved.
 type App struct {
 	ID      int64     `json:"id"`
 	Name    string    `json:"name"`
@@ -143,22 +190,48 @@ type App struct {
 	Created time.Time `json:"created"`
 }
 
+// normalizeKind fills in a kind the caller left out from the side the app has.
+// An explicit kind always wins, because a web app that also keeps its source
+// folder is still a web app.
+func normalizeKind(a *App) {
+	a.URL = strings.TrimSpace(a.URL)
+	a.Root = strings.TrimSpace(a.Root)
+	if a.Kind != "" {
+		return
+	}
+	if a.URL != "" {
+		a.Kind = "web"
+	} else if a.Root != "" {
+		a.Kind = "desktop"
+	}
+}
+
+// AppPatch is a partial update: nil fields keep their current value, so the
+// same struct serves PATCH bodies that only rename or only re-point an app.
+type AppPatch struct {
+	Name *string `json:"name,omitempty"`
+	Kind *string `json:"kind,omitempty"`
+	Root *string `json:"root,omitempty"`
+	URL  *string `json:"url,omitempty"`
+}
+
 // CreateApp inserts a and returns it with ID and Created filled in; Name is required, Kind must be web|desktop.
 func (s *Store) CreateApp(ctx context.Context, a App) (App, error) {
 	a.Name = strings.TrimSpace(a.Name)
 	if a.Name == "" {
-		return App{}, errors.New("store: app name required")
+		return App{}, InvalidError("store: app name required")
 	}
 	if a.Kind != "web" && a.Kind != "desktop" {
-		return App{}, fmt.Errorf("store: app kind must be web or desktop, got %q", a.Kind)
+		return App{}, InvalidError(fmt.Sprintf("store: app kind must be web or desktop, got %q", a.Kind))
 	}
+	normalizeKind(&a)
 	a.Created = time.Now().UTC().Truncate(time.Second)
 
 	res, err := s.DB.ExecContext(ctx,
 		`INSERT INTO apps (name, kind, root, url, created) VALUES (?, ?, ?, ?, ?)`,
 		a.Name, a.Kind, a.Root, a.URL, formatTime(a.Created))
 	if err != nil {
-		return App{}, fmt.Errorf("store: create app: %w", err)
+		return App{}, appWriteError("create app", err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
@@ -166,6 +239,106 @@ func (s *Store) CreateApp(ctx context.Context, a App) (App, error) {
 	}
 	a.ID = id
 	return a, nil
+}
+
+// GetApp returns one app, or ErrNotFound.
+func (s *Store) GetApp(ctx context.Context, id int64) (App, error) {
+	var (
+		a       App
+		created string
+	)
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), created FROM apps WHERE id = ?`,
+		id).Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return App{}, ErrNotFound
+	}
+	if err != nil {
+		return App{}, fmt.Errorf("store: get app: %w", err)
+	}
+	if a.Created, err = time.Parse(time.RFC3339, created); err != nil {
+		return App{}, fmt.Errorf("store: parse app %d time: %w", a.ID, err)
+	}
+	return a, nil
+}
+
+// UpdateApp applies patch and returns the updated app. Validation matches
+// CreateApp; ErrNotFound means no such app.
+func (s *Store) UpdateApp(ctx context.Context, id int64, patch AppPatch) (App, error) {
+	a, err := s.GetApp(ctx, id)
+	if err != nil {
+		return App{}, err
+	}
+	if patch.Name != nil {
+		a.Name = strings.TrimSpace(*patch.Name)
+		if a.Name == "" {
+			return App{}, InvalidError("store: app name required")
+		}
+	}
+	if patch.Kind != nil {
+		if *patch.Kind != "web" && *patch.Kind != "desktop" {
+			return App{}, InvalidError(fmt.Sprintf("store: app kind must be web or desktop, got %q", *patch.Kind))
+		}
+		a.Kind = *patch.Kind
+	}
+	// A report describes the target that was scanned. Re-pointing the app makes
+	// it describe something else, so it goes with the change: a stale score for
+	// a path nobody scanned is worse than no score.
+	moved := false
+	if patch.Root != nil && *patch.Root != a.Root {
+		a.Root = *patch.Root
+		moved = true
+	}
+	if patch.URL != nil && *patch.URL != a.URL {
+		a.URL = *patch.URL
+		moved = true
+	}
+	// The kind follows what the app now has, so a folder added to a URL app is
+	// kept and reported as "web" rather than dropped by a stale "desktop".
+	normalizeKind(&a)
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return App{}, fmt.Errorf("store: update app: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE apps SET name = ?, kind = ?, root = ?, url = ? WHERE id = ?`,
+		a.Name, a.Kind, a.Root, a.URL, a.ID); err != nil {
+		return App{}, appWriteError("update app", err)
+	}
+	if moved {
+		// Same transaction as the update: no reader ever sees the new target
+		// next to the old report.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE app_id = ?`, a.ID); err != nil {
+			return App{}, fmt.Errorf("store: clear findings: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM reports WHERE app_id = ?`, a.ID); err != nil {
+			return App{}, fmt.Errorf("store: clear report: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return App{}, fmt.Errorf("store: update app: %w", err)
+	}
+	return a, nil
+}
+
+// DeleteApp removes an app and everything that hangs off it (findings, canaries,
+// witness bundles, sessions). ErrNotFound means no such app.
+func (s *Store) DeleteApp(ctx context.Context, id int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM apps WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: delete app: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: delete app: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ListApps returns every app ordered by ID; the slice is empty, never nil.
@@ -264,7 +437,219 @@ func (s *Store) ListWitness(ctx context.Context, appID int64) ([]WitnessRecord, 
 	return records, nil
 }
 
+// SaveLicense records the active licence: the token is the natural key, so the
+// signature that was checked on activation travels with the row and LoadLicense
+// never has to trust a hand-edited column.
+//
+// Saving replaces whatever was there: one licence per install. A second row for
+// a new token would keep the old one findable, and the store would have to guess
+// which one is real.
+func (s *Store) SaveLicense(ctx context.Context, token string, c overclock.Claims) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return errors.New("store: licence token required")
+	}
+	if !overclock.KnownPlan(c.Plan) {
+		return fmt.Errorf("store: licence plan %q is not recognised", c.Plan)
+	}
+
+	// exp 0 means "never", which the schema expresses as NULL rather than as a
+	// timestamp in 1970.
+	var expires any
+	if c.Exp != 0 {
+		expires = formatTime(time.Unix(c.Exp, 0))
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	defer tx.Rollback() // no-op once the commit below succeeds
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM licenses`); err != nil {
+		return fmt.Errorf("store: clear old licence: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO licenses (key, tier, email, issued, expires, revoked) VALUES (?, ?, ?, ?, ?, 0)`,
+		token, c.Plan, c.Email, formatTime(time.Now()), expires); err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	return nil
+}
+
+// LoadLicense returns the active token and the claims recorded with it. found is
+// false when nothing was activated, which is not an error: a Free install is a
+// normal install.
+func (s *Store) LoadLicense(ctx context.Context) (token string, c overclock.Claims, found bool, err error) {
+	var expires sql.NullString
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT key, tier, COALESCE(email, ''), expires FROM licenses WHERE revoked = 0 ORDER BY issued DESC LIMIT 1`).
+		Scan(&token, &c.Plan, &c.Email, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", overclock.Claims{}, false, nil
+	}
+	if err != nil {
+		return "", overclock.Claims{}, false, fmt.Errorf("store: load licence: %w", err)
+	}
+	if expires.Valid && expires.String != "" {
+		exp, perr := time.Parse(time.RFC3339, expires.String)
+		if perr != nil {
+			return "", overclock.Claims{}, false, fmt.Errorf("store: parse licence expiry: %w", perr)
+		}
+		c.Exp = exp.Unix()
+	}
+	return token, c, true, nil
+}
+
+// ClearLicense deactivates the install. It is idempotent: clearing twice is not
+// an error, because deactivation is a destination, not a transition.
+func (s *Store) ClearLicense(ctx context.Context) error {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM licenses`); err != nil {
+		return fmt.Errorf("store: clear licence: %w", err)
+	}
+	return nil
+}
+
 // formatTime renders t as RFC3339 UTC, the schema's timestamp form.
 func formatTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
+}
+
+// SaveReport stores a scan result for an app, replacing whatever report and
+// findings it had, in one transaction: a scan is never half-visible.
+//
+// The findings table holds one row per leak; the report's own numbers (target,
+// kind, file count, bytes, duration, notes) have no other home, so they live in
+// reports, one row per app. Score is not stored: dragnet.Score derives it from
+// the findings, so recomputing it cannot drift from what the UI is shown.
+func (s *Store) SaveReport(ctx context.Context, appID int64, rep dragnet.Report) error {
+	notes, err := json.Marshal(rep.Notes)
+	if err != nil {
+		return fmt.Errorf("store: encode notes: %w", err)
+	}
+	created := formatTime(rep.ScannedAt)
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: save report: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO reports (app_id, target, kind, scanned_at, files, bytes, duration_ns, notes)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (app_id) DO UPDATE SET
+			target = excluded.target, kind = excluded.kind, scanned_at = excluded.scanned_at,
+			files = excluded.files, bytes = excluded.bytes, duration_ns = excluded.duration_ns,
+			notes = excluded.notes`,
+		appID, rep.Target, rep.Kind, formatTime(rep.ScannedAt), rep.Files, rep.Bytes,
+		rep.Duration.Nanoseconds(), string(notes)); err != nil {
+		return fmt.Errorf("store: save report: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE app_id = ?`, appID); err != nil {
+		return fmt.Errorf("store: clear findings: %w", err)
+	}
+	for _, f := range rep.Findings {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO findings (id, app_id, severity, category, url, file, line, evidence, why, fix, autofix, created)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			f.ID, appID, string(f.Severity), string(f.Category), nullString(f.Location.URL),
+			nullString(f.Location.File), nullInt(f.Location.Line), f.Evidence, f.Why, f.Fix,
+			f.Autofix, created); err != nil {
+			return fmt.Errorf("store: save finding %s: %w", f.ID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: save report: %w", err)
+	}
+	return nil
+}
+
+// LoadReport returns the app's stored report. ok is false when the app has never
+// been scanned, which is not an error: a scan that found nothing still counts.
+func (s *Store) LoadReport(ctx context.Context, appID int64) (dragnet.Report, bool, error) {
+	var (
+		rep        dragnet.Report
+		scannedAt  string
+		durationNS int64
+		notes      string
+	)
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT target, kind, scanned_at, files, bytes, duration_ns, notes FROM reports WHERE app_id = ?`,
+		appID).Scan(&rep.Target, &rep.Kind, &scannedAt, &rep.Files, &rep.Bytes, &durationNS, &notes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return dragnet.Report{}, false, nil
+	}
+	if err != nil {
+		return dragnet.Report{}, false, fmt.Errorf("store: load report: %w", err)
+	}
+	if rep.ScannedAt, err = time.Parse(time.RFC3339, scannedAt); err != nil {
+		return dragnet.Report{}, false, fmt.Errorf("store: parse report time: %w", err)
+	}
+	rep.Duration = time.Duration(durationNS)
+	if notes != "" && notes != "null" {
+		if err := json.Unmarshal([]byte(notes), &rep.Notes); err != nil {
+			return dragnet.Report{}, false, fmt.Errorf("store: decode notes: %w", err)
+		}
+	}
+
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT id, severity, category, COALESCE(url, ''), COALESCE(file, ''), COALESCE(line, 0),
+			evidence, why, fix, autofix
+		 FROM findings WHERE app_id = ? ORDER BY id`, appID)
+	if err != nil {
+		return dragnet.Report{}, false, fmt.Errorf("store: load findings: %w", err)
+	}
+	defer rows.Close()
+
+	rep.Findings = []dragnet.Finding{}
+	for rows.Next() {
+		var (
+			f        dragnet.Finding
+			severity string
+			category string
+		)
+		if err := rows.Scan(&f.ID, &severity, &category, &f.Location.URL, &f.Location.File,
+			&f.Location.Line, &f.Evidence, &f.Why, &f.Fix, &f.Autofix); err != nil {
+			return dragnet.Report{}, false, fmt.Errorf("store: scan finding: %w", err)
+		}
+		f.Severity = dragnet.Severity(severity)
+		f.Category = dragnet.Category(category)
+		rep.Findings = append(rep.Findings, f)
+	}
+	if err := rows.Err(); err != nil {
+		return dragnet.Report{}, false, fmt.Errorf("store: load findings: %w", err)
+	}
+	rep.Score = dragnet.Score(rep.Findings)
+	return rep, true, nil
+}
+
+// appWriteError turns the one constraint an app insert can hit by itself into a
+// caller error: a duplicate name. Anything else is ours and stays a 500.
+func appWriteError(op string, err error) error {
+	if strings.Contains(strings.ToUpper(err.Error()), "UNIQUE CONSTRAINT FAILED: APPS.NAME") {
+		return InvalidError("store: app name already in use")
+	}
+	return fmt.Errorf("store: %s: %w", op, err)
+}
+
+// nullString maps "" to SQL NULL: the schema keeps url and file mutually
+// exclusive, and a finding carries one of them or neither.
+func nullString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// nullInt maps 0 to SQL NULL: line 0 means "unknown", not "line zero".
+func nullInt(n int) any {
+	if n == 0 {
+		return nil
+	}
+	return n
 }

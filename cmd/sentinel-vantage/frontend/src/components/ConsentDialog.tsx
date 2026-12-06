@@ -1,218 +1,119 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { api, CoreError, type ConsentChunk, type ConsentPreview } from '../lib/api'
+import { useEffect, useId, useState } from 'react'
+import type { Consent } from '../lib/api'
 import { Button } from './ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
 
-/** A core that predates the consent route is a normal case; say so plainly. */
-function readConsentError(e: unknown): { message: string; hint: string } {
-  const message = (e as Error)?.message?.trim() || 'The core did not answer.'
-  if (e instanceof CoreError && (e.status === 404 || e.status === 501))
-    return {
-      message,
-      hint: 'This core build cannot show what would be sent yet. You can still run the rule-only scan.',
-    }
-  return {
-    message,
-    hint: 'Nothing left this machine. You can still run the rule-only scan.',
-  }
-}
-
-function lineRange(c: ConsentChunk) {
-  return c.endLine > c.line ? `lines ${c.line}–${c.endLine}` : `line ${c.line}`
-}
-
-function count(n: number, one: string, many = `${one}s`) {
-  return `${n} ${n === 1 ? one : many}`
-}
-
 /**
- * Cloud AI: the user sees exactly what would leave the machine before anything
- * does. Sending is the only action that sets consent — Cancel and scanning
- * without AI both leave the app untouched.
+ * ConsentDialog is the cloud gate: it shows the exact redacted chunks a scan
+ * would send and nothing else. The text below is what the model receives, so
+ * approving it is a decision about real bytes, not a description of them.
  */
 export function ConsentDialog({
   open,
   onOpenChange,
-  appId,
+  consent,
   appName,
-  provider,
-  model,
-  onSend,
-  onScanWithoutAI,
+  onAccept,
+  busy,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  appId: number
+  consent: Consent | null
   appName: string
-  provider: string
-  model: string
-  onSend: () => void
-  onScanWithoutAI: () => void
+  onAccept: () => void
+  busy: boolean
 }) {
-  const [preview, setPreview] = useState<ConsentPreview | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [problem, setProblem] = useState<{ message: string; hint: string } | null>(null)
-  const seq = useRef(0)
-  const listId = useId()
+  const labelId = useId()
+  const [expanded, setExpanded] = useState<number | null>(null)
 
-  const load = useCallback(async () => {
-    const mine = ++seq.current
-    setLoading(true)
-    setPreview(null)
-    setProblem(null)
-    try {
-      const next = await api.consent(appId)
-      if (seq.current === mine) setPreview(next)
-    } catch (e) {
-      if (seq.current === mine) setProblem(readConsentError(e))
-    } finally {
-      if (seq.current === mine) setLoading(false)
-    }
-  }, [appId])
-
+  // Collapse on close so a reopen for another app starts at its headers only.
   useEffect(() => {
-    if (!open) {
-      // A close invalidates whatever is still in flight and clears the preview,
-      // so reopening for another app never flashes the previous app's chunks.
-      seq.current++
-      setPreview(null)
-      setProblem(null)
-      setLoading(false)
-      return
-    }
-    void load()
-  }, [open, load])
-
-  const shown = preview?.chunks ?? []
-  const hidden = preview ? Math.max(0, preview.chunksTotal - shown.length) : 0
-  const providerName = provider.trim() || 'the AI provider'
+    if (!open) setExpanded(null)
+  }, [open])
+  const chunks = consent?.chunks ?? []
+  const lines = chunks.reduce((n, c) => n + (c.endLine - c.line + 1), 0)
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       <DialogContent
         aria-describedby="consent-desc"
-        className="w-[min(640px,calc(100vw-2rem))]"
+        className="w-[min(720px,calc(100vw-2rem))]"
       >
-        <DialogTitle>
-          {problem ? 'Consent preview unavailable' : 'Review what leaves this machine'}
-        </DialogTitle>
+        <DialogTitle>Send redacted code to the cloud model?</DialogTitle>
         <DialogDescription id="consent-desc">
-          {problem ? (
-            'The core could not build the redacted preview. Nothing was sent, and the rule-only scan still works.'
-          ) : (
-            <>
-              These snippets are redacted — this is all that would be sent to {providerName}{' '}
-              {model.trim() ? `(${model.trim()}) ` : ''}to triage {appName}, and nothing is written to
-              disk.
-            </>
-          )}
+          AI triage reads {appName} to catch logic the rules miss. These are the exact chunks
+          that leave this machine, after secrets are replaced with placeholders. Your files are
+          not uploaded as a repo.
         </DialogDescription>
 
-        {/* Always mounted so the count is announced when the preview arrives. */}
-        <p role="status" className="sr-only">
-          {loading
-            ? 'Preparing the redacted preview…'
-            : preview
-              ? `${count(preview.chunksTotal, 'chunk')} and ${count(
-                  preview.redactions,
-                  'redaction',
-                )} ready to review. Nothing has been sent.`
-              : problem
-                ? 'The preview could not be built. Nothing was sent.'
-                : ''}
-        </p>
-
-        {loading && <p className="mt-4 text-sm text-ash">Preparing the preview…</p>}
-
-        {problem && (
-          <div role="alert" className="mt-4 rounded-md border border-ember/40 bg-void px-4 py-3">
-            <p className="text-sm text-ember">{problem.message}</p>
-            <p className="mt-1 text-xs text-ash">{problem.hint}</p>
+        {consent && (
+          <div className="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-ash">
+            <span>
+              <span className="text-ivory">{chunks.length}</span> chunk(s) ·{' '}
+              <span className="text-ivory">{lines}</span> line(s)
+            </span>
+            <span>
+              <span className="text-verdigris">{consent.redactions}</span> value(s) redacted
+            </span>
           </div>
         )}
 
-        {preview && !loading && (
-          <>
-            <div className="mt-4 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-ash">
-              <span className="text-ash">{count(preview.chunksTotal, 'chunk')}</span>
-              <span aria-hidden className="text-seam">
-                ·
-              </span>
-              <span className="text-ash">{count(preview.redactions, 'redaction')}</span>
-              {hidden > 0 && (
-                <>
-                  <span aria-hidden className="text-seam">
-                    ·
-                  </span>
-                  <span className="text-ash/80">showing the first {shown.length}</span>
-                </>
-              )}
-            </div>
-
-            <div
-              role="group"
-              aria-labelledby={listId}
-              tabIndex={0}
-              className="scroll-thin mt-2 max-h-64 overflow-auto rounded-md border border-seam bg-void p-3"
-            >
-              <p id={listId} className="sr-only">
-                Redacted excerpts that would be sent, with their line ranges
-              </p>
-              {shown.length === 0 ? (
-                <p className="text-sm text-ash">Nothing to send — no chunk needed triage.</p>
-              ) : (
-                <ol className="space-y-3">
-                  {shown.map((c) => (
-                    <li key={c.index}>
-                      <div className="mb-1 font-mono text-[10px] text-ash">{lineRange(c)}</div>
-                      <pre className="m-0 line-clamp-3 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-ivory/90">
-                        {c.text.trim() || '(empty excerpt)'}
-                      </pre>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </div>
-
-            <p className="mt-3 text-[11px] text-ash">
-              Redaction already happened in the core. Approving sends exactly this list; Cancel leaves
-              everything on this machine.
+        <div
+          role="group"
+          aria-labelledby={labelId}
+          className="scroll-thin mt-3 max-h-80 overflow-auto rounded-md border border-seam bg-void"
+        >
+          <span id={labelId} className="sr-only">
+            Redacted chunks
+          </span>
+          {chunks.length === 0 ? (
+            <p className="p-4 text-sm text-ash">
+              Nothing in this app is worth sending: the scan has no body a model would read. Run
+              a rule-only scan instead.
             </p>
-          </>
-        )}
+          ) : (
+            <ul className="divide-y divide-seam/70">
+              {chunks.map((c) => {
+                const openChunk = expanded === c.index
+                return (
+                  <li key={c.index}>
+                    <button
+                      type="button"
+                      aria-expanded={openChunk}
+                      onClick={() => setExpanded(openChunk ? null : c.index)}
+                      className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-[11px] text-ash hover:bg-raised/50"
+                    >
+                      <span className="font-mono">
+                        chunk {c.index + 1} · lines {c.line}–{c.endLine}
+                      </span>
+                      <span className="text-ash/70">{openChunk ? 'hide' : 'show'}</span>
+                    </button>
+                    {openChunk && (
+                      <pre className="scroll-thin max-h-56 overflow-auto whitespace-pre-wrap break-words bg-void px-3 pb-3 font-mono text-[11px] leading-relaxed text-ivory/90">
+                        {c.text}
+                      </pre>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
 
         <div className="mt-5 flex flex-wrap justify-end gap-2">
-          {problem ? (
-            <>
-              <DialogClose asChild>
-                <Button type="button" variant="ghost">
-                  Close
-                </Button>
-              </DialogClose>
-              <Button type="button" variant="secondary" onClick={() => void load()}>
-                Try again
-              </Button>
-              <Button type="button" variant="primary" onClick={onScanWithoutAI}>
-                Scan without AI
-              </Button>
-            </>
-          ) : (
-            <>
-              <DialogClose asChild>
-                <Button type="button" variant="ghost">
-                  Cancel
-                </Button>
-              </DialogClose>
-              <Button
-                type="button"
-                variant="primary"
-                onClick={onSend}
-                disabled={loading || !preview}
-              >
-                Send and scan
-              </Button>
-            </>
-          )}
+          <DialogClose asChild>
+            <Button type="button" variant="ghost" disabled={busy}>
+              Not now
+            </Button>
+          </DialogClose>
+          <Button
+            type="button"
+            variant="primary"
+            onClick={onAccept}
+            disabled={busy || chunks.length === 0}
+          >
+            {busy ? 'Sending…' : 'Send and scan'}
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

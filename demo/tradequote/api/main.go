@@ -1,6 +1,9 @@
-// Command tradequote serves the Tradequote demo app: the JSON API on :8080 and
-// the built React app from web/dist on the same origin, so Perimeter can proxy
-// it unchanged (localhost:8000 -> localhost:8080).
+// Command tradequote serves the Tradequote demo app: the JSON API on
+// 127.0.0.1:8080 and the built React app from web/dist on the same origin, so
+// Perimeter can proxy it unchanged (localhost:8000 -> localhost:8080).
+//
+// It binds loopback only: the API has no auth, so exposing it on the LAN would
+// let anyone call it directly and skip Perimeter. Pass -addr to override.
 //
 // Pricing deliberately runs here and again in the frontend bundle
 // (web/src/lib/pricing.ts). That duplication is the leak Dragnet is meant to
@@ -8,6 +11,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -74,6 +79,7 @@ type Line struct {
 
 type Quote struct {
 	ID        string    `json:"id"`
+	Owner     string    `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	Customer  string    `json:"customer"`
 	Region    string    `json:"region"`
@@ -144,6 +150,48 @@ type server struct {
 	quotes   []Quote
 	seq      int
 	web      string
+	// vouch is the verified-client tier. It is nil only when the WebAuthn
+	// config itself is unusable; every route that needs it degrades to "not
+	// verified" instead of failing the whole server.
+	vouch *vouchService
+}
+
+// newServer builds the demo server. It is separate from main so tests can drive
+// the real handler set with a small catalogue.
+func newServer(cat Catalog, web string) *server {
+	s := &server{
+		catalog: cat,
+		bySKU:   make(map[string]Material, len(cat.Materials)),
+		web:     web,
+	}
+	for _, m := range cat.Materials {
+		s.bySKU[strings.ToUpper(m.SKU)] = m
+	}
+	if v, err := newVouchService(); err != nil {
+		log.Printf("tradequote: vouch disabled: %v", err)
+	} else {
+		s.vouch = v
+	}
+	return s
+}
+
+const ownerCookie = "tq_owner"
+
+// validOwner reports whether v is one of our 128-bit hex owner tokens.
+func validOwner(v string) bool {
+	if len(v) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil
+}
+
+// ownerFrom returns the caller's owner token, or "" when it has none.
+func ownerFrom(r *http.Request) string {
+	if c, err := r.Cookie(ownerCookie); err == nil && validOwner(c.Value) {
+		return c.Value
+	}
+	return ""
 }
 
 func (s *server) region(id string) (Region, bool) {
@@ -268,6 +316,22 @@ func (s *server) handleCreateQuote(w http.ResponseWriter, r *http.Request) {
 	quote.Region = reg.ID
 	quote.Notes = strings.TrimSpace(req.Notes)
 	quote.CreatedAt = time.Now().UTC()
+	quote.Owner = ownerFrom(r)
+	if quote.Owner == "" {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not mint owner token"})
+			return
+		}
+		quote.Owner = hex.EncodeToString(b)
+		http.SetCookie(w, &http.Cookie{
+			Name:     ownerCookie,
+			Value:    quote.Owner,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 
 	s.quotesMu.Lock()
 	s.seq++
@@ -279,22 +343,25 @@ func (s *server) handleCreateQuote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleQuotes(w http.ResponseWriter, r *http.Request) {
+	owner := ownerFrom(r)
 	s.quotesMu.Lock()
-	out := make([]Quote, len(s.quotes))
-	copy(out, s.quotes)
-	s.quotesMu.Unlock()
-	if out == nil {
-		out = []Quote{}
+	out := make([]Quote, 0, len(s.quotes))
+	for _, q := range s.quotes {
+		if owner != "" && q.Owner == owner {
+			out = append(out, q)
+		}
 	}
+	s.quotesMu.Unlock()
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/quotes/")
+	owner := ownerFrom(r)
 	s.quotesMu.Lock()
 	defer s.quotesMu.Unlock()
 	for _, q := range s.quotes {
-		if q.ID == id {
+		if q.ID == id && owner != "" && q.Owner == owner {
 			writeJSON(w, http.StatusOK, q)
 			return
 		}
@@ -302,12 +369,22 @@ func (s *server) handleQuote(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown quote"})
 }
 
+// devOrigins is the Vite dev server, the only page allowed to call this API
+// cross-origin. The built UI is served from this origin, so it never needs CORS;
+// anything else (another local page, a site that resolves to loopback) gets no
+// grant.
+var devOrigins = map[string]bool{
+	"http://localhost:5175": true,
+	"http://127.0.0.1:5175": true,
+}
+
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if o := r.Header.Get("Origin"); strings.HasPrefix(o, "http://localhost:") || strings.HasPrefix(o, "http://127.0.0.1:") {
+		if o := r.Header.Get("Origin"); devOrigins[o] {
 			w.Header().Set("Access-Control-Allow-Origin", o)
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Add("Vary", "Origin")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -366,7 +443,7 @@ func loadCatalog(path string) (Catalog, error) {
 }
 
 func main() {
-	addr := flag.String("addr", ":8080", "listen address")
+	addr := flag.String("addr", "127.0.0.1:8080", "listen address (loopback only unless you opt in)")
 	seed := flag.String("seed", "", "path to materials.json")
 	web := flag.String("web", "web/dist", "built frontend directory")
 	flag.Parse()
@@ -375,31 +452,51 @@ func main() {
 	if err != nil {
 		log.Fatalf("tradequote: cannot load catalog: %v", err)
 	}
-	s := &server{catalog: cat, bySKU: make(map[string]Material, len(cat.Materials)), web: *web}
-	for _, m := range cat.Materials {
-		s.bySKU[strings.ToUpper(m.SKU)] = m
-	}
+	s := newServer(cat, *web)
+	mux := newMux(s)
 
-	cats := map[string]bool{}
-	for _, m := range cat.Materials {
-		cats[m.Category] = true
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           cors(mux),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
-	categoryNames := make([]string, 0, len(cats))
-	for c := range cats {
-		categoryNames = append(categoryNames, c)
+	log.Printf("tradequote: listening on %s (%d materials, %d categories)", *addr, len(cat.Materials), len(sortedCategories(cat)))
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
 	}
-	sort.Strings(categoryNames)
+}
 
+// sortedCategories is both the /api/categories body and the startup count.
+func sortedCategories(cat Catalog) []string {
+	seen := map[string]bool{}
+	for _, m := range cat.Materials {
+		seen[m.Category] = true
+	}
+	names := make([]string, 0, len(seen))
+	for c := range seen {
+		names = append(names, c)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// newMux is the whole route table, kept out of main so the tests exercise the
+// same paths, patterns and fallbacks the demo serves.
+func newMux(s *server) *http.ServeMux {
+	cat := s.catalog
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "materials": len(cat.Materials)})
 	})
 	mux.HandleFunc("/api/regions", s.handleRegions)
 	mux.HandleFunc("/api/categories", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, categoryNames)
+		writeJSON(w, http.StatusOK, sortedCategories(cat))
 	})
 	mux.HandleFunc("/api/materials", s.handleMaterials)
 	mux.HandleFunc("/api/materials/", s.handleMaterial)
+	// Registered beside the catalogue prefix on purpose: "export" is now the
+	// verified-tier endpoint, and Go's mux prefers the more specific pattern.
+	mux.HandleFunc("/api/materials/export", s.handleMaterialsExport)
 	mux.HandleFunc("/api/quotes", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			s.handleCreateQuote(w, r)
@@ -408,15 +505,15 @@ func main() {
 		s.handleQuotes(w, r)
 	})
 	mux.HandleFunc("/api/quotes/", s.handleQuote)
-	mux.Handle("/", s.static(*web))
 
-	srv := &http.Server{
-		Addr:              *addr,
-		Handler:           cors(mux),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	log.Printf("tradequote: listening on %s (%d materials, %d categories)", *addr, len(cat.Materials), len(categoryNames))
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
-	}
+	// Vouch: passkey enrolment, sign-in and the cookie-backed session check.
+	mux.HandleFunc("/api/vouch/register/begin", s.handleVouchRegisterBegin)
+	mux.HandleFunc("/api/vouch/register/finish", s.handleVouchRegisterFinish)
+	mux.HandleFunc("/api/vouch/login/begin", s.handleVouchLoginBegin)
+	mux.HandleFunc("/api/vouch/login/finish", s.handleVouchLoginFinish)
+	mux.HandleFunc("/api/vouch/status", s.handleVouchStatus)
+	mux.HandleFunc("/api/vouch/logout", s.handleVouchLogout)
+
+	mux.Handle("/", s.static(s.web))
+	return mux
 }

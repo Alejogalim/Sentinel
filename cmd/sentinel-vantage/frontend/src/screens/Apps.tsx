@@ -208,133 +208,45 @@ export function Apps({
           )}
         </Card>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <AnimatePresence initial={false}>
-            {shown.map((app) => {
-              const summary = summaries[app.id]
-              const open = summary ? summary.critical + summary.high : 0
-              const band = summary ? copyabilityBand(copyabilityOf(summary.score)) : null
-              const tone = band
-                ? (band.tone.replace('text-', '') as 'ember' | 'gold' | 'verdigris')
-                : 'ash'
-              const stateLabel = band ? band.label : 'Not scanned'
-              return (
-                <motion.div
-                  key={app.id}
-                  layout
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.16, ease: 'easeOut' }}
-                  className="min-w-0"
-                >
-                  <Card className="relative">
-                    <Badge tone={tone} className="absolute right-0 top-0 border-r-0 border-t-0 px-5 py-2.5">
-                      {stateLabel}
-                    </Badge>
-                    <div className="min-w-0">
-                      <div className="text-[15px] font-semibold text-ivory">{app.name}</div>
-                      <p className="mt-1 truncate font-mono text-[11px] text-ash" title={app.target}>
-                        {app.target}
-                        <span className="text-ash-dim"> · {app.kindLabel}</span>
-                      </p>
-                    </div>
-
-                    <div className="mt-4">
-                      <div
-                        className={cn(
-                          'font-mono text-[22px] leading-none tabular-nums',
-                          summary ? copyabilityBand(copyabilityOf(summary.score)).tone : 'text-ivory',
-                        )}
-                      >
-                        {summary ? copyabilityOf(summary.score) : '—'}
-                      </div>
-                      <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                        {summary ? 'copyability' : 'not scored'}
-                      </div>
-                      <div className="mt-1 text-[11px] text-ash">
-                        {summary
-                          ? open > 0
-                            ? `${open} to review · ${summary.total} findings`
-                            : `No critical findings · ${summary.total} total`
-                          : 'Never scanned'}
-                        {summary && (
-                          <span className="text-ash-dim"> · Scanned {ago(summary.scannedAt)}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="mt-4 flex items-center gap-2">
-                      {open > 0 ? (
-                        <Button variant="primary" size="sm" onClick={() => onReview(app.id)}>
-                          Review {open}
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          loading={scanningId === app.id}
-                          disabled={status !== 'online'}
-                          onClick={() => void scan(app)}
-                        >
-                          {summary ? 'Re-scan' : 'Scan'}
-                        </Button>
-                      )}
-                      {app.isURL && (
-                        <Button variant="secondary" size="sm" onClick={() => openExternal(app.target)}>
-                          Open
-                        </Button>
-                      )}
-                      <Button variant="ghost" size="sm" onClick={() => setRemoving(app)}>
-                        Remove
-                      </Button>
-                    </div>
-                  </Card>
-                </motion.div>
-              )
-            })}
-          </AnimatePresence>
-        </div>
-      )}
-
-      <ConfirmDialog
-        open={removing !== null}
-        onOpenChange={(open) => {
-          if (!open) setRemoving(null)
-        }}
-        title="Remove this app?"
-        description={
-          removing
-            ? `${removing.name} leaves Sentinel's store. Its findings, drafts and snapshots stay on disk until you delete them.`
-            : ''
-        }
-        confirmLabel="Remove app"
-        onConfirm={() => {
-          if (!removing) return
-          const gone = removing
-          onRemove(gone.id)
-          setRemoving(null)
-          setUndo(gone)
-          if (undoTimer.current) window.clearTimeout(undoTimer.current)
-          undoTimer.current = window.setTimeout(() => setUndo(null), 6000)
-        }}
-      />
-
-      {undo && (
-        <div
-          role="status"
-          className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-4 rounded-md bg-raised px-4 py-2.5 text-[13px] text-ivory [animation:toast-in_180ms_cubic-bezier(0.23,1,0.32,1)]"
-        >
-          <span>{undo.name} removed</span>
-          <button
-            type="button"
-            className="min-h-6 rounded px-1 text-[13px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-            onClick={() => {
-              if (undoTimer.current) window.clearTimeout(undoTimer.current)
-              onRestore(undo)
-              setUndo(null)
-            }}
-          >
-            Undo
-          </button>
+        <div className="grid gap-4 md:grid-cols-2">
+          {apps.map((app) => (
+            <Card key={app.id}>
+              <CardHeader>
+                <div className="min-w-0">
+                  <CardTitle>{app.name}</CardTitle>
+                  <p className="mt-1 truncate font-mono text-xs text-ash" title={app.target}>
+                    {app.target}
+                  </p>
+                </div>
+                <Badge tone="ash">{app.kindLabel}</Badge>
+              </CardHeader>
+              <CardBody>
+                <p className="mb-4 text-xs text-ash/80">
+                  Recommended: Dragnet · Perimeter · Tripwire
+                </p>
+                <div className="flex gap-2">
+                  <Button variant="primary" size="sm" disabled>
+                    Scan
+                  </Button>
+                  {app.url && (
+                    <Button variant="secondary" size="sm" onClick={() => openExternal(app.url!)}>
+                      Open
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="sm" onClick={() => onRemove(app.id)}>
+                    Remove
+                  </Button>
+                </div>
+                <p className="mt-3 text-[11px] text-ash/70">
+                  {app.url && app.root
+                    ? 'The URL is what Vantage attacks; the folder is what a fix patches.'
+                    : app.url
+                      ? 'Open jumps to the live app. Add the source folder to let a fix patch it.'
+                      : 'Scanning this folder reads the code on this machine.'}
+                </p>
+              </CardBody>
+            </Card>
+          ))}
         </div>
       )}
     </>

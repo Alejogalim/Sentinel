@@ -1,0 +1,32 @@
+{
+  "v": 2,
+  "kind": "go",
+  "target": "sentinel-nucleus",
+  "variant": "plain",
+  "n": 1,
+  "started": "2026-12-06T16:31:04.894799181Z",
+  "finished": "2026-12-06T16:31:05.943909749Z",
+  "tool": {
+    "name": "go build",
+    "version": "go1.27.4",
+    "args": [
+      "build",
+      "-trimpath",
+      "-ldflags=-s -w",
+      "-o",
+      "<out>",
+      "--",
+      "./cmd/sentinel-nucleus"
+    ]
+  },
+  "go": {
+    "sizeBytes": 12062983,
+    "symbols": 0,
+    "sourceNames": 336,
+    "namesRecovered": 120,
+    "sourceStrings": 655,
+    "stringsRecovered": 256,
+    "baselineExcluded": 106,
+    "buildSeconds": 0.302935024
+  }
+}

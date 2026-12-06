@@ -128,20 +128,18 @@ The bundle, linter, signing and reference server are on `teammate/maze`, pushed.
 **The second half of T3's pass test is yours**: nothing serves decoys until
 Perimeter uses the policy.
 
-Four calls, all in `internal/maze`:
+Landed in `internal/perimeter`, not `internal/maze`: the gateway owns the level,
+so it decides who sees a decoy. What shipped:
 
 ```go
-srv := &maze.Server{Bundle: b}              // b from maze.Load(...)
-if err := maze.VerifyBundle(b, pubKey); err != nil { /* refuse to serve */ }
-srv.Sessions().Set(r.URL.Path, sessionID, level)   // after your scoring
-handler = srv.Handler(handler)               // wrap the proxy
-stats := srv.Stats()                         // DecoyHits is "absorbed by Maze"
+bundle, err := perimeter.LoadBundle(path)   // verifies <path minus .json>.pub.pem
+// decoys are served from Gateway.ServeHTTP at level >= 2; Stats come from
+// the admin /sessions snapshot, which reports absorbed and blocked.
 ```
 
-`Sessions().Set` is the only place level lives; unknown sessions are treated as
-humans (no decoys), which is the safe default. Bundles land at
-`~/.local/share/sentinel/maze/<app>.bundle.json`; `SetBundle` swaps a rotated
-one safely.
+Bundles land at `~/.local/share/sentinel/maze/<app>.bundle.json` with its
+`.pub.pem` beside it. The package-level `maze.Server`/`Sessions()` helper and
+its tests were deleted in the integration: nothing referenced them.
 
 **Canaries are placeholders until L2.** When `tripwire.Generate` exists, pass its
 output to `maze.Draft` and replace `maze.PlaceholderCanaries` at the call site in
@@ -150,3 +148,51 @@ output to `maze.Draft` and replace `maze.PlaceholderCanaries` at the call site i
 **Counter honesty:** the core answers 404 for `/api/maze/stats` and the screen
 hides the number. The "absorbed 412 agent requests" line in the demo needs your
 serving path — do not put a number on screen before then.
+
+---
+
+## T3 wired into L1 — and two defects found in the live path
+
+I merged `origin/main` into `teammate/maze` and replaced your stub load with the
+real bundle: `LoadBundle` now verifies the Ed25519 signature against
+`<bundle>.pub.pem` written beside it by Vantage, and refuses a bundle it cannot
+verify. Verified working: `PERIMETER_MAZE=...` loads, `/healthz` ok.
+
+**Defect 1 — the decoy hit is scored before the decision that serves it.**
+`gateway.go` passes `Decoy: isDecoy` into `observe(...)` and *then* checks
+`obs.level >= 2`. A session that asks for a decoy route is therefore escalated by
+that ask, and a level-1 session receives the decoy. Evidence: session
+`s_891e8074` at level 1 / risk 0.58 requested
+`/api/categories/_v7/ledger-alias` and got the decoy body with its canary.
+The decision should use the level *before* this request; the hit should be
+recorded for the next scoring pass. That is a three-line change but it is your
+file and your ladder semantics, so I did not make it.
+
+**Defect 2 — normal browsers are scored as agents.** A headed Chromium visit
+(7 requests, assets loaded, `headless_hints=0`, `missing_referer_ratio=0.25`)
+lands at **level 3, risk 0.95**, and levels are sticky (`s_f355083f` fell to risk
+0.11 but stayed level 3). So a human sees decoy links and decoys, which breaks
+T3's "never to human sessions" and would also make the demo look broken to a
+judge who opens the app. The model is `n=0` (no trained weights loaded?), so the
+defaults are doing the work — worth a look before the demo.
+
+Until those two are addressed, T3's second half is **not** met: the policy is
+correct and unit-tested, but the live gateway serves decoys to humans.
+
+---
+
+## Update — T5 and T6 are done; all six teammate tasks are built
+
+Branches pushed and green: `teammate/apps-shell`, `teammate/dragnet`, `teammate/witness`, `teammate/maze`, `teammate/overclock`, `teammate/vantage-modes`, `teammate/vouch`.
+
+**`scripts/e2e.sh` is the audit.** It checks T0–T6 against the running services and prints PASS/FAIL/SKIP with the observed value. Latest run, after restarting services that predated the source: **33 PASS, 0 FAIL, 1 SKIP** (witness bundles live in SQLite, by design). `docs/e2e-report.md` has the table.
+
+**Restart the demo services before recording.** Two of them were older than the source and behaved differently: the old Perimeter served a decoy on the first ask (the ordering bug) and had no Vouch gate. After restart, a fresh session's first decoy probe stays at level 1 and gets the upstream page.
+
+**Still yours:**
+1. The detector's false positives (headed Chrome reaches level 3 at 0.95). Everything else about Maze is now correct.
+2. Merge the six branches into `main` — only T0/T1 are there.
+3. Tripwire (`tripwire.Generate`/`List`) — Maze canaries are placeholders, Witness canaries empty.
+4. Carbon (L5) — T4's dogfooding step and the Carbon feature.
+
+**New operational notes:** Vouch keeps WebAuthn credentials in memory, so restarting Tradequote forgets enrolments (expected for the demo). `vouch.pub.pem` appears on first enrolment; until then Perimeter's Vouch gate logs "gate disabled" and the app's own check still enforces the 403.

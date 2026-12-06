@@ -24,6 +24,28 @@ func copyDemo(t *testing.T, name string) string {
 	return dst
 }
 
+// copyStudyForge copies StudyForge and, when the demo has no build output,
+// plants the one artifact the sourcemap tests read: the committed map and the
+// bundle comment that points at it. `make -C demo/studyforge serve` produces a
+// real dist, but a bare checkout has none, and a test that quietly skips half
+// of the autofix suite is worse than a fixture that names what it stands in for.
+func copyStudyForge(t *testing.T) string {
+	t.Helper()
+	root := copyDemo(t, "studyforge")
+	assets := filepath.Join(root, "dist", "assets")
+	if _, err := os.Stat(assets); err == nil {
+		return root
+	}
+	base := filepath.Join(assets, "index-test.js")
+	body := `/* StudyForge bundle */
+console.log("booting")
+//# sourceMappingURL=index-test.js.map
+`
+	write(t, base, body)
+	write(t, base+".map", `{"version":3,"sources":["../src/main.tsx"],"mappings":""}`)
+	return root
+}
+
 func copyTree(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -171,7 +193,7 @@ func contains(xs []string, want string) bool {
 // StudyForge ships its maps with the flag on. One fix flips the flag; the stale
 // build output in dist/ is what a rebuild replaces, so the test models that.
 func TestFixSourcemapStudyForge(t *testing.T) {
-	root := copyDemo(t, "studyforge")
+	root := copyStudyForge(t)
 	before := scan(t, root)
 	if byCategory(before.Findings)[CatSourcemap] == 0 {
 		t.Fatalf("fixture has no sourcemap finding: %v", byCategory(before.Findings))
@@ -276,7 +298,7 @@ func TestFixSecretEnvStudyForge(t *testing.T) {
 	}
 
 	cfg := readFile(t, filepath.Join(root, "src", "config.ts"))
-	if strings.Contains(cfg, "sk-proj-studyforge-demo-key") {
+	if strings.Contains(cfg, "sk-proj-studyforge-demo-key-4f8a2c9e") {
 		t.Errorf("the key is still in the source:\n%s", cfg)
 	}
 	if !strings.Contains(cfg, "process.env.OPENAI_API_KEY") {
@@ -320,7 +342,7 @@ func TestFixSecretEnvGo(t *testing.T) {
 import "os"
 
 func main() {
-	apiKey := "sk-proj-go-demo-0123456789abcdef"
+	apiKey := "sk-proj-go-demo-not-a-real-key"
 	_ = apiKey
 	_ = os.Getenv
 }
@@ -349,7 +371,7 @@ func main() {
 	write(t, filepath.Join(noImport, "main.go"), `package main
 
 func main() {
-	apiKey := "sk-proj-go-demo-0123456789abcdef"
+	apiKey := "sk-proj-go-demo-not-a-real-key"
 	_ = apiKey
 }
 `)
@@ -543,7 +565,7 @@ func TestFixApplyRefusesAfterFileEdit(t *testing.T) {
 			name:    "secret rotated",
 			fixKind: KindSecretEnv,
 			edit: func(t *testing.T, p string, _ Fix) {
-				replaceInFile(t, p, "sk-proj-studyforge-demo-key-4f8a2c9e", "sk-proj-rotated-key-000000000000")
+				replaceInFile(t, p, "sk-proj-studyforge-demo-key-4f8a2c9e", "sk-proj-rotated-key-for-test")
 			},
 		},
 		{
@@ -561,7 +583,7 @@ func TestFixApplyRefusesAfterFileEdit(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root := copyDemo(t, "studyforge")
+			root := copyStudyForge(t)
 			rep := scan(t, root)
 			fx := fixOfKind(t, suggest(t, root, rep), tc.fixKind)
 			path := filepath.Join(root, filepath.FromSlash(fx.Path))

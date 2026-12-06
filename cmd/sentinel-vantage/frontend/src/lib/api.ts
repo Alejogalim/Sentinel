@@ -63,6 +63,53 @@ export type AIStatus = {
   model: string
 }
 
+/**
+ * Where the core gets its model from.
+ * - cloud: Sentinel's own hosted models (needs a licence)
+ * - byo: any OpenAI-compatible endpoint the user owns
+ * - ollama: a model running on this machine
+ */
+export type AIProviderKind = 'cloud' | 'byo' | 'ollama'
+
+/** One provider choice plus the knobs the UI may change. */
+export type AISettings = {
+  provider: AIProviderKind
+  baseURL: string
+  /** Text model: triage, fixes, copy. Empty means the core picks a default. */
+  model: string
+  /** Vision model: screenshots. Empty means no image work. */
+  visionModel: string
+  /** Show the redacted snippets before any cloud call. */
+  consentPreview: boolean
+  /** The core stores the key; the raw value is never returned. */
+  hasKey: boolean
+}
+
+/** What Ollama reports about this machine. */
+export type OllamaStatus = {
+  detected: boolean
+  models: string[]
+}
+
+/** GET /api/settings. Newer than the shell: 404 means this build has no route. */
+export type Settings = {
+  ai: AISettings
+  ollama: OllamaStatus
+}
+
+/**
+ * The PUT body. An empty or absent apiKey means "keep the stored key":
+ * the screen never has the old key to send back.
+ */
+export type AISettingsUpdate = {
+  provider: AIProviderKind
+  baseURL: string
+  model: string
+  visionModel: string
+  consentPreview: boolean
+  apiKey?: string
+}
+
 /** One redacted excerpt POST /api/dragnet/consent would send to a model. */
 export type ConsentChunk = {
   index: number
@@ -71,8 +118,12 @@ export type ConsentChunk = {
   text: string
 }
 
-/** The exact preview the consent dialog renders. Redaction happens in the core. */
-export type ConsentPreview = {
+/**
+ * What POST /api/dragnet/consent returns before any body reaches a provider.
+ * `local` means nothing leaves the machine, so there is nothing to approve.
+ * chunksTotal is the full count when the core caps the listed chunks.
+ */
+export type Consent = {
   chunks: ConsentChunk[]
   redactions: number
   local: boolean
@@ -94,8 +145,10 @@ export type FixPreview = {
 export type ApplyResult = {
   applied: boolean
   path: string
-  /** Set when the patch landed on a fresh git branch instead of the working tree. */
+  /** Present only when the patch was committed on a branch of its own. */
   branch?: string
+  /** The branch the user was on; the review diff is `from..branch`. */
+  from?: string
 }
 
 /** One snapshot in the Witness timeline. Halves are recorded, not implied. */
@@ -186,6 +239,442 @@ export type MazeStats = {
   humanRequests: number
 }
 
+/** One decoy generated in the app's own naming style and planted by the patch. */
+export type Canary = {
+  value: string
+  kind: 'function' | 'field' | 'endpoint' | 'sku'
+  /** The file or route the patch puts it in. */
+  where: string
+  created: string
+}
+
+/** A canary found in decoded text, and the mark that travelled with it. */
+export type TripwireHit = {
+  canary: string
+  kind: string
+  /** The per-session suffix on a decoy row, absent for plain source canaries. */
+  mark?: string
+  /** file:line for source hits, "input" for pasted text. */
+  where: string
+}
+
+/** A session the ledger ties to what was decoded. */
+export type TripwireSession = {
+  session: string
+  /** "mark BM-7741-Q-K3PZ7QXR", "key order of {..} records". */
+  evidence: string[]
+}
+
+/** What POST /api/tripwire/decode returns: canaries found plus the sessions behind them. */
+export type Decoded = {
+  hits: TripwireHit[]
+  sessions: TripwireSession[]
+  /** Sessions the watermark only suggests: an ambiguous mark or key order. */
+  candidates?: TripwireSession[]
+  /** Files a folder walk skipped as too large to decode. */
+  skipped?: string[]
+}
+
+/** The source patch that plants the canaries, before it is written. */
+export type TripwirePatch = {
+  diff: string
+  files: string[]
+  /** SHA-256 of diff; apply sends it back and the core refuses another patch. */
+  hash?: string
+}
+
+/** What POST /api/tripwire/patch/apply reports after writing the patch. */
+export type TripwireApply = {
+  applied: boolean
+  path?: string
+  /** Present only when the patch was committed on a branch of its own. */
+  branch?: string
+  /** The branch the user was on; the review diff is `from..branch`. */
+  from?: string
+}
+
+/**
+ * The suspect side of a comparison: a live URL or a local folder. The core
+ * records whichever one was given.
+ */
+export type LineupSuspect = { url?: string; root?: string }
+
+/** One recorded step, captured on both apps and compared by pHash. */
+export type LineupStep = {
+  name: string
+  /** Screenshot file name under the report's directory, empty if none was taken. */
+  originalShot: string
+  suspectShot: string
+  /** pHash Hamming distance: 0 is identical, higher is less alike. */
+  phashDistance: number
+  /**
+   * How the step was captured: "ok", "missing_control" (the step's control was
+   * not on the page) or "capture_error" (a timeout or a page that would not
+   * load). An empty string is an older report and reads as "ok".
+   */
+  status?: 'ok' | 'missing_control' | 'capture_error' | ''
+  /** Why the capture failed, when it did. */
+  error?: string
+}
+
+/** A session the ledger tied to a Tripwire hit, with when it was first seen. */
+export type LineupSession = TripwireSession & { firstSeen?: string }
+
+/** What Tripwire decoded from the suspect's pages, responses and files. */
+export type LineupTripwire = {
+  hits: TripwireHit[]
+  sessions: LineupSession[]
+  /** Ambiguous sessions: an ambiguous mark or key order. */
+  candidates?: LineupSession[]
+  /** Files the folder walk did not decode: too large or unreadable. */
+  skipped?: string[]
+}
+
+/** How protectable a copied feature is: expression is copyrightable, function is not. */
+export type LineupProtectability = 'expression' | 'mixed' | 'function'
+
+/** One area of one step the vision judge compared, with the evidence it cited. */
+export type LineupClaim = {
+  /** The flow step the claim is about, named exactly as the run captured it. */
+  step: string
+  /** One of the fixed areas: navigation, header, data table, form, summary, colour & type, copy, layout, icons. */
+  area: string
+  /** A short label the model chose; not a matching key. */
+  feature: string
+  evidence_nodes: string[]
+  evidence_regions: string[]
+  protectability: LineupProtectability
+  similarity: number
+  rationale: string
+}
+
+/** Stage 2 runs twice with the order swapped; dropped claims cited no evidence. */
+export type LineupStage2 = {
+  model: string
+  runs: number
+  claims: LineupClaim[]
+  dropped: number
+  /** Present when the judge failed; the stage-1 report is still usable. */
+  error?: string
+}
+
+export type LineupVerdict = {
+  similarity: number
+  copied: boolean
+  /** True when too little was captured or a step failed: similarity is not evidence of copying. */
+  inconclusive?: boolean
+  summary: string
+}
+
+/** The Witness bundle that matches this comparison, when one exists. */
+export type LineupWitnessRef = {
+  id: number
+  created: string
+  digest: string
+}
+
+/** The full comparison, as POST /api/lineup/run and GET /api/lineup/report return it. */
+export type LineupReport = {
+  id: number
+  appId: number
+  /** The original app's name. */
+  app: string
+  suspect: LineupSuspect
+  created: string
+  steps: LineupStep[]
+  /** Accessibility-tree shingle overlap, 0..1. */
+  a11yJaccard: number
+  tripwire: LineupTripwire
+  stage2: LineupStage2 | null
+  verdict: LineupVerdict
+  witness: LineupWitnessRef | null
+}
+
+/** One row of GET /api/lineup/reports: enough to pick a report, no screenshots. */
+export type LineupSummary = {
+  id: number
+  appId: number
+  suspect: LineupSuspect
+  created: string
+  similarity: number
+  hits: number
+}
+
+/**
+ * One Nightscope hit: a Tripwire mark found in public code (`canary`) or an
+ * app-store listing that resembles the app (`lookalike`). A canary hit is the
+ * one worth acting on, and the only one the UI tints.
+ */
+export type NightscopeHit = {
+  id: number
+  appId: number
+  source: 'github' | 'itunes' | 'web'
+  kind: 'canary' | 'lookalike'
+  canary?: string
+  url: string
+  title?: string
+  repo?: string
+  path?: string
+  snippet?: string
+  score?: number
+  firstSeen: string
+  lastSeen: string
+}
+
+/** One source's outcome for a run: why a disabled source cannot search. */
+export type NightscopeSourceStatus = {
+  name: string
+  enabled: boolean
+  reason?: string
+  hits: number
+  error?: string
+}
+
+/** What one sweep did; POST /api/nightscope/run and the CLI both return it. */
+export type NightscopeRunResult = {
+  runId: number
+  appId: number
+  app: string
+  started: string
+  finished: string
+  status: 'ok' | 'partial' | 'error'
+  error?: string
+  newHits: number
+  totalHits: number
+  hits: NightscopeHit[]
+  sources: NightscopeSourceStatus[]
+  notified: boolean
+  notifyError?: string
+}
+
+/** One stored run, as GET /api/nightscope/runs returns it. */
+export type NightscopeRun = {
+  id: number
+  appId: number
+  started: string
+  finished: string
+  status: 'ok' | 'partial' | 'error'
+  error?: string
+  newHits: number
+  totalHits: number
+  sources: NightscopeSourceStatus[]
+  notifyError?: string
+}
+
+/** GET /api/nightscope/status: what Nucleus would search, and each app's last run. */
+export type NightscopeStatus = {
+  sources: NightscopeSourceStatus[]
+  apps: { appId: number; app: string; lastRun?: NightscopeRun; due: boolean }[]
+  intervalHours: number
+}
+
+/**
+ * The settings view. The webhook URL is a credential, so the core answers
+ * whether one is set and the host it points at, never the URL.
+ */
+export type NightscopeSettings = {
+  webhookHost: string
+  hasWebhook: boolean
+  ignoreRepos: string[]
+  /** The app's own store listings (track ids or seller names). */
+  ownListings: string[]
+  sources: string[]
+  intervalHours: number
+}
+
+/**
+ * The PUT body. An empty or absent webhookURL keeps the stored one (the screen
+ * never receives it); clearWebhook removes it.
+ */
+export type NightscopeSettingsUpdate = {
+  webhookURL?: string
+  clearWebhook?: boolean
+  ignoreRepos?: string[]
+  ownListings?: string[]
+  sources?: string[]
+  intervalHours?: number
+}
+
+/** What POST /api/nightscope/open-in-lineup returns: where Lineup should look. */
+export type NightscopeSuspect = { suspect: { root?: string; url?: string } }
+
+/**
+ * One before/after row of the Carbon table, aggregated from the stored run
+ * logs: the mean on the plain build, the mean on the hardened one, and the
+ * per-run min/max so the noise is visible instead of implied.
+ */
+export type CarbonRow = {
+  kind: 'go' | 'js'
+  target: string
+  /** Display name, e.g. "Binary size". */
+  metric: string
+  plain: number
+  hardened: number
+  /** All counted runs for the pair, both variants. */
+  n: number
+  plainN: number
+  hardenedN: number
+  unit: string
+  /** Which direction favours the defender: fewer names recovered, more tokens. */
+  better: 'lower' | 'higher'
+  plainMin: number
+  plainMax: number
+  hardenedMin: number
+  hardenedMax: number
+  /** JS: the model that did the reconstruction. Empty for Go. */
+  model?: string
+  /** The build tool on each side, part of the row's group key. */
+  plainTool?: string
+  hardenedTool?: string
+  /** JS: the token budget, and per-side runs that hit it (tokens out is then ≥). */
+  maxTokens?: number
+  plainCapped?: number
+  hardenedCapped?: number
+  /** Go: names and strings a dependencies-only build already contains. */
+  baselineExcluded?: number
+}
+
+/** One stored run log, compacted for the "what was measured" line. */
+export type CarbonRunBrief = {
+  kind: 'go' | 'js'
+  target: string
+  variant: 'plain' | 'hardened'
+  n: number
+  started: string
+  finished: string
+  seconds: number
+  tool: string
+  error?: string
+}
+
+/** GET /api/carbon/results and the answer POST /api/carbon/run gives back. */
+export type CarbonResults = {
+  /** Where the logs live on this machine. */
+  dir: string
+  rows: CarbonRow[]
+  /** Newest first, capped; `logs` is the full stored count. */
+  runs: CarbonRunBrief[]
+  logs: number
+  /** Runs that could not measure; they never move a row. */
+  errors: number
+  /** Set when a stored log file could not be read. */
+  warning?: string
+  /** Present after a run: how many logs this batch added. */
+  added?: number
+}
+
+export type CarbonRunInput = {
+  kind: 'go' | 'js'
+  /** For go, the package path to build; omit for Sentinel's own Perimeter. */
+  target?: string
+  runs?: number
+  /** Only a cloud model needs this; the core refuses without it. */
+  consent?: boolean
+}
+
+/**
+ * What GET /api/license reports. A licence is a signed token, checked with a
+ * key embedded in the build: `active` is an offline answer, not a round trip to
+ * Nucleus. The core names which gated features are open; the UI never infers it.
+ */
+export type LicenseStatus = {
+  plan: 'free' | 'overclock' | 'student'
+  email?: string
+  expires?: string
+  active: boolean
+  unlocked: string[]
+  locked: string[]
+}
+
+/** The four capability keys a licence gates, in the order the screen lists them. */
+export const gatedFeatureKeys = [
+  'hosted_perimeter',
+  'nightscope',
+  'lineup',
+  'cloud_ai',
+] as const
+
+export type GatedFeatureKey = (typeof gatedFeatureKeys)[number]
+
+const planNames: Record<LicenseStatus['plan'], string> = {
+  free: 'Free',
+  overclock: 'Overclock',
+  student: 'Student',
+}
+
+/** "overclock" -> "Overclock"; an unreadable plan is named Free, never invented. */
+export function planName(plan: LicenseStatus['plan']): string {
+  return planNames[plan] ?? 'Free'
+}
+
+/**
+ * The core's answer, made safe. A missing or misspelled list means locked,
+ * never "everything on": the screen may only call a feature unlocked when the
+ * core named it. An old or unreadable plan reads as Free, not as paid.
+ */
+export function normaliseLicense(input: unknown): LicenseStatus {
+  const raw = (input && typeof input === 'object' ? input : {}) as Partial<LicenseStatus>
+  const plan: LicenseStatus['plan'] =
+    raw.plan === 'overclock' || raw.plan === 'student' ? raw.plan : 'free'
+  const list = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
+  return {
+    plan,
+    email: typeof raw.email === 'string' && raw.email.trim() ? raw.email.trim() : undefined,
+    expires: typeof raw.expires === 'string' && raw.expires.trim() ? raw.expires.trim() : undefined,
+    active: raw.active === true,
+    unlocked: list(raw.unlocked),
+    locked: list(raw.locked),
+  }
+}
+
+/** A stored licence that no longer verifies reads as expired, not as free. */
+export function licenseExpired(license: LicenseStatus): boolean {
+  return !license.active && (license.plan === 'overclock' || license.plan === 'student')
+}
+
+/** Only an explicit unlock counts; a key the core did not name stays locked. */
+export function licenseUnlocked(license: LicenseStatus, key: GatedFeatureKey): boolean {
+  return license.active && license.unlocked.includes(key)
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function aiProvider(value: unknown): AIProviderKind {
+  return value === 'byo' || value === 'ollama' || value === 'cloud' ? value : 'cloud'
+}
+
+/**
+ * The core's answer, made safe. A partial body does not crash the screen:
+ * unknown providers read as Sentinel Cloud, a missing consent flag reads on
+ * (the privacy-safe default), and hasKey is only true when the core says so.
+ */
+export function normaliseSettings(input: unknown): Settings {
+  const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  const rawAI = (raw.ai && typeof raw.ai === 'object' ? raw.ai : {}) as Record<string, unknown>
+  const rawOllama = (
+    raw.ollama && typeof raw.ollama === 'object' ? raw.ollama : {}
+  ) as Record<string, unknown>
+  return {
+    ai: {
+      provider: aiProvider(rawAI.provider),
+      baseURL: text(rawAI.baseURL),
+      model: text(rawAI.model),
+      visionModel: text(rawAI.visionModel),
+      consentPreview: rawAI.consentPreview !== false,
+      hasKey: rawAI.hasKey === true,
+    },
+    ollama: {
+      detected: rawOllama.detected === true,
+      models: Array.isArray(rawOllama.models)
+        ? rawOllama.models.filter((m): m is string => typeof m === 'string' && m.trim() !== '')
+        : [],
+    },
+  }
+}
+
 export type CoreEvent = {
   ts: string
   session: string
@@ -194,6 +683,152 @@ export type CoreEvent = {
   risk?: number
   level?: number
   reason?: string
+}
+
+/** One Perimeter session, as the core's admin proxy returns it. */
+export type PerimeterSession = {
+  id: string
+  first_seen: string
+  last_seen: string
+  requests: number
+  risk: number
+  level: number
+  reason: string
+  latency_ms: number | null
+  ua: string
+  history: number[]
+  features: Record<string, number>
+  /** Why the session is flagged, e.g. "webdriver", "no_js", "shield:sqli". */
+  signals: string[]
+}
+
+/** The admin snapshot: absorbed/blocked counts plus active sessions. */
+export type PerimeterSnapshot = {
+  absorbed: number
+  /** Requests the shield refused outright since Perimeter started. */
+  blocked: number
+  sessions: PerimeterSession[]
+}
+
+
+/** One agent's line in the attack transcript: who acted, and what it proved. */
+export type VantageStep = {
+  agent: string
+  title: string
+  detail: string
+  at: string
+  findings: number
+}
+
+export type VantageSeverity = 'critical' | 'high' | 'medium' | 'low'
+
+/** The layers the simulation reports on; the first eleven are live probes. */
+export type VantageCategory =
+  | 'headers'
+  | 'cookies'
+  | 'tls'
+  | 'cors'
+  | 'injection'
+  | 'redirect'
+  | 'traversal'
+  | 'exposure'
+  | 'disclosure'
+  | 'methods'
+  | 'rate_limit'
+  | 'client_secret'
+  | 'logic_in_client'
+  | 'sourcemap'
+  | 'endpoint_map'
+  | 'prompt_leak'
+  | 'debug_artifact'
+  | 'authz'
+  | 'csrf'
+  | 'ssrf'
+  | 'jwt'
+  | 'host_header'
+  | 'graphql'
+  | 'mass_assignment'
+  | 'stored_xss'
+  | 'login'
+
+/** One weakness. "confirmed" came from a probe's own response; "likely" is an absence. */
+export type VantageFinding = {
+  id: string
+  severity: VantageSeverity
+  category: VantageCategory
+  title: string
+  evidence: string
+  impact: string
+  fix: string
+  location: { url?: string; file?: string; line?: number; param?: string }
+  confidence: 'confirmed' | 'likely'
+  cwe?: string
+  /** True when a folder app has a patch the core can build for this finding. */
+  autofix: boolean
+  /** Dragnet's id for a static finding the simulation borrowed. */
+  originId?: string
+}
+
+export type VantageReport = {
+  target: string
+  /** How the run looked at the app: live url, source folder, or both. */
+  kind: 'url' | 'folder' | 'url+folder'
+  /** "standard" reads the surface; "deep" also runs active exploitation checks. */
+  mode?: 'standard' | 'deep' | 'intrusive'
+  started: string
+  finished: string
+  duration: number
+  requests: number
+  steps: VantageStep[]
+  findings: VantageFinding[]
+  score: number
+  summary: string
+  model?: string
+  notes?: string[]
+}
+
+/** The polling answer: steps stream while running, report appears at the end. */
+export type VantageStatus = {
+  id: string
+  appId: number
+  status: 'running' | 'done' | 'error'
+  steps: VantageStep[]
+  report?: VantageReport
+  error?: string
+  /** Set when the run finished but its report could not be stored. */
+  warning?: string
+  storedId?: number
+}
+
+export type VantageRunSummary = {
+  id: number
+  appId: number
+  target: string
+  kind: string
+  created: string
+  score: number
+  findings: number
+}
+
+/** One patch the core built for a finding, before anything is written. */
+export type VantageFix = {
+  id: string
+  title: string
+  kind: string
+  summary: string
+  findingIds: string[]
+  path: string
+  files: string[]
+  diff: string
+}
+
+export type VantageFixResult = {
+  applied: boolean
+  files: string[]
+  /** Present only when the batch was committed on a branch of its own. */
+  branch?: string
+  from?: string
+  fixes: VantageFix[]
 }
 
 export class CoreError extends Error {
@@ -237,8 +872,17 @@ export const api = {
   // both as "not available yet" and say so, so Dragnet stays rule-only instead
   // of breaking.
   aiStatus: () => request<AIStatus>('/api/ai/status'),
+  // Settings routes are newer still. A core built before them answers 404 (and
+  // an unfinished one 501); useSettings names that state instead of failing.
+  // PUT with an empty apiKey keeps the key the core already stored.
+  getSettings: () => request<unknown>('/api/settings').then(normaliseSettings),
+  putSettings: (ai: AISettingsUpdate) =>
+    request<unknown>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ ai }),
+    }).then(normaliseSettings),
   consent: (appId: number) =>
-    request<ConsentPreview>('/api/dragnet/consent', {
+    request<Consent>('/api/dragnet/consent', {
       method: 'POST',
       body: JSON.stringify({ appId }),
     }),
@@ -249,10 +893,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, findingId }),
     }),
-  fixApply: (appId: number, findingId: string, branch = true) =>
+  perimeterSessions: () => request<PerimeterSnapshot>('/api/perimeter/sessions'),
+  /**
+   * Clear one session's ladder state, signals and window; 404 if it is gone.
+   * `scope: 'ip'` also releases the session's address-wide state (record set,
+   * cookie-less counters and record pin). The core answers 204 when nothing remains,
+   * or 200 `{ipPinned: true}` when the address is still pinned without it.
+   */
+  resetSession: (id: string, scope?: 'ip') =>
+    request<{ ipPinned?: boolean } | undefined>(
+      `/api/perimeter/sessions/${encodeURIComponent(id)}/reset${scope === 'ip' ? '?scope=ip' : ''}`,
+      { method: 'POST', body: '{}' },
+    ),
+  fixApply: (appId: number, findingId: string, opts?: { branch?: boolean }) =>
     request<ApplyResult>('/api/dragnet/fix/apply', {
       method: 'POST',
-      body: JSON.stringify({ appId, findingId, branch }),
+      body: JSON.stringify({ appId, findingId, ...opts }),
     }),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
@@ -285,8 +941,151 @@ export const api = {
   // 404 here is the normal state before the first approval, not an error.
   mazeBundle: (appId: number) => request<MazeBundle>(`/api/maze/bundle?appId=${appId}`),
   mazeStats: (appId: number) => request<MazeStats>(`/api/maze/stats?appId=${appId}`),
+  // Tripwire routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Tripwire.tsx says so inline instead of
+  // failing the screen.
+  tripwireCanaries: (appId: number) =>
+    request<Canary[]>(`/api/tripwire/canaries?appId=${appId}`),
+  // Without regenerate the core keeps what an app already has; with it the old
+  // canaries are replaced.
+  tripwireGenerate: (appId: number, opts?: { regenerate?: boolean }) =>
+    request<Canary[]>('/api/tripwire/generate', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  tripwirePreview: (appId: number) =>
+    request<TripwirePatch>('/api/tripwire/patch/preview', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  tripwireApply: (appId: number, opts?: { branch?: boolean; diffHash?: string }) =>
+    request<TripwireApply>('/api/tripwire/patch/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  // Path input (a file or folder) is CLI-only; the UI decodes pasted text.
+  tripwireDecode: (text: string) =>
+    request<Decoded>('/api/tripwire/decode', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  // Lineup routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Lineup.tsx says so inline instead of
+  // failing the screen.
+  // originalUrl is the original's live address: a folder app has no url of its
+  // own, yet capture still walks the original in a browser. A suspect folder
+  // likewise carries its running url in suspect.url next to its root.
+  lineupRun: (input: {
+    appId: number
+    originalUrl?: string
+    suspect: LineupSuspect
+    ai?: boolean
+    consent?: boolean
+  }) =>
+    request<LineupReport>('/api/lineup/run', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  lineupReports: (appId: number) =>
+    request<LineupSummary[]>(`/api/lineup/reports?appId=${appId}`),
+  lineupReport: (id: number) => request<LineupReport>(`/api/lineup/report?id=${id}`),
+  // The evidence pack is a zip, not JSON: fetch it whole so the browser saves
+  // exactly what the core built. Names are opaque to the UI.
+  lineupExport: async (id: number): Promise<Blob> => {
+    const res = await fetch(`${CORE}/api/lineup/export?id=${id}`)
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }))
+      throw new CoreError(res.status, body.error ?? res.statusText, '/api/lineup/export')
+    }
+    return res.blob()
+  },
+  // Screenshots are served by the core for one report; the <img> uses this URL.
+  lineupShotURL: (id: number, name: string) =>
+    `${CORE}/api/lineup/shot?id=${id}&name=${encodeURIComponent(name)}`,
+
+  // Nightscope routes are newer than the shell: a core built before them
+  // answers 404, and Nightscope.tsx says so inline instead of failing.
+  // Hits and runs come from the store, so they load with Nucleus down; only
+  // run and status need the scheduler process.
+  nightscopeHits: (appId: number, limit?: number) =>
+    request<NightscopeHit[]>(
+      `/api/nightscope/hits?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
+    ),
+  nightscopeRuns: (appId: number, limit?: number) =>
+    request<NightscopeRun[]>(
+      `/api/nightscope/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
+    ),
+  nightscopeStatus: () => request<NightscopeStatus>('/api/nightscope/status'),
+  nightscopeRun: (appId: number) =>
+    request<NightscopeRunResult>('/api/nightscope/run', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  nightscopeSettings: () => request<NightscopeSettings>('/api/nightscope/settings'),
+  nightscopeSave: (input: NightscopeSettingsUpdate) =>
+    request<NightscopeSettings>('/api/nightscope/settings', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  nightscopeTestWebhook: () =>
+    request<{ ok: boolean; webhookHost: string }>('/api/nightscope/test-webhook', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  nightscopeOpenInLineup: (hitId: number) =>
+    request<NightscopeSuspect>('/api/nightscope/open-in-lineup', {
+      method: 'POST',
+      body: JSON.stringify({ hitId }),
+    }),
+
+  // Carbon routes are newer than the shell: a core built before them answers
+  // 404, and Carbon.tsx says so inline. Every number comes from the logs the
+  // core reads off disk, so the table survives a restart and reruns accumulate.
+  carbonResults: () => request<CarbonResults>('/api/carbon/results'),
+  carbonRun: (input: CarbonRunInput) =>
+    request<CarbonResults>('/api/carbon/run', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+
+  // Vantage routes are newer than the shell: a core built before them answers
+  // 404, and the screen says so inline. A run is asynchronous, so the UI polls
+  // its status; steps stream into the transcript as the agents finish.
+  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean }) =>
+    request<VantageStatus>('/api/vantage/run', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  vantageStatus: (id: string) =>
+    request<VantageStatus>(`/api/vantage/run?id=${encodeURIComponent(id)}`),
+  vantageRuns: (appId: number, limit?: number) =>
+    request<VantageRunSummary[]>(
+      `/api/vantage/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
+    ),
+  vantageFixPreview: (appId: number, runId: string) =>
+    request<{ fixes: VantageFix[] }>('/api/vantage/fix/preview', {
+      method: 'POST',
+      body: JSON.stringify({ appId, runId }),
+    }),
+  vantageFixApply: (appId: number, runId: string, opts?: { branch?: boolean }) =>
+    request<VantageFixResult>('/api/vantage/fix/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, runId, ...opts }),
+    }),
+
+  license: () => request<LicenseStatus>('/api/license'),
+  // 422 means the token is expired, tampered with or malformed; the core's
+  // {"error"} wording is shown verbatim so the user knows whether to renew or
+  // re-paste. DELETE forgets the licence on this machine and answers Free.
+  activateLicense: (token: string) =>
+    request<LicenseStatus>('/api/license', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  deactivateLicense: () => request<LicenseStatus>('/api/license', { method: 'DELETE' }),
 }
 
-export function eventsURL() {
-  return `${CORE}/api/events`
+export function eventsURL(path = '/api/events') {
+  return `${CORE}${path}`
 }

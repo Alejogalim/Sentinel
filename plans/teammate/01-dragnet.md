@@ -80,3 +80,26 @@ Everything below was run against the demo apps, not just unit-tested.
 **Cuts, deliberately:**
 1. **"Move a function behind an API route"** is not implemented. It rewrites a user's architecture (new endpoint, client call, error handling, tests) and a wrong patch breaks a working app silently. My recommendation is to keep the instruction as guidance instead of an automatic edit.
 2. **Findings persistence** is still blocked on `findings.id` being global (`F-001` collides across apps). Reports are in memory per app until the lead changes the key to `(app_id, id)`.
+
+### Dec 6 — integration: the folder scan had regressed to counting `dist/`
+
+The merge that brought T2–T6 onto `lead/integrate` lost two pieces of the folder
+scan while resolving `internal/dragnet/scan.go`: `shouldSkipDir` no longer skipped
+`dist/`, `build/`, `out/`, `coverage/`, `.next/`, `.nuxt/`, `.output`, and the walk
+no longer called `configFindings`. StudyForge's source scan went from **17/100, 7
+findings** to **0/100, 10 findings** — the same secret, prompt and `console.log`
+counted once in `src/` and again in `dist/`, which is exactly the double-count this
+note says was removed. Restored: source scans are source-only again, and the
+`vite.config.ts` `sourcemap: true` finding is back as the fix target.
+
+Measured after the fix, same tree, on all three heads:
+
+| Scan | `lead/integrate` | `main` | `origin/teammate/vouch` |
+|---|---|---|---|
+| StudyForge URL (`:5174`) | 23/100, 5 findings | 23/100, 5 | 23/100, 5 |
+| StudyForge folder | 17/100, 7 findings | 33/100, 6 (no dist skip, no config rule) | 17/100, 7 |
+| Tradequote folder | 60/100, 4 findings | 60/100, 4 | 60/100, 4 |
+
+The URL scan — the number the demo moment shows — is 23/100 on every head, so the
+"drops to 23/100" line stands. No extra findings were real new detections: the 10
+were per-build-output duplicates, and the fix is dedupe at the walk, not hiding.

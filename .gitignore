@@ -16,3 +16,16 @@ cmd/sentinel-vantage/frontend/package.json.md5
 demo/tradequote/web/dist/
 *.tsbuildinfo
 demo/studyforge/dist/
+
+# Run data: only internal/perimeter/weights.json is committed; session recordings are not.
+/data/
+
+# Python and attacker harness artifacts.
+__pycache__/
+demo/attacker/node_modules/
+demo/attacker/**/node_modules/
+demo/attacker/eval/out/
+demo/attacker/eval/results/
+
+# The clone's catalog and screenshots are scraped at runtime, never committed.
+demo/clone/data/

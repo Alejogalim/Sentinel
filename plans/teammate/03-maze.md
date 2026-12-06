@@ -36,16 +36,14 @@ plus an `aria-label` smuggle is refused with `destructive` named on
 The enforcement is `maze.ApproveChecked` in the package, not the screen — a
 client that ignores the disabled button still cannot ship a bad decoy.
 
-**Pass test, second half: proven in the package, not live.** `serve.go` implements
-the policy and its tests prove a level-0 or unknown session is passed through
-untouched while a level-2 session receives the decoy and its canary. But
-`internal/perimeter` is still a `doc.go` stub, so nothing in the running system
-serves decoys yet. L1 needs four calls: `Load` -> `VerifyBundle` ->
-`SetBundle`, `Sessions().Set(r.URL.Path, session, level)` per scored request,
-wrap its handler with `Handler(next)`, and map `Stats()` into the counter. Do
-not claim the demo's "absorbed N agent requests" number until that exists: the
-core's `/api/maze/stats` deliberately answers 404, and the screen hides the
-counter rather than showing a zero.
+**Pass test, second half: served by Perimeter.** The four-call contract is
+implemented on L1's side, in `internal/perimeter` (not in `internal/maze`): the
+bundle is verified by `perimeter.LoadBundle` against `<bundle>.pub.pem`, served
+from the gateway's own decoy route at level ≥2, and its `absorbed`/`blocked`
+counters come from Perimeter's admin `/sessions`. `GET /api/maze/stats` relays
+that `absorbed` through the core, so the screen's "absorbed N" is Perimeter's
+own number. The package-level `maze.Server` policy helper and its tests were
+removed: nothing referenced them from the live path.
 
 **What is real today:**
 - Honest files are plain ASCII, deterministic, and served to every session.

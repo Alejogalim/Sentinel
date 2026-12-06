@@ -6,9 +6,18 @@ import type { CoreStatus } from './useCore'
 export type AppView = {
   id: number
   name: string
-  kindLabel: 'live URL' | 'source folder'
+  /** What the app actually has: a live address, a folder, or both. */
+  kindLabel: 'live URL' | 'source folder' | 'live URL + folder'
   target: string
   isURL: boolean
+  /** "link", "folder" or "link + folder": what the chip and aria labels say. */
+  sideLabel: 'link' | 'folder' | 'link + folder'
+  /** True when there are files a patch can touch. */
+  hasFolder: boolean
+  /** The live address, when the app has one (a web app may also have a root). */
+  url?: string
+  /** The source folder, when the app has one: the only apps Vantage can patch. */
+  root?: string
   created: string
 }
 
@@ -16,9 +25,13 @@ function toView(a: CoreApp): AppView {
   return {
     id: a.id,
     name: a.name,
-    kindLabel: a.kind === 'web' ? 'live URL' : 'source folder',
+    kindLabel: a.url && a.root ? 'live URL + folder' : a.url ? 'live URL' : 'source folder',
     target: a.url || a.root || '',
     isURL: a.kind === 'web',
+    sideLabel: a.url && a.root ? 'link + folder' : a.url ? 'link' : 'folder',
+    hasFolder: Boolean(a.root),
+    url: a.url,
+    root: a.root,
     created: a.created,
   }
 }
@@ -53,12 +66,23 @@ export function useApps(status: CoreStatus) {
   }, [reload, status])
 
   const addApp = useCallback(
-    async (input: { name: string; kind: 'url' | 'folder'; target: string }) => {
+    async (input: { name: string; kind: 'url' | 'folder' | 'both'; target: string; root?: string }) => {
+      // Both sides may be sent: the core derives "web" from a URL and keeps the
+      // folder, which is what makes one run able to prove and patch.
+      const url = input.kind === 'url' || input.kind === 'both' ? input.target : undefined
+      // A folder-only app carries its path in target; a both-app carries the
+      // folder in root. Reading the wrong field created an app with no target.
+      const root =
+        input.kind === 'folder'
+          ? input.root || input.target
+          : input.kind === 'both'
+            ? input.root
+            : undefined
       const created = await api.addApp({
         name: input.name,
-        kind: input.kind === 'url' ? 'web' : 'desktop',
-        url: input.kind === 'url' ? input.target : undefined,
-        root: input.kind === 'folder' ? input.target : undefined,
+        kind: url ? 'web' : 'desktop',
+        url,
+        root,
       })
       setApps((a) => [...a.filter((x) => x.id !== created.id), toView(created)])
       return created
@@ -66,12 +90,20 @@ export function useApps(status: CoreStatus) {
     [],
   )
 
+  // Remove the card only once the core confirms the row is gone: a 404 means
+  // it was already deleted (or never existed), which is the same end state.
   const removeApp = useCallback(async (id: number) => {
     try {
       await api.removeApp(id)
       setApps((a) => a.filter((x) => x.id !== id))
+      setError(null)
     } catch (e) {
-      // The core has no DELETE route yet; say so instead of hiding the card.
+      const status = (e as { status?: number }).status
+      if (status === 404) {
+        setApps((a) => a.filter((x) => x.id !== id))
+        setError(null)
+        return
+      }
       setError((e as Error).message)
     }
   }, [])

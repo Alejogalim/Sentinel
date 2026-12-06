@@ -53,7 +53,7 @@ Toolchain notes for whoever repeats this:
 ### Blockers
 
 - ~~T0 cannot start yet~~ — the lead pushed the P7 skeleton on Dec 5 (`84a632a` … `fbabfb5`), merged into this branch.
-- `internal/*` stubs are gone: L0 landed as `e310db6` (`internal/ai`, `store`, `events`, Vantage core API) plus macOS+Linux build fixes in `faeba5c`. Merged here as `09b2484`. `internal/ai` is ready for T1.
+- `internal/*` stubs are gone: L0 landed as `e310db6` (`internal/ai`, `store`, `events`, Vantage core API) plus macOS+Linux build fixes in `faeba5c`. Merged to main as `130720f`. `internal/ai` is ready for T1.
 - ~~Branch naming~~ — branch renamed to `teammate/apps-shell`.
 
 ### T0 progress — Dec 5
@@ -68,7 +68,7 @@ Toolchain notes for whoever repeats this:
 **Vantage shell** (`df66bb6`) — done.
 - Tailwind v4 theme from the design tokens, Unbounded wordmark / Geist / Geist Mono, metallic gradient only on the mark.
 - Sidebar per T0; Simple mode = Apps, Dragnet, Perimeter; Advanced reveals Tripwire, Witness, Lineup, Nightscope.
-- Add app dialog (Radix) with URL / folder tabs. **Folder picking is a text input for now** — the native picker needs a Wails binding in `app.go`, which belongs to the shell owner but depends on the core store.
+- Add app dialog (Radix) with URL / folder tabs. **Folder picking is a text input for now** — the native picker needs a Wails binding in `app.go`, which belongs to the shell owner but depends on the core store. Being addressed on `lead/integration-fixes`.
 - All data goes through `fetch('/api/...')`; nothing uses Wails bindings, so the same UI runs in Chromium at `:7710`.
 - Verified in `wails dev`: simple nav 3 items, advanced 7, two apps added through the dialog. The only page error is Wails' injected `/wails/ipc.js`, which is a dev-server artifact and not ours.
 
@@ -82,7 +82,7 @@ Toolchain notes for whoever repeats this:
 
 **Integration notes after L0**
 - Real core routes: `GET /api/health`, `GET|POST /api/apps` (`name`, `kind` = `web|desktop`, `root`, `url`), `GET /api/events`. The Vantage window serves the UI from its own asset server, so the client must call the absolute core origin `http://localhost:7710`, which the core's CORS guard allows for `wails://wails` and the dev origins.
-- **No `DELETE /api/apps` yet.** Remove surfaces the core's 404 instead of hiding the card; a delete route belongs to L0.
+- **No `DELETE /api/apps` yet.** Remove surfaces the core's 404 instead of hiding the card; a delete route belongs to L0. `DELETE` and `PATCH /api/apps/{id}` are being added on `lead/integration-fixes`.
 - Open: `window.open` on http(s) origins, Wails `BrowserOpenURL` on `wails://`; the `wails dev` webview swallows `window.open`, so runtime is the fallback.
 
 **P5, real run against our own app (not a throwaway page):** `browser-use` + `deepseek/deepseek-v4.1-flash` created a quote in Tradequote end to end — searched "seam tile", added the first result, set qty 50, pressed Create quote — and returned `Q-2612-0003` in 13 steps / 35 s. That is the attacker baseline for L1.
