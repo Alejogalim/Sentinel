@@ -291,6 +291,8 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const activeDecoy = selection?.kind === 'decoy' ? decoys[selection.index] ?? null : null
   const showingDecoy = Boolean(activeDecoy)
   const unavailable = Boolean(draftProblem?.unavailable || approveProblem?.unavailable)
+  const today = new Date().toISOString().slice(0, 10)
+  const stale = Boolean(signed && bundle?.rotation && bundle.rotation < today)
 
   const draftBlockedReason =
     status !== 'online'
@@ -386,6 +388,8 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             files={files.length}
             decoys={decoys.length}
             stats={stats}
+            stale={stale}
+            today={today}
           />
 
           <div className="grid gap-5 lg:grid-cols-[210px_minmax(0,1fr)_320px]">
@@ -486,13 +490,10 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                       srLabel={` body of ${activeDecoy.route || 'this decoy'}`}
                     />
                   </div>
-                  <pre
-                    tabIndex={0}
-                    aria-label={`${activeDecoy.route || 'decoy'} contents`}
-                    className="scroll-thin max-h-[460px] overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-relaxed text-ivory"
-                  >
-                    {activeDecoy.body || 'No body returned for this decoy.'}
-                  </pre>
+                  <CodeView
+                    name={activeDecoy.route || 'decoy'}
+                    text={activeDecoy.body || 'No body returned for this decoy.'}
+                  />
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t px-4 py-2">
                     <span className="flex min-w-0 items-baseline gap-2">
                       <span className="text-[10px] uppercase tracking-wide text-ash-dim">Canary</span>
@@ -524,13 +525,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
                       srLabel={` contents of ${activeFile[0]}`}
                     />
                   </div>
-                  <pre
-                    tabIndex={0}
-                    aria-label={`${activeFile[0]} contents`}
-                    className="scroll-thin max-h-[460px] overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-relaxed text-ivory"
-                  >
-                    {activeFile[1]}
-                  </pre>
+                  <CodeView name={activeFile[0]} text={activeFile[1]} />
                 </>
               ) : (
                 <p className="p-6 text-[13px] text-ash">Nothing to show in this bundle.</p>
@@ -565,6 +560,30 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   )
 }
 
+/** A read-only code panel with a line gutter, like a file in review. */
+function CodeView({ name, text }: { name: string; text: string }) {
+  const lines = text.replace(/\n$/, '').split('\n')
+  return (
+    <div className="scroll-thin flex max-h-[480px] overflow-auto">
+      <div
+        aria-hidden
+        className="select-none border-r border-seam/60 px-3 py-4 text-right font-mono text-[11px] leading-[1.7] text-ash-dim"
+      >
+        {lines.map((_, i) => (
+          <div key={i}>{i + 1}</div>
+        ))}
+      </div>
+      <pre
+        tabIndex={0}
+        aria-label={`${name} contents`}
+        className="min-w-0 flex-1 whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-[1.7] text-ivory"
+      >
+        {text}
+      </pre>
+    </div>
+  )
+}
+
 /** The screen's anchor: what is live, for which rotation, and how it is signed. */
 function BundleStatus({
   bundle,
@@ -574,6 +593,8 @@ function BundleStatus({
   files,
   decoys,
   stats,
+  stale,
+  today,
 }: {
   bundle: MazeBundle
   signed: boolean
@@ -582,6 +603,8 @@ function BundleStatus({
   files: number
   decoys: number
   stats: MazeStats | null
+  stale: boolean
+  today: string
 }) {
   return (
     <section className="border bg-transparent" aria-label="Bundle status">
@@ -590,12 +613,18 @@ function BundleStatus({
           aria-hidden
           className={cn(
             'h-10 w-0.5',
-            signed ? 'bg-verdigris' : blocks > 0 ? 'bg-ember' : 'bg-amber',
+            signed ? (stale ? 'bg-amber' : 'bg-verdigris') : blocks > 0 ? 'bg-ember' : 'bg-amber',
           )}
         />
         <div>
           <div className="text-[13px] font-medium text-ivory">
-            {signed ? 'Signed' : blocks > 0 ? 'Draft blocked' : 'Draft — not signed'}
+            {signed
+              ? stale
+                ? 'Signed — stale'
+                : 'Signed'
+              : blocks > 0
+                ? 'Draft blocked'
+                : 'Draft — not signed'}
           </div>
           <div className="mt-1 font-mono text-[11px] text-ash-dim">
             rotation {bundle.rotation || 'not set'} · v{bundle.v ?? 1}
@@ -627,15 +656,19 @@ function BundleStatus({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t px-6 py-2 text-[10px] uppercase tracking-[0.08em]">
-        <span className="text-verdigris">Honest · every agent</span>
-        <span className="text-ember">Decoy · flagged only</span>
-        <span className="text-ash-dim">Gate · before signing</span>
+      <div className="flex flex-wrap items-center gap-2 border-t px-6 py-2 text-[10px] uppercase tracking-[0.08em]">
+        <span className="border border-verdigris/40 px-2 py-0.5 text-verdigris">
+          Honest · every agent
+        </span>
+        <span className="border border-ember/40 px-2 py-0.5 text-ember">Decoy · flagged only</span>
+        <span className="border border-seam px-2 py-0.5 text-ash-dim">Gate · before signing</span>
       </div>
 
       {signed && (
         <p className="border-t px-6 py-2 text-[11px] leading-snug text-ash">
-          Perimeter serves this to agent sessions; a human session is never served from it.
+          {stale
+            ? `Signed for ${bundle.rotation}; today is ${today}. Perimeter keeps serving the last verified bundle until you sign a new one.`
+            : 'Perimeter serves this to agent sessions; a human session is never served from it.'}
         </p>
       )}
     </section>
@@ -694,7 +727,7 @@ function Counter({ stats }: { stats: MazeStats }) {
   )
 }
 
-/** What a blocked draft looks like: ember, named severity, and no way to approve. */
+/** The sign-off gate: a checklist of what stands between the draft and signing. */
 function LinterPanel({
   problems,
   signed,
@@ -713,86 +746,71 @@ function LinterPanel({
   const blocked = blocks.length > 0
 
   return (
-    <Card className={cn(blocked && 'border-ember/50')}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <CardTitle>Policy linter</CardTitle>
-        {blocked ? (
-          <Badge tone="ember">
-            {blocks.length} block{blocks.length === 1 ? '' : 's'}
-          </Badge>
-        ) : signed ? (
-          <Badge tone="verdigris">signed</Badge>
-        ) : (
-          <Badge tone="ash">not approved</Badge>
-        )}
+    <Card className={cn('p-6', blocked && 'border-ember/50')}>
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle>Sign-off gate</CardTitle>
+        <Badge tone={blocked ? 'ember' : signed ? 'verdigris' : 'ash'}>
+          {blocked ? `${blocks.length} blocking` : signed ? 'signed' : 'ready'}
+        </Badge>
       </div>
 
-      {blocked && (
-        <>
-          <p className="mt-2 text-xs leading-snug text-ember">
-            This draft cannot be approved until{' '}
-            {blocks.length === 1 ? 'this blocking problem is' : `all ${blocks.length} blocking problems are`}{' '}
-            fixed. Nothing has been signed.
-          </p>
-          <ul className="mt-3 space-y-2">
-            {blocks.map((p, i) => (
-              <li
-                key={`block-${i}-${p.rule}`}
-                className="rounded border border-ember/40 bg-void/60 px-3 py-2"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="ember">block</Badge>
-                  {p.field && (
-                    <code className="break-all font-mono text-[11px] text-ivory">{p.field}</code>
-                  )}
-                </div>
-                <p className="mt-1 text-xs leading-snug text-ivory/90">
-                  {p.detail || 'The linter gave no detail for this problem.'}
-                </p>
-                {p.rule && <p className="mt-1 font-mono text-[10px] text-ash">{p.rule}</p>}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <ul className="mt-4 space-y-3">
+        {blocks.map((p, i) => (
+          <li key={`block-${i}-${p.rule}`} className="flex gap-2.5">
+            <span aria-hidden className="mt-0.5 font-mono text-[12px] leading-none text-ember">
+              ✕
+            </span>
+            <div className="min-w-0">
+              <p className="text-[12px] leading-snug text-ivory">
+                {p.detail || 'The linter gave no detail for this problem.'}
+              </p>
+              <p className="mt-0.5 break-all font-mono text-[10px] text-ash-dim">
+                {[p.field, p.rule].filter(Boolean).join(' · ')}
+              </p>
+            </div>
+          </li>
+        ))}
 
-      {warns.length > 0 && (
-        <div className="mt-3">
-          <p className="text-[10px] uppercase tracking-widest text-ash">
-            Warnings · {warns.length}
-          </p>
-          <ul className="mt-1.5 space-y-2">
-            {warns.map((p, i) => (
-              <li
-                key={`warn-${i}-${p.rule}`}
-                className="rounded border border-seam bg-void/50 px-3 py-2"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="ash">warn</Badge>
-                  {p.field && <code className="font-mono text-[11px] text-ivory">{p.field}</code>}
-                </div>
-                <p className="mt-1 text-xs leading-snug text-ash">
-                  {p.detail || 'The linter gave no detail for this warning.'}
-                </p>
-                {p.rule && <p className="mt-1 font-mono text-[10px] text-ash">{p.rule}</p>}
-              </li>
-            ))}
-          </ul>
-          <p className="mt-2 text-[11px] leading-snug text-ash">
-            Warnings do not stop approval. Read them before you sign.
-          </p>
-        </div>
-      )}
+        {warns.map((p, i) => (
+          <li key={`warn-${i}-${p.rule}`} className="flex gap-2.5">
+            <span aria-hidden className="mt-0.5 font-mono text-[12px] leading-none text-amber">
+              !
+            </span>
+            <div className="min-w-0">
+              <p className="text-[12px] leading-snug text-ash">
+                {p.detail || 'The linter gave no detail for this warning.'}
+              </p>
+              <p className="mt-0.5 break-all font-mono text-[10px] text-ash-dim">
+                {[p.field, p.rule].filter(Boolean).join(' · ')}
+              </p>
+            </div>
+          </li>
+        ))}
 
-      {problems.length === 0 && !blocked && (
-        <p className="mt-2 text-sm leading-snug text-ash">
-          {signed
-            ? 'Nothing blocks this signed bundle. The linter ran when it was approved; reading the stored bundle does not re-run it.'
-            : "The linter found nothing to fix in this draft. That is this build's rules passing — not a claim that the app is safe."}
+        {problems.length === 0 && (
+          <li className="flex gap-2.5">
+            <span aria-hidden className="mt-0.5 font-mono text-[12px] leading-none text-verdigris">
+              ✓
+            </span>
+            <div className="min-w-0">
+              <p className="text-[12px] leading-snug text-ivory">No blocking problems</p>
+              <p className="mt-0.5 text-[11px] leading-snug text-ash-dim">
+                {signed
+                  ? 'The linter ran when this bundle was signed. Reading a stored bundle does not re-run it.'
+                  : "The linter ran on this draft. That is this build's rules passing — not a claim that the app is safe."}
+              </p>
+            </div>
+          </li>
+        )}
+      </ul>
+
+      {warns.length > 0 && !blocked && (
+        <p className="mt-3 text-[11px] leading-snug text-ash-dim">
+          Warnings do not stop approval. Read them before you sign.
         </p>
       )}
 
-      <div className="mt-4 pt-3">
+      <div className="mt-5 border-t pt-4">
         <Button
           type="button"
           variant={blockedReason === null ? 'primary' : 'secondary'}
@@ -801,7 +819,7 @@ function LinterPanel({
           disabled={blockedReason !== null || approving}
           aria-describedby={blockedReason ? 'maze-approve-why' : undefined}
         >
-          {approving ? 'Signing…' : signed ? 'Approved' : 'Approve bundle'}
+          {approving ? 'Signing…' : signed ? 'Signed' : 'Approve & sign'}
         </Button>
         {blockedReason && (
           <p id="maze-approve-why" className="mt-2 text-[11px] leading-snug text-ash">
