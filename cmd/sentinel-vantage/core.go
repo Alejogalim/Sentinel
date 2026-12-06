@@ -130,6 +130,45 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		}
 		writeJSON(w, http.StatusCreated, app)
 	})
+	mux.HandleFunc("DELETE /api/apps/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("app id is required"))
+			return
+		}
+		if err := st.DeleteApp(r.Context(), id); err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// PATCH corrects a mistyped app without deleting it. Every field is optional;
+	// omitting one leaves it as it was.
+	mux.HandleFunc("PATCH /api/apps/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, errors.New("app id is required"))
+			return
+		}
+		var body struct {
+			Name *string `json:"name"`
+			Kind *string `json:"kind"`
+			URL  *string `json:"url"`
+			Root *string `json:"root"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, err := st.UpdateApp(r.Context(), id, body.Name, body.Kind, body.Root, body.URL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, app)
+	})
+
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		events.ServeSSE(w, r, bus)
 	})
@@ -392,6 +431,12 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		reports[target.ID] = rep
 		reportsMu.Unlock()
 
+		// Persist so a restart does not lose the scan, and so Lineup/Nightscope
+		// can read history without re-scanning.
+		if err := st.SaveFindings(r.Context(), target.ID, rep.Findings); err != nil {
+			log.Printf("dragnet: saving findings for %s: %v", target.Name, err)
+		}
+
 		// The shell watches this stream; a scan is a score event.
 		bus.Publish(events.Event{
 			TS:      time.Now().UTC(),
@@ -492,7 +537,19 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		rep, ok := reports[id]
 		reportsMu.Unlock()
 		if !ok {
-			writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
+			// After a restart the cache is empty but the scan is not: rebuild the
+			// report from the stored findings.
+			findings, err := st.ListFindings(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			if len(findings) == 0 {
+				writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
+				return
+			}
+			rep = dragnet.Report{Findings: findings, Score: dragnet.Score(findings)}
+			writeJSON(w, http.StatusOK, rep)
 			return
 		}
 		writeJSON(w, http.StatusOK, rep)

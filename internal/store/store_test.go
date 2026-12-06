@@ -22,8 +22,11 @@ func TestOpenMemoryMigrations(t *testing.T) {
 	}
 	defer s.Close()
 
-	if v := userVersion(t, s); v != 1 {
-		t.Fatalf("user_version = %d, want 1", v)
+	// The version is the number of embedded migrations, so adding one must not
+	// require editing this test.
+	want := len(mustMigrationNames(t))
+	if v := userVersion(t, s); v != want {
+		t.Fatalf("user_version = %d, want %d", v, want)
 	}
 }
 
@@ -47,8 +50,8 @@ func TestReopenFileDBIsNoOp(t *testing.T) {
 	}
 	defer s2.Close()
 
-	if v := userVersion(t, s2); v != 1 {
-		t.Fatalf("user_version after reopen = %d, want 1", v)
+	if v, want := userVersion(t, s2), len(mustMigrationNames(t)); v != want {
+		t.Fatalf("user_version after reopen = %d, want %d", v, want)
 	}
 	apps, err := s2.ListApps(context.Background())
 	if err != nil {
@@ -187,4 +190,14 @@ func TestDefaultPathEnv(t *testing.T) {
 	if got := DefaultPath(); got != want {
 		t.Fatalf("DefaultPath = %q, want %q", got, want)
 	}
+}
+
+// mustMigrationNames returns the embedded migration filenames in order.
+func mustMigrationNames(t *testing.T) []string {
+	t.Helper()
+	names, err := migrationNames()
+	if err != nil {
+		t.Fatalf("migrationNames: %v", err)
+	}
+	return names
 }

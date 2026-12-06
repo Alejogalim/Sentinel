@@ -157,14 +157,22 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cfg := g.config()
 	asset := IsAsset(r)
 
+	// Score this request WITHOUT its decoy flag: asking for a decoy is evidence
+	// about the next request, not about whether this one should be served.
+	// Counting it first let a level-1 session escalate itself into a decoy.
 	obs := g.observe(id, Request{
 		T:        now,
 		Path:     r.URL.Path,
 		RawQuery: r.URL.RawQuery,
 		Referer:  r.Header.Get("Referer") != "",
 		Asset:    asset,
-		Decoy:    isDecoy,
+		Decoy:    false,
 	}, HeadlessHints(r.Header), cfg.Thresholds, r.UserAgent())
+
+	// Now record the hit, so later requests see it.
+	if isDecoy {
+		g.markDecoy(id)
+	}
 
 	if g.rec != nil {
 		g.rec.record(id+"@"+strconv.FormatInt(obs.firstSeen.Unix(), 10), obs.feats)
@@ -251,6 +259,21 @@ func (g *Gateway) observe(id string, req Request, headless float64, th Threshold
 		s.LatencyMS = &ms
 	}
 	return observation{risk: risk, level: level, feats: f, reason: reason, increased: increased, firstSeen: s.FirstSeen}
+}
+
+// markDecoy flags the newest request in the session's window as a decoy hit.
+// It runs after the request was scored, so the hit informs the next score
+// rather than the decision it is part of.
+func (g *Gateway) markDecoy(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.sessions[id]
+	if s == nil {
+		return
+	}
+	if n := len(s.win.reqs); n > 0 {
+		s.win.reqs[n-1].Decoy = true
+	}
 }
 
 // evictOldestLocked drops the session with the oldest last_seen; the caller holds g.mu.

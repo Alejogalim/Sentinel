@@ -598,3 +598,30 @@ func TestWritePackage(t *testing.T) {
 		}
 	}
 }
+
+// A session must not earn a decoy by asking for one. The request that probes a
+// decoy route is scored on its own merits; the hit then counts for the next
+// request, where it is genuine evidence of automated probing.
+func TestDecoyDoesNotEarnItselfOnFirstAsk(t *testing.T) {
+	up := testUpstream(t)
+	// B=0.5 with no weights is risk ~0.62 -> level 1: suspicious, but not
+	// enough to be served decoy content yet.
+	g := testGateway(t, testConfig(up.URL), &Model{B: 0.5})
+
+	first := do(g, "GET", "http://gw/api/_v7/ledger-alias")
+	if strings.Contains(first.Body.String(), "stub-canary-1") {
+		t.Fatalf("level-1 session was served a decoy on the request that probed it: %q", first.Body.String())
+	}
+	if g.absorbed != 0 {
+		t.Fatalf("absorbed %d on the probing request, want 0", g.absorbed)
+	}
+
+	// The hit is now recorded, so the next request scores as automated.
+	second := do(g, "GET", "http://gw/api/_v7/ledger-alias")
+	if !strings.Contains(second.Body.String(), "stub-canary-1") {
+		t.Fatalf("recorded decoy hit did not escalate the next request: %q", second.Body.String())
+	}
+	if g.absorbed != 1 {
+		t.Fatalf("absorbed %d after the second request, want 1", g.absorbed)
+	}
+}
