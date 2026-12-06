@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "generated": "2026-12-06T22:46:33Z",
+  "target": "http://127.0.0.1:8091",
+  "accepted": [
+    {
+      "fingerprint": "7538773da82d1b5a48e475b0902a50a01775a00bcedc453dcf5716ac155accde",
+      "title": "API map exposed",
+      "severity": "medium",
+      "reason": "accepted when the baseline was written"
+    },
+    {
+      "fingerprint": "a6be62cbb89540735c9c436ea7add6767c4ca77a0ad3a50acf615b5f21666b98",
+      "title": "No rate limit observed on a public route",
+      "severity": "low",
+      "reason": "accepted when the baseline was written"
+    },
+    {
+      "fingerprint": "d15143ca108f4a3f27c08813df76234602a3a1d5d4104d966433d67cd5ab806c",
+      "title": "Server banner discloses software versions",
+      "severity": "low",
+      "reason": "accepted when the baseline was written"
+    },
+    {
+      "fingerprint": "e9a7b0ad262e4468baf51e31aa8677efb7f8ae38aa59462337ac6fa881a52523",
+      "title": "Missing response hardening headers",
+      "severity": "medium",
+      "reason": "accepted when the baseline was written"
+    },
+    {
+      "fingerprint": "f6663cf70b54cc48eda742b757fd6c10492d106aeb95b9cbc48514fae66e9da6",
+      "title": "Cookie lab_session is missing HttpOnly, Secure, SameSite",
+      "severity": "high",
+      "reason": "accepted when the baseline was written"
+    }
+  ]
+}

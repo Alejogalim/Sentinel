@@ -1,0 +1,308 @@
+package report
+
+import (
+	"fmt"
+	"html"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Alejogalim/sentinel/internal/adversary"
+)
+
+// HTML renders a Vantage report as one self-contained document.
+//
+// Why a file at all: the findings live in the desktop app, and the person who
+// needs to see them is usually not sitting at that machine. A client, a lead, a
+// security team — none of them will install Sentinel to read a report. So the
+// document has to carry everything: no external stylesheet, no font, no script,
+// no image request that would tell a third party the report was opened.
+//
+// The content is evidence-first, the same order the screen uses: what was
+// proven, where, and the fix. Nothing is softened for the reader, and nothing is
+// claimed that the run did not produce.
+
+// Document is the report plus what the document needs to identify itself.
+type Document struct {
+	// AppName is the app the run tested, as the operator named it.
+	AppName string
+	// Report is the run.
+	Report adversary.Report
+	// Generated is when the document was written (the run's finish time by
+	// default, so a report always says when the evidence was taken).
+	Generated time.Time
+}
+
+// Render writes the document. The result is a complete HTML page.
+func Render(doc Document) []byte {
+	rep := doc.Report
+	when := doc.Generated
+	if when.IsZero() {
+		when = rep.Finished
+	}
+	app := strings.TrimSpace(doc.AppName)
+	if app == "" {
+		app = "this app"
+	}
+
+	var b strings.Builder
+	b.Grow(8 << 10)
+
+	b.WriteString("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">")
+	b.WriteString("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+	fmt.Fprintf(&b, "<title>Vantage report — %s</title>\n", html.EscapeString(app))
+	b.WriteString("<style>")
+	b.WriteString(baseCSS)
+	b.WriteString("</style></head><body>")
+
+	// Header: who, what, when. A report with no date is not evidence.
+	b.WriteString("<header><p class=\"kicker\">Sentinel Vantage · Red Team report</p>")
+	fmt.Fprintf(&b, "<h1>%s</h1>", html.EscapeString(app))
+	fmt.Fprintf(&b, "<p class=\"meta\"><span class=\"target\">%s</span> · %s · %s</p>",
+		html.EscapeString(rep.Target), modeName(rep.Mode), when.UTC().Format("2 Jan 2006, 15:04 UTC"))
+	if rep.Session != "" {
+		fmt.Fprintf(&b, "<p class=\"meta session\">Session sent in %s%s</p>",
+			html.EscapeString(rep.Session), rejectedSuffix(rep.SessionRejected))
+	}
+	b.WriteString("</header>\n")
+
+	// The score and the shape of the result, before any detail.
+	critical, high, medium, low := counts(rep.Findings)
+	b.WriteString("<section class=\"summary\">")
+	fmt.Fprintf(&b, "<div class=\"score\"><p>Security score</p><p class=\"n\">%d<span>/100</span></p></div>", rep.Score)
+	b.WriteString("<div class=\"tally\">")
+	fmt.Fprintf(&b, "<p><strong>%d</strong> finding%s proved</p>", len(rep.Findings), plural(len(rep.Findings)))
+	b.WriteString("<ul class=\"sev\">")
+	for _, s := range []struct {
+		n    int
+		name string
+	}{{critical, "critical"}, {high, "high"}, {medium, "medium"}, {low, "low"}} {
+		fmt.Fprintf(&b, "<li class=\"%s\">%d %s</li>", s.name, s.n, s.name)
+	}
+	b.WriteString("</ul>")
+	fmt.Fprintf(&b, "<p class=\"meta\">%d request%s · %s</p>",
+		rep.Requests, plural(rep.Requests), rep.Duration.Round(time.Millisecond))
+	b.WriteString("</div></section>\n")
+
+	if s := strings.TrimSpace(rep.Summary); s != "" {
+		fmt.Fprintf(&b, "<section class=\"plan\"><h2>What to do first</h2><p>%s</p></section>\n", html.EscapeString(s))
+	}
+
+	// Findings, worst first. The engine already sorts; this is a guard for a
+	// report assembled by hand.
+	findings := append([]adversary.Finding{}, rep.Findings...)
+	sort.SliceStable(findings, func(i, j int) bool { return rank(findings[i].Severity) < rank(findings[j].Severity) })
+
+	b.WriteString("<section class=\"findings\"><h2>Findings</h2>")
+	if len(findings) == 0 {
+		b.WriteString("<p class=\"empty\">No weakness was proved. That is a result, not a promise: this run tested a fixed list of checks.</p>")
+	}
+	for _, f := range findings {
+		renderFinding(&b, f)
+	}
+	b.WriteString("</section>\n")
+
+	// The transcript, so a reader can see the work and not only the verdict.
+	if len(rep.Steps) > 0 {
+		b.WriteString("<section class=\"transcript\"><h2>How the run went</h2><ol>")
+		for _, s := range rep.Steps {
+			fmt.Fprintf(&b, "<li><span class=\"agent\">%s</span> <strong>%s</strong>",
+				html.EscapeString(agentName(s.Agent)), html.EscapeString(s.Title))
+			if s.Detail != "" {
+				fmt.Fprintf(&b, "<br><span class=\"detail\">%s</span>", html.EscapeString(s.Detail))
+			}
+			b.WriteString("</li>")
+		}
+		b.WriteString("</ol></section>\n")
+	}
+
+	if len(rep.Notes) > 0 {
+		b.WriteString("<section class=\"notes\"><h2>Notes</h2><ul>")
+		for _, n := range rep.Notes {
+			fmt.Fprintf(&b, "<li>%s</li>", html.EscapeString(n))
+		}
+		b.WriteString("</ul></section>\n")
+	}
+
+	b.WriteString("<footer><p>Generated by Sentinel Vantage. Every finding above was proved by a ")
+	fmt.Fprintf(&b, "request this run made; the evidence is quoted as it came back. Target: %s.</p>",
+		html.EscapeString(rep.Target))
+	b.WriteString("<p class=\"rule\">Authorized testing only: this run was aimed at an app the operator owns or is permitted to test.</p></footer>\n")
+	b.WriteString("</body></html>\n")
+
+	return []byte(b.String())
+}
+
+// renderFinding writes one finding as its own block.
+func renderFinding(b *strings.Builder, f adversary.Finding) {
+	fmt.Fprintf(b, "<article class=\"finding %s\">", html.EscapeString(string(f.Severity)))
+	fmt.Fprintf(b, "<h3><span class=\"badge %s\">%s</span> %s</h3>",
+		html.EscapeString(string(f.Severity)), html.EscapeString(strings.ToUpper(string(f.Severity))),
+		html.EscapeString(f.Title))
+
+	meta := []string{html.EscapeString(string(f.Category))}
+	if f.CWE != "" {
+		meta = append(meta, html.EscapeString(f.CWE))
+	}
+	meta = append(meta, html.EscapeString(f.Confidence))
+	if f.ID != "" {
+		meta = append(meta, html.EscapeString(f.ID))
+	}
+	fmt.Fprintf(b, "<p class=\"meta\">%s</p>", strings.Join(meta, " · "))
+
+	if loc := locationText(f.Location); loc != "" {
+		fmt.Fprintf(b, "<p class=\"where\"><code>%s</code></p>", html.EscapeString(loc))
+	}
+	if f.Evidence != "" {
+		fmt.Fprintf(b, "<h4>Evidence</h4><pre class=\"evidence\">%s</pre>", html.EscapeString(f.Evidence))
+	}
+	if f.Impact != "" {
+		fmt.Fprintf(b, "<h4>Why it matters</h4><p>%s</p>", html.EscapeString(f.Impact))
+	}
+	if f.Fix != "" {
+		fmt.Fprintf(b, "<h4>The fix</h4><p>%s</p>", html.EscapeString(f.Fix))
+	}
+	if f.Autofix {
+		b.WriteString("<p class=\"autofix\">Vantage can apply this from the app's source folder.</p>")
+	}
+	b.WriteString("</article>\n")
+}
+
+// locationText is the same shape the screen and the store use.
+func locationText(l adversary.Location) string {
+	switch {
+	case strings.TrimSpace(l.URL) != "" && l.Param != "":
+		return l.URL + " [" + l.Param + "]"
+	case strings.TrimSpace(l.URL) != "":
+		return l.URL
+	case strings.TrimSpace(l.File) != "" && l.Line > 0:
+		return l.File + ":" + strconv.Itoa(l.Line)
+	default:
+		return l.File
+	}
+}
+
+// modeName says what the run did in the report's own vocabulary.
+func modeName(mode string) string {
+	switch mode {
+	case "deep":
+		return "Exploit run"
+	case "intrusive":
+		return "Breach run"
+	default:
+		return "Recon run"
+	}
+}
+
+// agentName maps the wire's agent id to the name the product uses.
+func agentName(a string) string {
+	switch a {
+	case "recon":
+		return "Scout"
+	case "surface":
+		return "Profiler"
+	case "probe":
+		return "Prober"
+	case "static":
+		return "Cartographer"
+	case "exploit":
+		return "Exploiter"
+	case "judge":
+		return "Judge"
+	case "done":
+		return "Done"
+	}
+	return a
+}
+
+func rejectedSuffix(rejected bool) string {
+	if rejected {
+		return " — the app refused it, so this run saw the logged-out app"
+	}
+	return ""
+}
+
+// counts tallies the severities.
+func counts(fs []adversary.Finding) (critical, high, medium, low int) {
+	for _, f := range fs {
+		switch f.Severity {
+		case adversary.Critical:
+			critical++
+		case adversary.High:
+			high++
+		case adversary.Medium:
+			medium++
+		default:
+			low++
+		}
+	}
+	return
+}
+
+// rank orders severities worst first.
+func rank(s adversary.Severity) int {
+	switch s {
+	case adversary.Critical:
+		return 0
+	case adversary.High:
+		return 1
+	case adversary.Medium:
+		return 2
+	}
+	return 3
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// baseCSS is inline because the document must work from a mail attachment or a
+// USB stick, with no network and no side channel. It is deliberately small.
+const baseCSS = `:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;padding:2.5rem 1.25rem 4rem;background:#0a0908;color:#e8e3d9;
+ font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+header,section,footer{max-width:52rem;margin:0 auto 2.5rem}
+.kicker{margin:0 0 .35rem;font-size:.7rem;letter-spacing:.18em;text-transform:uppercase;color:#8d8577}
+h1{margin:0 0 .75rem;font-size:2rem;line-height:1.2;letter-spacing:-.02em}
+h2{font-size:.78rem;letter-spacing:.16em;text-transform:uppercase;color:#8d8577;margin:0 0 1rem;
+ border-bottom:1px solid #26221d;padding-bottom:.6rem}
+h3{margin:0 0 .4rem;font-size:1.05rem;line-height:1.35}
+h4{margin:1.1rem 0 .3rem;font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;color:#8d8577}
+p{margin:.35rem 0}
+.meta{font-size:.8rem;color:#8d8577}
+.target{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#c9c1b2}
+.summary{display:flex;gap:2.5rem;flex-wrap:wrap;align-items:flex-start;
+ border:1px solid #26221d;border-radius:10px;padding:1.25rem}
+.score p:first-child{margin:0;font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;color:#8d8577}
+.score .n{margin:0;font-size:2.6rem;line-height:1;font-weight:600;color:#e0a33b}
+.score .n span{font-size:1rem;color:#8d8577;font-weight:400}
+.tally{flex:1;min-width:12rem}
+.sev{display:flex;gap:.4rem;flex-wrap:wrap;list-style:none;margin:.6rem 0 0;padding:0;font-size:.75rem}
+.sev li{border:1px solid #26221d;border-radius:99px;padding:.1rem .55rem}
+.sev .critical,.sev .high{color:#e0563b;border-color:#5b2419}
+.sev .medium{color:#e0a33b}
+.plan p{white-space:pre-wrap}
+.finding{border:1px solid #26221d;border-radius:10px;padding:1.1rem 1.25rem;margin:0 0 1rem}
+.badge{font-size:.66rem;letter-spacing:.1em;padding:.12rem .5rem;border-radius:4px;border:1px solid #26221d;vertical-align:.1em}
+.finding.critical .badge,.finding.high .badge{color:#e0563b;border-color:#5b2419}
+.finding.medium .badge{color:#e0a33b}
+.finding.low .badge{color:#9fc4b0}
+.where code,.evidence{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.where code{font-size:.78rem;color:#c9c1b2;word-break:break-all}
+.evidence{white-space:pre-wrap;word-break:break-word;font-size:.8rem;background:#12100e;
+ border:1px solid #26221d;border-radius:6px;padding:.7rem .8rem;margin:.3rem 0;color:#d8d0c2}
+.autofix{font-size:.78rem;color:#7fb99a}
+.transcript ol,.notes ul{margin:0;padding-left:1.1rem;font-size:.84rem;color:#c9c1b2}
+.transcript li,.notes li{margin:.45rem 0}
+.agent{font-size:.66rem;letter-spacing:.1em;text-transform:uppercase;color:#8d8577}
+.detail{color:#8d8577}
+.empty{color:#8d8577}
+footer{border-top:1px solid #26221d;padding-top:1rem;font-size:.78rem;color:#8d8577}
+footer .rule{margin-top:.6rem}
+@media print{body{background:#fff;color:#111}.evidence{background:#f6f4f0}}
+`

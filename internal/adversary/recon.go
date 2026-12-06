@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,11 @@ const (
 	userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
 		"Chrome/131.0.0.0 Safari/537.36 SentinelVantage/0.1"
 )
+
+// inSendKey marks a request send() already charged, so the shared transport does
+// not charge it twice. It travels on the request, because a parallel scan has
+// several in flight at once.
+type inSendKey struct{}
 
 // roundTripFunc adapts a function to http.RoundTripper.
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -49,6 +55,18 @@ type sim struct {
 	raw    *http.Client // does not: a redirect is an observation
 
 	requests int
+	// reqMu guards requests: a parallel scan charges its requests from several
+	// goroutines, and the budget must still be exact.
+	reqMu sync.Mutex
+
+	// depth is the mode of the stage currently running: 0 standard, 1 deep,
+	// 2 intrusive. add() stamps it on every finding the stage emits.
+	depth int
+
+	// sessionRejected records that the app refused the supplied credential, so
+	// the report can say the run saw the logged-out app instead of implying it
+	// tested the authenticated one.
+	sessionRejected bool
 
 	rootStatus int
 	rootHeader http.Header
@@ -65,9 +83,6 @@ type sim struct {
 	protected  map[string]int     // route -> 401/403 status seen while sampling
 
 	openapiPOST []string // documented create collections that also document a delete
-
-	// inSend marks the requests send() itself is issuing, which it counts.
-	inSend bool
 
 	// followRequests counts requests the run's shared client made outside
 	// send() (the static agent's), so the budget covers them too.
@@ -114,15 +129,18 @@ func newSim(t Target, opts Options) *sim {
 	// A round-tripper that charges every request to the budget, so a client
 	// handed to another package (Dragnet) cannot spend past it.
 	s.follow.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if s.requests >= s.max {
-			return nil, errBudget
-		}
 		// send() counts its own requests before calling Do; anything else on
-		// this client (Dragnet's scanner) is charged here.
-		if !s.inSend {
-			s.requests++
-			s.followRequests++
+		// this client (Dragnet's scanner) is charged here, through the same
+		// counter, so a parallel scan cannot overspend.
+		if req.Context().Value(inSendKey{}) == nil {
+			if !s.charge() {
+				return nil, errBudget
+			}
 		}
+		// Dragnet builds its own requests, so the session is applied here for
+		// anything that did not come through send(). A request that already set
+		// the header keeps it.
+		s.opts.Auth.applyIfAbsent(req)
 		return http.DefaultTransport.RoundTrip(req)
 	})
 	s.follow.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -160,7 +178,14 @@ func (s *sim) step(agent, title, detail string, findings int) {
 func (s *sim) note(n string) { s.notes = append(s.notes, n) }
 
 // add appends a finding and returns it so a caller can adjust one field.
-func (s *sim) add(f Finding) { s.findings = append(s.findings, f) }
+func (s *sim) add(f Finding) {
+	// Stamp the stage's depth before the finding leaves the stage: it is how the
+	// store knows a later, shallower run could not have looked for it.
+	if f.Depth == 0 && s.depth > 0 {
+		f.Depth = s.depth
+	}
+	s.findings = append(s.findings, f)
+}
 
 // fetch performs one bounded GET with the given client. Every request the
 // simulation makes goes through send, so the budget is exact.
@@ -168,13 +193,32 @@ func (s *sim) fetch(ctx context.Context, c *http.Client, method, target string, 
 	return s.send(ctx, c, method, target, "", nil, hdr)
 }
 
+// charge takes one request from the budget. It answers false when the budget is
+// spent. The counter is shared: the parallel scans charge from several
+// goroutines, and the budget has to stay exact anyway.
+func (s *sim) charge() bool {
+	s.reqMu.Lock()
+	defer s.reqMu.Unlock()
+	if s.requests >= s.max {
+		return false
+	}
+	s.requests++
+	return true
+}
+
+// spent reports the count so far, for the report and for a stop decision.
+func (s *sim) spent() int {
+	s.reqMu.Lock()
+	defer s.reqMu.Unlock()
+	return s.requests
+}
+
 // send is the one place a request is built: it applies the budget, the UA, an
 // optional Host override (deep mode's host-header check) and a body.
 func (s *sim) send(ctx context.Context, c *http.Client, method, target, host string, body io.Reader, hdr map[string]string) (int, http.Header, []byte, error) {
-	if s.requests >= s.max {
+	if !s.charge() {
 		return 0, nil, nil, errBudget
 	}
-	s.requests++
 
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
@@ -182,6 +226,10 @@ func (s *sim) send(ctx context.Context, c *http.Client, method, target, host str
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+	// The session goes on before the caller's headers, so a check that sets its
+	// own Cookie (the CSRF probe does) replaces it deliberately rather than by
+	// accident.
+	s.opts.Auth.Apply(req)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -189,11 +237,12 @@ func (s *sim) send(ctx context.Context, c *http.Client, method, target, host str
 		req.Host = host
 	}
 	// The transport charges anything it does not recognise as send()'s own
-	// request; this flag is that recognition, and it is only read on this
-	// goroutine.
-	s.inSend = c == s.follow
+	// request; this context value is that recognition. It is per-request rather
+	// than a field, because a parallel scan runs several requests at once.
+	if c == s.follow {
+		req = req.WithContext(context.WithValue(req.Context(), inSendKey{}, true))
+	}
 	res, err := c.Do(req)
-	s.inSend = false
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -341,6 +390,21 @@ func (s *sim) recon(ctx context.Context) {
 	s.pageBodies[s.target.URL] = body
 	s.step("recon", "Reached the target",
 		fmt.Sprintf("GET %s → %d, %d bytes", s.target.URL, status, len(body)), 0)
+
+	// A session that the app does not accept is worse than no session: every
+	// later check would report the login page as if it were the app. Say so once,
+	// loudly, and keep going — the public surface is still worth testing.
+	if name := s.opts.Auth.Describe(); name != "" {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			s.sessionRejected = true
+			s.note(fmt.Sprintf("session: the app answered %d on %s with the %s you supplied. "+
+				"The checks below see the logged-out app: an expired session, a wrong slot, or a "+
+				"route that refuses every credential.", status, s.target.URL, name))
+			s.step("recon", "Session refused", fmt.Sprintf("GET %s → %d with a %s", s.target.URL, status, name), 0)
+		} else {
+			s.step("recon", "Session sent", fmt.Sprintf("every request carries the %s you supplied", name), 0)
+		}
+	}
 
 	s.endpoint(s.target.URL, nil)
 

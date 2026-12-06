@@ -3,12 +3,17 @@ import {
   api,
   type VantageCategory,
   type VantageFinding,
+  type VantageAuthMeta,
+  type VantageFindingRow,
+  type VantageOwnership,
   type VantageFix,
   type VantageFixResult,
   type VantageReport,
   type VantageRunSummary,
   type VantageSeverity,
+  type VantageStatus,
   type VantageStep,
+  type VantageVerifyResult,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
@@ -63,14 +68,63 @@ const severityLabel: Record<VantageSeverity, string> = {
   low: 'Low',
 }
 
+// The agents that attack are the Red Team. The wire still says recon/surface/…
+// (tests and the report contract use those), so the names live here, where a
+// person reads them.
 const agentLabel: Record<string, string> = {
-  recon: 'Recon',
-  surface: 'Surface',
-  probe: 'Probe',
-  static: 'Static',
-  exploit: 'Exploit',
+  recon: 'Scout',
+  surface: 'Profiler',
+  probe: 'Prober',
+  static: 'Cartographer',
+  exploit: 'Exploiter',
   judge: 'Judge',
   done: 'Done',
+}
+
+/** One clause for the live announcement: "3 new, 1 fixed." */
+function diffSentence(diff: VantageStatus['diff'] | undefined) {
+  if (!diff) return ''
+  const parts: string[] = []
+  if (diff.new) parts.push(`${diff.new} new`)
+  if (diff.fixed) parts.push(`${diff.fixed} fixed`)
+  if (diff.reopened) parts.push(`${diff.reopened} reopened`)
+  return parts.length > 0 ? ` ${parts.join(', ')}.` : ' Nothing changed.'
+}
+
+/** What this run changed, said once, above the summary. */
+function DiffLine({ diff }: { diff: NonNullable<VantageStatus['diff']> }) {
+  const quiet = diff.new === 0 && diff.fixed === 0 && diff.reopened === 0
+  return (
+    <p className="mt-4 flex flex-wrap items-center gap-2 border-t border-seam pt-4 text-xs text-ash">
+      <span className="uppercase tracking-widest">Since the last run</span>
+      {quiet ? (
+        <span>nothing new, nothing closed</span>
+      ) : (
+        <>
+          {diff.new > 0 && <Badge tone="gold">{diff.new} new</Badge>}
+          {diff.reopened > 0 && <Badge tone="ember">{diff.reopened} reopened</Badge>}
+          {diff.fixed > 0 && <Badge tone="verdigris">{diff.fixed} fixed</Badge>}
+          {diff.open > 0 && <span>{diff.open} still open</span>}
+        </>
+      )}
+    </p>
+  )
+}
+
+/** How a row's life reads on the card. Only what this run observed. */
+const statusLabel: Record<string, { text: string; tone: 'gold' | 'verdigris' | 'ember' | 'ash' }> = {
+  new: { text: 'new this run', tone: 'gold' },
+  reopened: { text: 'back again', tone: 'ember' },
+  acknowledged: { text: 'known', tone: 'ash' },
+  false_positive: { text: 'false positive', tone: 'ash' },
+  fixed: { text: 'fixed', tone: 'verdigris' },
+}
+
+/** What each mode does, said as the attacker would. */
+const modeLabel: Record<string, string> = {
+  standard: 'Recon — what the app volunteers',
+  deep: 'Exploit — what an attacker can prove',
+  intrusive: 'Breach — what a copier can change',
 }
 
 function scoreTone(score: number) {
@@ -146,11 +200,15 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   /** A finished run whose report could not be stored: a warning, not a failure. */
   const [warning, setWarning] = useState<string | null>(null)
   const [history, setHistory] = useState<VantageRunSummary[]>([])
+  /** What this run changed: new, still open, proved gone. */
+  const [diff, setDiff] = useState<VantageStatus['diff'] | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const [consent, setConsent] = useState(true)
   const [aiOn, setAiOn] = useState(false)
   const [deep, setDeep] = useState(false)
   const [intrusive, setIntrusive] = useState(false)
+  /** Load the app in a real browser: the only way to see a single-page app. */
+  const [browser, setBrowser] = useState(false)
   const [fixOpen, setFixOpen] = useState(false)
 
   const ai = useAIStatus(status)
@@ -170,6 +228,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setError(null)
     setWarning(null)
     setHistory([])
+    setDiff(null)
   }, [selected])
 
   // A public target starts un-authorized: the box is the operator's word.
@@ -216,13 +275,14 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
         setSteps(st.steps)
         if (st.status !== 'running') {
           setRunning(false)
+          setDiff(st.diff ?? null)
           if (st.report) setReport(st.report)
           // A run whose report exists is complete; a failed save is a warning.
           if (st.error && !st.report) setError(st.error)
           else setWarning(st.warning ?? null)
           setAnnouncement(
             st.report
-              ? `Simulation complete: ${st.report.findings.length} finding(s), score ${st.report.score} out of 100.`
+              ? `Simulation complete: ${st.report.findings.length} finding(s), score ${st.report.score} out of 100.${diffSentence(st.diff)}`
               : 'The simulation stopped.',
           )
           void loadHistory()
@@ -248,13 +308,15 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setReport(null)
     setSteps([])
     setRunId(null)
+    setDiff(null)
     setAnnouncement('Simulation started. The agents are working.')
     try {
-      const st = await api.vantageRun(selected, { ai: aiOn, consent, deep, intrusive })
+      const st = await api.vantageRun(selected, { ai: aiOn, consent, deep, intrusive, browser })
       setRunId(st.id)
       setSteps(st.steps)
       if (st.status !== 'running' && st.report) {
         setReport(st.report)
+        setDiff(st.diff ?? null)
         setRunning(false)
       }
     } catch (e) {
@@ -269,10 +331,12 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setRunId(null)
     setSteps([])
     setReport(null)
+    setDiff(null)
     try {
       const st = await api.vantageStatus(String(id))
       setSteps(st.steps)
       setReport(st.report ?? null)
+      setDiff(st.diff ?? null)
       setRunId(st.id)
     } catch (e) {
       setError(messageOf(e))
@@ -289,11 +353,10 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Vantage</h1>
-          <p className="mt-1 max-w-2xl text-sm text-ash">
-            An authorized attacker&rsquo;s view of your app. Agents map it, probe it, and hand back
-            every weakness they can prove — with the fix, and a button that applies the ones your
-            source folder can take.
+          <p className="max-w-2xl text-sm text-ash">
+            Your own red team, on call. Six agents map the app, probe it, and hand back every
+            weakness they can prove — with the fix, and a button that applies the ones your source
+            folder can take.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -305,7 +368,20 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
               disabled={running || !consent}
               onChange={(e) => setDeep(e.target.checked)}
             />
-            Deep attack
+            Exploit
+          </label>
+          <label
+            className="flex items-center gap-1.5 text-xs text-ash"
+            title="Load the app in headless Chromium and test the endpoints its own code calls. A single-page app has no other surface to see."
+          >
+            <input
+              type="checkbox"
+              className="accent-gold"
+              checked={browser}
+              disabled={running}
+              onChange={(e) => setBrowser(e.target.checked)}
+            />
+            Run in browser
           </label>
           <label className="flex items-center gap-1.5 text-xs text-ash">
             <input
@@ -315,7 +391,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
               disabled={running || !deep || !consent}
               onChange={(e) => setIntrusive(e.target.checked)}
             />
-            Controlled writes
+            Breach
           </label>
           {ai.state === 'ready' && ai.ai.configured && (
             <label className="flex items-center gap-1.5 text-xs text-ash">
@@ -334,7 +410,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
             onClick={() => void start()}
             disabled={status !== 'online' || selected === null || running}
           >
-            {running ? 'Attacking…' : 'Run simulation'}
+            {running ? 'Working…' : 'Send the red team'}
           </Button>
         </div>
       </div>
@@ -355,6 +431,10 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
       {apps.length > 0 && (
         <>
+          <SessionPanel app={app ?? null} status={status} onRunWithSession={running} />
+
+          <OwnershipPanel app={app ?? null} status={status} />
+
           <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="App to test">
             {apps.map((a) => (
               <button
@@ -513,8 +593,11 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
           {report && (
             <ReportView
               report={report}
+              appId={selected ?? 0}
+              runId={runId}
               canPatch={canPatch}
               autofixable={autofixable}
+              diff={diff}
               hasRoot={Boolean(app?.root)}
               onFixAll={() => setFixOpen(true)}
             />
@@ -564,16 +647,312 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   )
 }
 
+/**
+ * SessionPanel is the credential a run sends when the app is behind a login.
+ *
+ * It is a panel and not a field because the value must never come back: the
+ * core answers "this app has a session" and "in which header", and the only
+ * thing this can do with a value is send a new one or forget the old one.
+ */
+function SessionPanel({
+  app,
+  status,
+  onRunWithSession,
+}: {
+  app: AppView | null
+  status: CoreStatus
+  onRunWithSession: boolean
+}) {
+  const [hasAuth, setHasAuth] = useState(false)
+  const [meta, setMeta] = useState<VantageAuthMeta[]>([])
+  const [backend, setBackend] = useState('')
+  const [available, setAvailable] = useState(true)
+  const [reason, setReason] = useState('')
+  const [slot, setSlot] = useState<'cookie' | 'bearer'>('cookie')
+  const [value, setValue] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [note, setNote] = useState('')
+  const [open, setOpen] = useState(false)
+
+  const load = useCallback(async () => {
+    if (!app || status !== 'online') {
+      setHasAuth(false)
+      setMeta([])
+      return
+    }
+    try {
+      const view = await api.vantageAuthFor(app.id)
+      setHasAuth(view.hasAuth)
+      setMeta(view.slots ?? [])
+      setBackend(view.backend ?? '')
+      setAvailable(true)
+    } catch (e) {
+      // A core older than the route, or a machine with no vault: the panel just
+      // does not offer what it cannot do.
+      setAvailable(false)
+      setReason(messageOf(e))
+      setHasAuth(false)
+      setMeta([])
+    }
+  }, [app, status])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function save() {
+    if (!app || busy) return
+    setBusy(true)
+    setError(null)
+    setNote('')
+    try {
+      await api.vantageSetAuth(app.id, { slot, value })
+      setValue('')
+      setNote(slot === 'cookie' ? 'Cookie saved on this machine.' : 'Bearer token saved on this machine.')
+      await load()
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function forget() {
+    if (!app || busy) return
+    setBusy(true)
+    setError(null)
+    setNote('')
+    try {
+      await api.vantageClearAuth(app.id)
+      setNote('Session forgotten. Runs are anonymous again.')
+      await load()
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!app || !available) return null
+
+  return (
+    <Card className="mb-4">
+      <CardHeader>
+        <CardTitle>Session</CardTitle>
+        <Badge tone={hasAuth ? 'verdigris' : 'ash'}>{hasAuth ? 'signed in' : 'anonymous'}</Badge>
+      </CardHeader>
+
+      <p className="mt-1 text-xs leading-snug text-ash">
+        {hasAuth
+          ? 'Every run of this app sends this credential, so the checks reach what is behind the login. The value stays in your OS keyring and never comes back to this screen.'
+          : 'An app with a login is only tested from the front door. Add the session your own browser has, and the run reaches the pages behind it.'}
+      </p>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-ash">
+        {meta.map((m) => (
+          <Badge key={m.slot} tone="gold">
+            {m.slot} · {m.header ?? (m.slot === 'bearer' ? 'Authorization' : 'Cookie')}
+            {m.updatedAt ? ` · set ${when(m.updatedAt)}` : ''}
+          </Badge>
+        ))}
+        {backend && <span>stored in the {backend === 'keyring' ? 'OS keyring' : 'vault file (0600)'}</span>}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <label className="flex items-center gap-1.5 text-xs text-ash">
+          <span className="uppercase tracking-widest">In</span>
+          <select
+            className="rounded border border-seam bg-basalt px-2 py-1 text-xs text-ivory"
+            value={slot}
+            disabled={busy || onRunWithSession}
+            onChange={(e) => setSlot(e.target.value as 'cookie' | 'bearer')}
+          >
+            <option value="cookie">Cookie</option>
+            <option value="bearer">Authorization: Bearer</option>
+          </select>
+        </label>
+        <label className="min-w-0 flex-1">
+          <span className="sr-only">
+            {slot === 'cookie' ? 'Cookie header value' : 'Bearer token'}
+          </span>
+          <input
+            type={open || slot === 'bearer' ? 'text' : 'password'}
+            className="w-full rounded border border-seam bg-basalt px-2 py-1 font-mono text-xs text-ivory"
+            placeholder={slot === 'cookie' ? 'sid=…' : 'Bearer …'}
+            value={value}
+            disabled={busy || onRunWithSession}
+            autoComplete="off"
+            onChange={(e) => setValue(e.target.value)}
+          />
+        </label>
+        <Button variant="secondary" size="sm" onClick={() => void save()} disabled={busy || !value.trim()} loading={busy}>
+          Save
+        </Button>
+        {hasAuth && (
+          <Button variant="ghost" size="sm" onClick={() => void forget()} disabled={busy} loading={busy}>
+            Forget
+          </Button>
+        )}
+        <button
+          type="button"
+          className="text-[11px] text-ash underline-offset-2 hover:text-ivory hover:underline"
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? 'hide value' : 'show value'}
+        </button>
+      </div>
+
+      {error && <p className="mt-2 text-xs text-ember">{error}</p>}
+      {note && <p className="mt-2 text-xs text-verdigris">{note}</p>}
+      {!available && reason && <p className="mt-2 text-xs text-ash">{reason}</p>}
+    </Card>
+  )
+}
+
+/**
+ * OwnershipPanel is the proof that a public target is the operator's.
+ *
+ * A loopback or private address needs nothing: reaching it already means being
+ * on that machine. A public one needs a token published where only its owner
+ * can write, and until the proof is found a run is refused — which is the whole
+ * point, because "I promise it's mine" is what a stranger would say too.
+ */
+function OwnershipPanel({ app, status }: { app: AppView | null; status: CoreStatus }) {
+  const [view, setView] = useState<VantageOwnership | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState('')
+
+  const load = useCallback(async () => {
+    if (!app || status !== 'online') {
+      setView(null)
+      return
+    }
+    try {
+      setView(await api.vantageOwnership(app.id))
+      setError(null)
+    } catch (e) {
+      setView(null)
+      setError(messageOf(e))
+    }
+  }, [app, status])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function mint() {
+    if (!app || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      setView(await api.vantageMintOwnership(app.id))
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function copy(text: string, what: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(what)
+      window.setTimeout(() => setCopied(''), 1500)
+    } catch {
+      setError('the clipboard is not available; select the text and copy it')
+    }
+  }
+
+  // A private target needs no proof, so there is nothing to show and nothing to
+  // explain: the panel stays out of the way.
+  if (!view || view.needsProof === false) return null
+
+  return (
+    <Card className="mb-4">
+      <CardHeader>
+        <CardTitle>Ownership</CardTitle>
+        <Badge tone={view.verified ? 'verdigris' : 'ember'}>
+          {view.verified ? 'proved' : 'not proved'}
+        </Badge>
+      </CardHeader>
+
+      <p className="mt-1 text-xs leading-snug text-ash">
+        {view.verified
+          ? view.reason
+          : 'A public address has to prove it is yours before a run will touch it. Publish the token below, then check again — the same proof Google Search Console asks for.'}
+      </p>
+
+      {!view.verified && view.token && (
+        <>
+          <div className="mt-3 space-y-2 text-xs">
+            <div className="rounded border border-seam bg-basalt px-3 py-2">
+              <p className="text-[10px] uppercase tracking-widest text-ash">Token</p>
+              <p className="mt-0.5 flex items-center gap-2 font-mono text-ivory">
+                <span className="break-all">{view.token}</span>
+                <button
+                  type="button"
+                  className="shrink-0 text-[11px] text-gold underline-offset-2 hover:underline"
+                  onClick={() => void copy(view.token!, 'token')}
+                >
+                  {copied === 'token' ? 'copied' : 'copy'}
+                </button>
+              </p>
+            </div>
+            <div className="rounded border border-seam bg-basalt px-3 py-2">
+              <p className="text-[10px] uppercase tracking-widest text-ash">
+                File · {view.filePath}
+              </p>
+              <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-ivory/85">{view.fileBody}</pre>
+            </div>
+            <div className="rounded border border-seam bg-basalt px-3 py-2">
+              <p className="text-[10px] uppercase tracking-widest text-ash">
+                or DNS · TXT {view.dnsName}
+              </p>
+              <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-ivory/85">{view.dnsValue}</pre>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => void load()} disabled={busy}>
+              Check the proof
+            </Button>
+            {view.reason && !view.verified && <p className="text-xs text-ash">{view.reason}</p>}
+          </div>
+        </>
+      )}
+
+      {!view.verified && !view.token && (
+        <div className="mt-3">
+          <Button variant="secondary" size="sm" onClick={() => void mint()} loading={busy}>
+            Create the token
+          </Button>
+        </div>
+      )}
+
+      {error && <p className="mt-2 text-xs text-ember">{error}</p>}
+    </Card>
+  )
+}
+
 function ReportView({
   report,
+  appId,
+  runId,
   canPatch,
   autofixable,
+  diff,
   hasRoot,
   onFixAll,
 }: {
   report: VantageReport
+  appId: number
+  /** The live id, so the report link reaches the run's own document. */
+  runId: string | null
   canPatch: boolean
   autofixable: number
+  diff: VantageStatus['diff'] | null
   hasRoot: boolean
   onFixAll: () => void
 }) {
@@ -607,17 +986,28 @@ function ReportView({
               {report.requests} request{report.requests === 1 ? '' : 's'} · {duration(report.duration / 1e6)}
             </p>
             <p className="mt-0.5">
-              {report.mode === 'intrusive'
-                ? 'intrusive attack'
-                : report.mode === 'deep'
-                  ? 'deep attack'
-                  : 'standard'}{' '}
+              {modeLabel[report.mode ?? 'standard'] ?? report.mode}{' '}
               ·{' '}
               {report.kind === 'url+folder' ? 'live app + source' : report.kind}
             </p>
+            {report.session && (
+              <p className="mt-0.5">
+                session sent in {report.session}
+                {report.sessionRejected ? ' — refused' : ''}
+              </p>
+            )}
             {report.model && <p className="mt-0.5">plan by {report.model}</p>}
           </div>
         </div>
+
+        {report.sessionRejected && (
+        <p className="mt-4 border border-ember/40 px-3 py-2 text-xs leading-snug text-ember">
+          The app answered 401/403 to the {report.session} you supplied, so this run tested the
+          logged-out app. The session may have expired, or it may belong to the other slot.
+        </p>
+      )}
+
+      {diff && <DiffLine diff={diff} />}
 
         <p className="mt-4 border-t border-seam pt-4 text-sm leading-relaxed text-ivory/85">
           {report.summary}
@@ -627,6 +1017,15 @@ function ReportView({
           <Button variant="primary" onClick={onFixAll} disabled={!canPatch}>
             Fix all{autofixable ? ` ${autofixable}` : ''}
           </Button>
+          {runId && appId > 0 && (
+            <a
+              className="btn-fill inline-flex h-9 items-center rounded border border-seam px-4 text-xs text-ivory [--btn-fill:color-mix(in_oklab,var(--color-gold)_14%,transparent)]"
+              href={api.vantageReportUrl(appId, runId)}
+              download
+            >
+              Download report
+            </a>
+          )}
           <p className="text-xs text-ash">
             {!hasRoot
               ? 'This app has no source folder, so Vantage can only explain the fixes. Add the folder to patch it.'
@@ -651,6 +1050,8 @@ function ReportView({
         <FindingCard key={f.id} finding={f} />
       ))}
 
+      <FindingsHistory appId={appId} reportVersion={report.finished} />
+
       {report.notes && report.notes.length > 0 && (
         <Card>
           <CardHeader>
@@ -666,6 +1067,216 @@ function ReportView({
         </Card>
       )}
     </div>
+  )
+}
+
+/** The filters on the lifetime list, in the order an operator triages. */
+const historyFilters = [
+  { key: 'open', label: 'Open' },
+  { key: 'fixed', label: 'Fixed' },
+  { key: 'false_positive', label: 'Set aside' },
+  { key: '', label: 'All' },
+] as const
+
+/**
+ * FindingsHistory is the app's weaknesses over time, not one run's snapshot:
+ * the same row survives a rescan, keeps the operator's decision, and says when
+ * it was first and last proved. This is what a fix is confirmed against.
+ */
+function FindingsHistory({ appId, reportVersion }: { appId: number; reportVersion: string }) {
+  const [filter, setFilter] = useState<string>('open')
+  const [rows, setRows] = useState<VantageFindingRow[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<number | null>(null)
+  const [verifying, setVerifying] = useState(false)
+  const [verified, setVerified] = useState<VantageVerifyResult | null>(null)
+  const [verifyError, setVerifyError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    if (!appId) return
+    setLoading(true)
+    try {
+      setRows(await api.vantageFindings(appId, filter))
+      setError(null)
+    } catch (e) {
+      // A core older than the route has no lifetime list; the report still works.
+      setRows([])
+      setError(messageOf(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [appId, filter])
+
+  useEffect(() => {
+    void load()
+  }, [load, reportVersion])
+
+  // Verify re-runs the checks behind every open finding and answers which fixes
+  // hold. It is the loop the product was missing: "I fixed it" becomes "Vantage
+  // proves it".
+  async function verify() {
+    if (verifying) return
+    setVerifying(true)
+    setVerifyError(null)
+    setVerified(null)
+    try {
+      const res = await api.vantageVerify(appId)
+      setVerified(res)
+      await load()
+    } catch (e) {
+      setVerifyError(messageOf(e))
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  async function decide(row: VantageFindingRow, status: 'acknowledged' | 'fixed' | 'false_positive' | 'open') {
+    setBusy(row.id)
+    try {
+      await api.vantageSetFindingStatus(appId, row.id, status)
+      await load()
+    } catch (e) {
+      setError(messageOf(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Findings on this app</CardTitle>
+        <Badge tone={loading ? 'gold' : 'ash'}>
+          {loading ? 'reading' : `${rows.length} shown`}
+        </Badge>
+      </CardHeader>
+
+      <p className="mt-1 text-xs leading-snug text-ash">
+        One row per weakness, whatever run proved it. A rescan updates it instead of starting
+        over, and a finding a run could not have looked for stays open rather than becoming
+        &ldquo;fixed&rdquo; by accident.
+      </p>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" onClick={() => void verify()} disabled={verifying} loading={verifying}>
+          Verify fixes
+        </Button>
+        <p className="text-xs text-ash">
+          Re-runs the checks behind every open finding and says which ones it can no longer prove.
+        </p>
+      </div>
+
+      {verified && (
+        <p className="mt-2 border border-verdigris/30 px-3 py-2 text-xs text-verdigris">
+          {verified.summary}{' '}
+          <span className="text-ash">
+            ({verified.requests} request{verified.requests === 1 ? '' : 's'}, {verified.mode})
+          </span>
+        </p>
+      )}
+      {verifyError && <p className="mt-2 text-xs text-ember">{verifyError}</p>}
+
+      <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter findings">
+        {historyFilters.map((f) => (
+          <button
+            key={f.key || 'all'}
+            type="button"
+            aria-pressed={filter === f.key}
+            onClick={() => {
+              setFilter(f.key)
+              setVerified(null)
+              setVerifyError(null)
+            }}
+            className={cn(
+              'rounded-md border px-2.5 py-1 text-xs',
+              filter === f.key
+                ? 'border-gold/50 bg-raised font-medium text-ivory'
+                : 'border-seam text-ash hover:text-ivory',
+            )}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      {error && <p className="mt-3 text-xs text-ember">{error}</p>}
+      {!error && rows.length === 0 && !loading && (
+        <p className="mt-3 text-xs text-ash">
+          {filter === 'fixed'
+            ? 'Nothing has been proved fixed yet. Run again after a fix and Vantage will close what is gone.'
+            : 'Nothing in this filter.'}
+        </p>
+      )}
+
+      <ul className="mt-3 divide-y divide-seam">
+        {rows.map((r) => (
+          <li key={r.id} className="flex flex-wrap items-start gap-3 py-2.5 text-sm">
+            <span className={cn('mt-0.5 rounded-full border px-2 py-0.5 text-[11px]', severityTone[r.severity])}>
+              {severityLabel[r.severity]}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-ivory">
+                {r.title}
+                {r.reopened && <Badge tone="ember" className="ml-2">back again</Badge>}
+                {r.verdict === 'closed' && (
+                  <Badge tone="verdigris" className="ml-2">
+                    fix proven
+                  </Badge>
+                )}
+                {r.verdict === 'still_open' && r.status === 'fixed' && (
+                  <Badge tone="ember" className="ml-2">
+                    marked fixed, still provable
+                  </Badge>
+                )}
+              </p>
+              <p className="mt-0.5 break-words font-mono text-[11px] text-ash">{r.location}</p>
+              <p className="mt-0.5 text-[11px] text-ash">
+                first seen {when(r.firstSeen)} · last {when(r.lastSeen)}
+                {r.resolved
+                  ? ` · was fixed ${when(r.resolved)}${r.reopened ? ', back since' : ''}`
+                  : ''}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap gap-1.5">
+              {r.status !== 'fixed' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void decide(r, 'fixed')}
+                  disabled={busy === r.id}
+                  aria-label={`Mark ${r.title} fixed`}
+                >
+                  Fixed
+                </Button>
+              )}
+              {r.status !== 'false_positive' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void decide(r, 'false_positive')}
+                  disabled={busy === r.id}
+                  aria-label={`Set ${r.title} aside as a false positive`}
+                >
+                  Set aside
+                </Button>
+              )}
+              {r.status !== 'open' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void decide(r, 'open')}
+                  disabled={busy === r.id}
+                  aria-label={`Reopen ${r.title}`}
+                >
+                  Reopen
+                </Button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Card>
   )
 }
 
@@ -701,6 +1312,9 @@ function FindingCard({ finding: f }: { finding: VantageFinding }) {
           <p className="mt-0.5 text-ivory/80">{f.fix}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-ash">
+          {f.status && statusLabel[f.status] && (
+            <Badge tone={statusLabel[f.status].tone}>{statusLabel[f.status].text}</Badge>
+          )}
           <Badge tone={f.confidence === 'confirmed' ? 'verdigris' : 'ash'}>{f.confidence}</Badge>
           {f.cwe && <span className="font-mono">{f.cwe}</span>}
           {f.autofix && <Badge tone="gold">one-click fix</Badge>}

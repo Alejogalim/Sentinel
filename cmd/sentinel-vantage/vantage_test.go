@@ -245,7 +245,7 @@ func TestHubNeverEvictsARunningRun(t *testing.T) {
 	defer st.Close()
 	hub := newVantageAPI(st, events.NewBus(), func(context.Context) (store.AISettings, error) {
 		return store.AISettings{}, nil
-	})
+	}, nil)
 	app := store.App{ID: 1, Name: "x", Kind: "desktop", Root: t.TempDir()}
 
 	// A run that never finishes stands in for a slow target.
@@ -489,5 +489,190 @@ func TestFolderAppKeepsItsPath(t *testing.T) {
 	res, payload = call(t, core, http.MethodPost, "/api/dragnet/scan", map[string]any{"appId": app.ID})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("scan = %d, want 200 (%s)", res.StatusCode, payload)
+	}
+}
+
+// The lifecycle through the real routes: the same target scanned twice must
+// report nothing new, and a weakness the fix removed must be reported fixed.
+func TestVantageFindingLifecycle(t *testing.T) {
+	core, st := newCore(t)
+	ctx := context.Background()
+
+	// A target whose headers change between runs, which is what a fix does.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "<html><body>ok</body></html>")
+	})
+	target := httptest.NewServer(mux)
+	defer target.Close()
+
+	app, err := st.CreateApp(ctx, store.App{Name: "lifecycle", Kind: "web", URL: target.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startRun := func() vantageStatus {
+		res, payload := call(t, core, http.MethodPost, "/api/vantage/run", map[string]any{"appId": app.ID})
+		if res.StatusCode != http.StatusAccepted {
+			t.Fatalf("start = %d (%s)", res.StatusCode, payload)
+		}
+		var started vantageStatus
+		if err := json.Unmarshal(payload, &started); err != nil {
+			t.Fatal(err)
+		}
+		return waitForRun(t, core, started.ID)
+	}
+
+	first := startRun()
+	if first.Diff == nil {
+		t.Fatal("the first run carried no diff")
+	}
+	if first.Diff.New == 0 {
+		t.Fatalf("first run reported nothing new: %+v", *first.Diff)
+	}
+	if first.Diff.Fixed != 0 || first.Diff.Open != 0 {
+		t.Errorf("first run = %+v, want only new rows", *first.Diff)
+	}
+	// Every row the screen shows says where it came from.
+	var newRows int
+	for _, f := range first.Report.Findings {
+		if f.Fingerprint == "" {
+			t.Errorf("finding %s has no fingerprint", f.ID)
+		}
+		switch f.Status {
+		case "new":
+			newRows++
+		case "open", "reopened", "acknowledged", "false_positive":
+		default:
+			t.Errorf("finding %s has status %q, want one the reconciliation assigned", f.ID, f.Status)
+		}
+	}
+	if newRows != first.Diff.New {
+		t.Errorf("%d rows are marked new, the diff says %d", newRows, first.Diff.New)
+	}
+
+	second := startRun()
+	if second.Diff == nil {
+		t.Fatal("the second run carried no diff")
+	}
+	if second.Diff.New != 0 {
+		t.Errorf("an unchanged target reported %d new finding(s): %+v", second.Diff.New, *second.Diff)
+	}
+	if second.Diff.Open != first.Diff.New {
+		t.Errorf("second run open = %d, want %d", second.Diff.Open, first.Diff.New)
+	}
+	for _, f := range second.Report.Findings {
+		if f.Status != "open" {
+			t.Errorf("finding %s status = %q, want open on a rerun", f.ID, f.Status)
+		}
+	}
+
+	// The operator fixes the app: the headers appear, so the next run proves the
+	// weakness gone.
+	hardened := http.NewServeMux()
+	hardened.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		w.Header().Set("Permissions-Policy", "geolocation=()")
+		fmt.Fprint(w, "<html><body>ok</body></html>")
+	})
+	hardenedSrv := httptest.NewServer(hardened)
+	defer hardenedSrv.Close()
+	if _, err := st.UpdateApp(ctx, app.ID, store.AppPatch{URL: &hardenedSrv.URL}); err != nil {
+		t.Fatalf("UpdateApp: %v", err)
+	}
+
+	third := startRun()
+	if third.Diff == nil {
+		t.Fatal("the third run carried no diff")
+	}
+	if third.Diff.Fixed == 0 {
+		t.Errorf("a hardened app reported nothing fixed: %+v", *third.Diff)
+	}
+
+	// And the lifetime view agrees with it.
+	res, payload := call(t, core, http.MethodGet, fmt.Sprintf("/api/vantage/findings?appId=%d&status=fixed", app.ID), nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("findings = %d (%s)", res.StatusCode, payload)
+	}
+	var fixed []store.VantageFinding
+	if err := json.Unmarshal(payload, &fixed); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixed) != third.Diff.Fixed {
+		t.Errorf("store lists %d fixed rows, the run said %d", len(fixed), third.Diff.Fixed)
+	}
+}
+
+// The operator's verdict is recorded and survives a rescan.
+func TestVantageFindingStatusRoute(t *testing.T) {
+	core, st := newCore(t)
+	ctx := context.Background()
+	target := httptest.NewServer(vantageTarget())
+	defer target.Close()
+	app, err := st.CreateApp(ctx, store.App{Name: "verdict", Kind: "web", URL: target.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, payload := call(t, core, http.MethodPost, "/api/vantage/run", map[string]any{"appId": app.ID})
+	if res.StatusCode != http.StatusAccepted {
+		t.Fatalf("start = %d (%s)", res.StatusCode, payload)
+	}
+	var started vantageStatus
+	if err := json.Unmarshal(payload, &started); err != nil {
+		t.Fatal(err)
+	}
+	waitForRun(t, core, started.ID)
+
+	res, payload = call(t, core, http.MethodGet, fmt.Sprintf("/api/vantage/findings?appId=%d", app.ID), nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("findings = %d (%s)", res.StatusCode, payload)
+	}
+	var rows []store.VantageFinding
+	if err := json.Unmarshal(payload, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("the run proved nothing, the test needs a finding")
+	}
+
+	path := fmt.Sprintf("/api/vantage/findings/%d", rows[0].ID)
+	res, payload = call(t, core, http.MethodPatch, path, map[string]any{"appId": app.ID, "status": "acknowledged"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("patch = %d (%s)", res.StatusCode, payload)
+	}
+	var updated store.VantageFinding
+	if err := json.Unmarshal(payload, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != "acknowledged" {
+		t.Errorf("status = %q, want acknowledged", updated.Status)
+	}
+
+	// An unknown verdict, a mismatched app and a bad id are all refusals, not
+	// 500s.
+	for _, c := range []struct {
+		why  string
+		path string
+		body map[string]any
+		want int
+	}{
+		{"unknown status", path, map[string]any{"appId": app.ID, "status": "resolved"}, http.StatusBadRequest},
+		{"other app", path, map[string]any{"appId": app.ID + 99, "status": "fixed"}, http.StatusNotFound},
+		{"missing row", fmt.Sprintf("/api/vantage/findings/%d", rows[0].ID+9999), map[string]any{"appId": app.ID, "status": "fixed"}, http.StatusNotFound},
+	} {
+		res, payload := call(t, core, http.MethodPatch, c.path, c.body)
+		if res.StatusCode != c.want {
+			t.Errorf("%s: status = %d, want %d (%s)", c.why, res.StatusCode, c.want, payload)
+		}
+	}
+
+	res, payload = call(t, core, http.MethodGet, fmt.Sprintf("/api/vantage/findings?appId=%d&status=nonsense", app.ID), nil)
+	if res.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown filter = %d, want 400 (%s)", res.StatusCode, payload)
 	}
 }

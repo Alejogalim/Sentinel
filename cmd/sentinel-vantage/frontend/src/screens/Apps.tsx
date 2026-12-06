@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
+import { Trash2 } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
@@ -283,8 +284,14 @@ export function Apps({
                           Open
                         </Button>
                       )}
-                      <Button variant="ghost" size="sm" onClick={() => setRemoving(app)}>
-                        Remove
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Remove ${app.name}`}
+                        title="Remove"
+                        onClick={() => setRemoving(app)}
+                      >
+                        <Trash2 />
                       </Button>
                     </div>
                   </Card>

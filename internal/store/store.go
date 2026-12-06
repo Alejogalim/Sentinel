@@ -182,12 +182,15 @@ func (e InvalidError) Error() string { return string(e) }
 // "desktop" when it is only a source folder; a web app may also carry a Root,
 // which is what lets a finding be patched as well as proved.
 type App struct {
-	ID      int64     `json:"id"`
-	Name    string    `json:"name"`
-	Kind    string    `json:"kind"`           // "web" | "desktop"
-	Root    string    `json:"root,omitempty"` // local folder
-	URL     string    `json:"url,omitempty"`
-	Created time.Time `json:"created"`
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`           // "web" | "desktop"
+	Root string `json:"root,omitempty"` // local folder
+	URL  string `json:"url,omitempty"`
+	// OwnershipToken is what the app publishes to prove the operator may test a
+	// public address. It is not a secret: the whole point is that it is public.
+	OwnershipToken string    `json:"ownershipToken,omitempty"`
+	Created        time.Time `json:"created"`
 }
 
 // normalizeKind fills in a kind the caller left out from the side the app has.
@@ -209,10 +212,11 @@ func normalizeKind(a *App) {
 // AppPatch is a partial update: nil fields keep their current value, so the
 // same struct serves PATCH bodies that only rename or only re-point an app.
 type AppPatch struct {
-	Name *string `json:"name,omitempty"`
-	Kind *string `json:"kind,omitempty"`
-	Root *string `json:"root,omitempty"`
-	URL  *string `json:"url,omitempty"`
+	Name           *string `json:"name,omitempty"`
+	Kind           *string `json:"kind,omitempty"`
+	Root           *string `json:"root,omitempty"`
+	URL            *string `json:"url,omitempty"`
+	OwnershipToken *string `json:"ownershipToken,omitempty"`
 }
 
 // CreateApp inserts a and returns it with ID and Created filled in; Name is required, Kind must be web|desktop.
@@ -248,8 +252,9 @@ func (s *Store) GetApp(ctx context.Context, id int64) (App, error) {
 		created string
 	)
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), created FROM apps WHERE id = ?`,
-		id).Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &created)
+		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), COALESCE(ownership_token, ''), created
+		 FROM apps WHERE id = ?`,
+		id).Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &a.OwnershipToken, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return App{}, ErrNotFound
 	}
@@ -274,6 +279,9 @@ func (s *Store) UpdateApp(ctx context.Context, id int64, patch AppPatch) (App, e
 		if a.Name == "" {
 			return App{}, InvalidError("store: app name required")
 		}
+	}
+	if patch.OwnershipToken != nil {
+		a.OwnershipToken = strings.TrimSpace(*patch.OwnershipToken)
 	}
 	if patch.Kind != nil {
 		if *patch.Kind != "web" && *patch.Kind != "desktop" {
@@ -304,8 +312,8 @@ func (s *Store) UpdateApp(ctx context.Context, id int64, patch AppPatch) (App, e
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE apps SET name = ?, kind = ?, root = ?, url = ? WHERE id = ?`,
-		a.Name, a.Kind, a.Root, a.URL, a.ID); err != nil {
+		`UPDATE apps SET name = ?, kind = ?, root = ?, url = ?, ownership_token = ? WHERE id = ?`,
+		a.Name, a.Kind, a.Root, a.URL, a.OwnershipToken, a.ID); err != nil {
 		return App{}, appWriteError("update app", err)
 	}
 	if moved {
@@ -344,7 +352,8 @@ func (s *Store) DeleteApp(ctx context.Context, id int64) error {
 // ListApps returns every app ordered by ID; the slice is empty, never nil.
 func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), created FROM apps ORDER BY id`)
+		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), COALESCE(ownership_token, ''), created
+		 FROM apps ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list apps: %w", err)
 	}
@@ -356,7 +365,7 @@ func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 			a       App
 			created string
 		)
-		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &created); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &a.OwnershipToken, &created); err != nil {
 			return nil, fmt.Errorf("store: scan app: %w", err)
 		}
 		if a.Created, err = time.Parse(time.RFC3339, created); err != nil {

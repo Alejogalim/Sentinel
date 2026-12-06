@@ -31,6 +31,11 @@ Start here. This file says **who does what, in which order, and where our work m
 | Carbon | Hardening + measurement | Lead |
 | Nucleus | Server (licenses, Nightscope, hosted Perimeter) | Lead creates it; teammate adds license endpoint |
 
+The attacking agents are the **Red Team**: the Vantage screen reads "Red Team", its modes read
+Recon (standard) / Exploit (deep) / Breach (intrusive), and the agents read Scout, Profiler,
+Prober, Cartographer, Exploiter, Judge. That is display only — every wire value stays
+`standard|deep|intrusive`, `deep:true`, `intrusive:true`, and `agent:"recon|surface|…"`.
+
 The bundle is **Sentinel Vantage**. Its screens are grouped into two features: **Sentinel** defends
 (Dragnet, Perimeter, Tripwire, Maze, Witness, Lineup, Nightscope, Carbon) and **Vantage** attacks
 (one screen, Attack simulation). They share the app list, the store and the AI settings, and no
@@ -383,8 +388,87 @@ POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
 // with the URL that remains. A create answer with no id of its own is reported, never
 // guessed at: only an exact "id"/"<singular>Id" on the target's own origin is emptied.
 // At most two records per run. Budget: 320 requests.
+// Finding lifetime (migration 0012). A report is a snapshot; vantage_findings is the
+// lifetime. Fingerprint = SHA-256(category | title | normalized surface), where the
+// surface drops a loopback port, a line number, query values, a trailing slash and
+// host case — so the same weakness keeps one row across runs.
+GET  /api/vantage/findings?appId=&status=     -> [ vantageFinding ]   (400 unknown status;
+                                                 status open = open + acknowledged)
+PATCH /api/vantage/findings/{id} { appId, status } -> vantageFinding  (status one of
+                                                 open|acknowledged|fixed|false_positive;
+                                                 400 bad status, 404 other app or no row)
+// vantageStatus also carries diff? = { new, open, fixed, reopened } once the run ends.
+// Each finding in a report carries fingerprint and status once reconciled.
+// vantageFinding = { id, appId, fingerprint, severity, category, title, evidence, location,
+//   surface:"url|file", depth:0|1|2, confidence, autofix, status, firstSeen, lastSeen,
+//   firstRun, lastRun, resolved?, reopened? }
+// A run only retires what it could have observed: surface must match, and the finding's
+// depth (0 standard, 1 deep, 2 intrusive) must be at or below the run's mode. Depth is
+// stamped by the stage that produced the finding, not by its category (the boolean-SQL
+// probe is deep and reports CatInjection). A false positive is never overturned by a
+// scan; an acknowledged row is retired once a run proves the weakness gone. A reopened
+// row keeps its resolved time.
+// Session (migration-free; values live in the OS keyring, or a 0600 file when
+// this machine has no usable keyring). The vault holds the credential the
+// simulation sends, and NO route ever returns a value: GET answers hasAuth and
+// the header, never the secret.
+GET    /api/vantage/auth                        -> { available, backend:"keyring|file", entries[]? , reason? }
+GET    /api/vantage/auth/{appId}                -> { hasAuth, slots:[{appId,slot,header,created,updatedAt}], backend? }
+PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> vantageAuthMeta
+                                                (400: slot/header mismatch, unknown slot, bad id;
+                                                 503: no vault on this machine; empty value = delete)
+DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// Browser discovery (opt-in): POST /api/vantage/run gains browser:true, and the
+// CLI gains --browser. The target is loaded in headless Chromium, the same-origin
+// requests its own code makes are added to the endpoint map the probe and deep
+// stages test, and links only the rendered page shows are recorded. Bounded at
+// 25 s and 40 requests; no browser, or a page that never loads, is a note on the
+// report, never a failed run. SENTINEL_CHROMIUM overrides the binary.
+// Ownership (migration 0013). A public address must prove it is the operator's
+// before a run touches it: SENTINEL_VANTAGE_ALLOW_REMOTE=1 says this install may
+// test remote targets at all, and the token says this operator owns this one.
+// Loopback and private addresses need no proof: reaching them already means
+// being on that machine or network.
+POST /api/vantage/ownership/{appId}          -> ownershipView  (mints the token if none; idempotent)
+GET  /api/vantage/ownership/{appId}          -> ownershipView  (verifies; never mints)
+// ownershipView = { appId, token?, filePath, fileBody?, dnsName?, dnsValue?, verified, reason?, needsProof }
+// The proof is read at GET /.well-known/sentinel-vantage.txt (the token on a line
+// of its own) or a TXT record at _sentinel-vantage.<host>. A redirect or a
+// substring of a longer word is not a proof. A run against a public app with no
+// proof is a 403 that names the token and both places to publish it.
+// The report is a file the operator can send: one self-contained HTML document,
+// no script, no external asset, so it survives a mail attachment and opens on a
+// machine that has never heard of Sentinel. Everything from the target is
+// escaped; the evidence is quoted as it came back.
+GET /api/vantage/report?appId=&runId=  -> text/html (attachment; filename vantage-<app>-<date>.html)
+                                         404: unknown run, or a run still going
+// Verify after fix: one route that re-runs the checks and answers whether a fix
+// holds. It runs as deep as the deepest finding it is checking, is read-only,
+// and needs a live URL (a fixed source folder proves nothing until it is served).
+POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
+                                                (409: no open finding / app has no URL;
+                                                 400: a fingerprint this app never proved, or a
+                                                 public target without consent; 404: unknown app)
+// verifyResult = { runId, target, mode, requests, duration, summary,
+//                  verdicts:[{ fingerprint, title, verdict:"closed|still_open|error", detail? }] }
+// Each verdict is also stored on the finding row (verdict + verifiedAt), so the
+// screen can mark a fix proven and the history keeps when it was proven. A
+// verification of nothing closed says so; it never answers "closed" for a
+// finding the run could not have produced.
+// A run reads the app's stored credential automatically; a refused credential
+// (401/403 on the target root) sets report.sessionRejected and adds a note, so
+// the report never implies it tested an authenticated app it could not enter.
+// Deleting an app drops its credentials. SENTINEL_VAULT_DIR overrides where the
+// vault and its index live (tests use it; the default is next to the database).
 // CLI: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]
 //      sentinel-vantage vantage run --app <id|name> --fix-all [--branch]
+//      sentinel-vantage vantage run --app <id|name> --fail-on <none|low|medium|high|critical>
+//        [--baseline <file>] [--write-baseline <file>] [--sarif <file|->]
+// Exit codes for the CLI: 0 nothing at or above the threshold, 1 something is, 2 usage or
+// runtime failure. --fail-on none (default) never judges. A baseline is keyed on the
+// fingerprint, so a rerun on another port or after a line moved is still accepted.
+// --write-baseline records the run and exits 0. --sarif writes SARIF 2.1.0 with the
+// fingerprint as a partialFingerprint and "baseline":"accepted" on accepted results.
 ```
 
 ```go

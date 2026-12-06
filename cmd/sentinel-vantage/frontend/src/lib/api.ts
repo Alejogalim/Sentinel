@@ -767,6 +767,10 @@ export type VantageFinding = {
   autofix: boolean
   /** Dragnet's id for a static finding the simulation borrowed. */
   originId?: string
+  /** Stable identity across runs: the same weakness keeps the same string. */
+  fingerprint?: string
+  /** This row's life, as the run that produced it saw it. */
+  status?: VantageFindingStatus
 }
 
 export type VantageReport = {
@@ -785,6 +789,10 @@ export type VantageReport = {
   summary: string
   model?: string
   notes?: string[]
+  /** The header a credential was sent in ("Cookie", "Authorization"); absent when anonymous. */
+  session?: string
+  /** True when the app refused the credential: the run saw the logged-out app. */
+  sessionRejected?: boolean
 }
 
 /** The polling answer: steps stream while running, report appears at the end. */
@@ -798,6 +806,76 @@ export type VantageStatus = {
   /** Set when the run finished but its report could not be stored. */
   warning?: string
   storedId?: number
+  /** What this run changed in the app's finding set. Absent while running. */
+  diff?: { new: number; open: number; fixed: number; reopened: number }
+  /** True when the app had a stored session when this run started. */
+  hasAuth?: boolean
+}
+
+/** A finding's life across runs. "new" and "reopened" are what this run saw. */
+export type VantageFindingStatus =
+  | 'new'
+  | 'open'
+  | 'reopened'
+  | 'acknowledged'
+  | 'fixed'
+  | 'false_positive'
+
+/** One weakness on the app's lifetime list, not one row of one report. */
+export type VantageFindingRow = {
+  id: number
+  appId: number
+  fingerprint: string
+  severity: VantageSeverity
+  category: VantageCategory
+  title: string
+  evidence: string
+  location: string
+  surface?: 'url' | 'file'
+  confidence?: string
+  autofix: boolean
+  status: Exclude<VantageFindingStatus, 'new' | 'reopened'>
+  firstSeen: string
+  lastSeen: string
+  firstRun?: number
+  lastRun?: number
+  resolved?: string
+  reopened?: boolean
+  /** The last verification's answer: did the fix hold? */
+  verdict?: 'closed' | 'still_open' | 'error'
+  verifiedAt?: string
+}
+
+/** How a public target proves the operator may test it. */
+export type VantageOwnership = {
+  appId: number
+  token?: string
+  filePath: string
+  fileBody?: string
+  dnsName?: string
+  dnsValue?: string
+  verified: boolean
+  reason?: string
+  needsProof: boolean
+}
+
+/** One verification's answer for one finding. */
+export type VantageVerifyVerdict = {
+  fingerprint: string
+  title: string
+  verdict: 'closed' | 'still_open' | 'error'
+  detail?: string
+}
+
+/** The result of a verification run. */
+export type VantageVerifyResult = {
+  runId: string
+  target: string
+  mode: string
+  requests: number
+  duration: number
+  verdicts: VantageVerifyVerdict[]
+  summary: string
 }
 
 export type VantageRunSummary = {
@@ -808,6 +886,15 @@ export type VantageRunSummary = {
   created: string
   score: number
   findings: number
+}
+
+/** What a stored credential looks like from outside: metadata, never the value. */
+export type VantageAuthMeta = {
+  appId: number
+  slot: 'cookie' | 'bearer'
+  header?: string
+  created: string
+  updatedAt: string
 }
 
 /** One patch the core built for a finding, before anything is written. */
@@ -1052,7 +1139,7 @@ export const api = {
   // Vantage routes are newer than the shell: a core built before them answers
   // 404, and the screen says so inline. A run is asynchronous, so the UI polls
   // its status; steps stream into the transcript as the agents finish.
-  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean }) =>
+  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean; browser?: boolean }) =>
     request<VantageStatus>('/api/vantage/run', {
       method: 'POST',
       body: JSON.stringify({ appId, ...opts }),
@@ -1063,6 +1150,50 @@ export const api = {
     request<VantageRunSummary[]>(
       `/api/vantage/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
     ),
+  /** Where credentials live on this machine, and every app that has one. */
+  vantageAuth: () =>
+    request<{ available: boolean; backend: string; entries?: VantageAuthMeta[]; reason?: string }>(
+      '/api/vantage/auth',
+    ),
+  /** Whether one app has a credential, and in which header. Never the value. */
+  vantageAuthFor: (appId: number) =>
+    request<{ hasAuth: boolean; slots: VantageAuthMeta[]; backend?: string }>(
+      `/api/vantage/auth/${appId}`,
+    ),
+  vantageSetAuth: (appId: number, input: { slot: 'cookie' | 'bearer'; value: string; header?: string }) =>
+    request<VantageAuthMeta>(`/api/vantage/auth/${appId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  vantageClearAuth: (appId: number, slot?: 'cookie' | 'bearer') =>
+    request<void>(`/api/vantage/auth/${appId}${slot ? `?slot=${slot}` : ''}`, { method: 'DELETE' }),
+  /** The token an app publishes, and whether its proof was found. */
+  vantageOwnership: (appId: number) =>
+    request<VantageOwnership>(`/api/vantage/ownership/${appId}`),
+  /** Mint the token if there is none, and answer the instructions. */
+  vantageMintOwnership: (appId: number) =>
+    request<VantageOwnership>(`/api/vantage/ownership/${appId}`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  /** The download URL for a run's self-contained HTML report. */
+  vantageReportUrl: (appId: number, runId: string) =>
+    `${CORE}/api/vantage/report?appId=${appId}&runId=${encodeURIComponent(runId)}`,
+  /** Re-run the checks behind open findings and answer whether each fix holds. */
+  vantageVerify: (appId: number, fingerprints?: string[], consent?: boolean) =>
+    request<VantageVerifyResult>('/api/vantage/verify', {
+      method: 'POST',
+      body: JSON.stringify({ appId, fingerprints, consent }),
+    }),
+  vantageFindings: (appId: number, status?: string) =>
+    request<VantageFindingRow[]>(
+      `/api/vantage/findings?appId=${appId}${status ? `&status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  vantageSetFindingStatus: (appId: number, id: number, status: VantageFindingRow['status'] | 'open') =>
+    request<VantageFindingRow>(`/api/vantage/findings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ appId, status }),
+    }),
   vantageFixPreview: (appId: number, runId: string) =>
     request<{ fixes: VantageFix[] }>('/api/vantage/fix/preview', {
       method: 'POST',
