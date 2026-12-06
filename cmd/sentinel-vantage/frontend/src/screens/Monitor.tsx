@@ -440,7 +440,7 @@ export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
             <button
               type="button"
               onClick={onOpenMaze}
-              className="min-h-6 rounded px-1 text-[11px] font-medium text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+              className="btn-fill border border-gold/60 px-3 py-1.5 text-[11px] font-medium text-gold [--btn-fill:var(--color-gold)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
             >
               Open Maze
             </button>
