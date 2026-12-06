@@ -37,8 +37,11 @@ const (
 // ones settings may enable.
 const (
 	SourceGitHub = "github"
-	SourceITunes = "itunes"
-	SourceWeb    = "web"
+	// SourceGitHubRepos is the second GitHub transport: repository search plus
+	// tarball scanning, for repos the code-search index never covered.
+	SourceGitHubRepos = "github-repos"
+	SourceITunes      = "itunes"
+	SourceWeb         = "web"
 )
 
 // Hit is one thing a source found. The runner decides whether it is new, stores

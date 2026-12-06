@@ -2,6 +2,7 @@ package nightscope
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -19,13 +20,17 @@ const MaxIntervalHours = 24 * 365
 // DefaultSources are the sources an install enables when settings say nothing.
 // github and itunes need no configuration beyond a token for github; web needs
 // a key and reports itself disabled without one.
-var DefaultSources = []string{SourceGitHub, SourceITunes, SourceWeb}
+var DefaultSources = []string{SourceGitHub, SourceGitHubRepos, SourceITunes, SourceWeb}
 
 // Settings is the radar's configuration after defaults are applied: what the
 // store holds when it holds something, else the defaults.
 type Settings struct {
 	WebhookURL  string
 	IgnoreRepos []string
+	// WatchRepos are owner/name repos whose forks the repository source scans.
+	// It has no settings column yet, so it is read from the environment:
+	// SENTINEL_NIGHTSCOPE_WATCH_REPOS, comma-separated, empty by default.
+	WatchRepos []string
 	// OwnListings are the app's own store listings: track ids or exact seller
 	// names, so the lookalike source does not report the app to itself.
 	OwnListings   []string
@@ -37,6 +42,7 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		IgnoreRepos:   []string{DefaultIgnoreRepos},
+		WatchRepos:    splitList(os.Getenv("SENTINEL_NIGHTSCOPE_WATCH_REPOS")),
 		Enabled:       append([]string(nil), DefaultSources...),
 		IntervalHours: DefaultIntervalHours,
 	}
@@ -101,6 +107,7 @@ func (s Settings) Sources() []Source {
 	}
 	all := []Source{
 		NewGitHub(s.IgnoreRepos),
+		NewGitHubRepos(s.IgnoreRepos, s.WatchRepos),
 		NewITunes(s.OwnListings...),
 		NewWeb(),
 	}

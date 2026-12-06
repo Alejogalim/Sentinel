@@ -105,3 +105,49 @@ Live after the fixes: core + Nucleus restarted on the new binaries; `POST /api/n
 "webhookHost":"discord.com"}`. GitHub still has not indexed the throwaway repo at 15:25 UTC
 (`total_count: 0`, `incomplete_results: false`), ~48 min after the push.
 
+
+### github-repos source (follow-up, 2026-12-06)
+
+Contract: source name **`github-repos`**; setting **`SENTINEL_NIGHTSCOPE_WATCH_REPOS`**
+(comma-separated `owner/repo`, default empty). The source uses `SENTINEL_GITHUB_TOKEN` /
+`GITHUB_TOKEN` like `github`, the same ignore list, and the same ~10 req/min pacing and
+one-retry-on-rate-limit rule for API calls. Tarball downloads are not search calls and are not
+paced.
+
+- Why: GitHub's Code Search API never indexed the throwaway repo (34+ min, still `total_count:0`),
+  so the code-search source can never carry the pass test; repository search finds it instantly.
+- Candidates: `GET /search/repositories?q=<app name> in:name,description&sort=updated&per_page=10`
+  plus `GET /repos/{o}/{r}/forks?per_page=10` for each watched repo. Repository search ANDs its
+  terms, so an app label like "Tradequote source" also brought back unrelated repos and buried the
+  throwaway one; the source follows the full label with a second search for its longest word. The
+  canary scan is what decides a match. Candidates are deduped, ignore-listed (archived repos are
+  still scanned: an archived copy is a copy) and capped at 10 downloads per run.
+- Scan: `GET /repos/{o}/{r}/tarball`, redirects followed by the client, streamed gzip+tar in memory
+  (nothing written to disk, so tar path traversal has nowhere to land). Regular files only, ≤512 KB,
+  text = no NUL in the first 8 KB. Every canary (active and retired) is matched case-sensitively;
+  one hit per (repo, path, canary). URL is `https://github.com/<repo>/blob/HEAD/<path>` (same
+  canonical form as `github`), title is the repo, snippet is the matching line flattened to 200 runes.
+- Bounds: 25 MB per tarball via `io.LimitReader`, 30 s client timeout. Past the cap the scan stops
+  quietly — the cap is a budget, not a failure — keeping hits found before the cut. HTTP/network
+  failures per repo are collected and returned with the hits, so the run is `partial`, never fatal.
+- Core whitelists now accept the new name: settings PUT and open-in-lineup (planner-authorized
+  two-line change in `cmd/sentinel-vantage/core.go`); the settings row's `sources` was updated to
+  `github,github-repos,itunes,web` so existing installs run it.
+- Tests: `internal/nightscope` covers a nested canary in a tarball behind a redirect (hit, URL,
+  snippet), binary and oversize files skipped, forks scanned, ignore list honored (ignored tarball
+  never fetched), 25 MB-class cap truncating safely, and the longest-word fallback.
+
+Live (2026-12-06, binaries rebuilt to `/tmp/l4/nucleus` + `/tmp/l4/sv`, both services restarted):
+
+- `Alejogalim/nightscope-canary-test` description is "Tradequote clone - quoting app for trades";
+  app 3's stored canaries (3 of 6) still match its `copied.ts`.
+- Run **19** (`POST /api/nightscope/run {"appId":3}`): `newHits: 3`, all from `github-repos` on
+  `Alejogalim/nightscope-canary-test/copied.ts`, `notified: true` (real Discord post, no webhook
+  error). Status was `partial` because one unrelated candidate tarball exceeded the 25 MB cap while
+  the cap was still treated as an error.
+- After making the cap a quiet stop: run **21**: `status: ok`, `github-repos` 3 hits, `newHits: 0`
+  (dedupe held), `notified: false`; 47.5 s for all four sources.
+- `POST /api/nightscope/open-in-lineup {"hitId":22}` on a `github-repos` hit returned
+  `{"suspect":{"root":"~/.local/share/sentinel/nightscope/clones/Alejogalim__nightscope-canary-test"}}`
+  in 0.7 s, so the clone half works for the new source too.
+- No canary values or webhook URL recorded here.

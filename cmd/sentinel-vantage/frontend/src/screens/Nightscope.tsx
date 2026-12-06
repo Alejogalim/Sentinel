@@ -18,6 +18,14 @@ import { prefillLineupSuspect } from './Lineup'
 
 type Problem = { message: string; hint: string; unavailable: boolean }
 
+// Source names are stored as slugs; the radar reads them as products.
+const SOURCE_LABELS: Record<string, string> = {
+  github: 'GitHub',
+  'github-repos': 'GitHub repos',
+  itunes: 'App Store',
+  web: 'Web',
+}
+
 /**
  * The core answers {"error": "..."}, which lib/api turns into a CoreError. A
  * core built before the Nightscope routes is a normal state while the Go side
@@ -100,8 +108,7 @@ function HitRow({
     typeof hit.score === 'number' && Number.isFinite(hit.score) && hit.score > 0
       ? `${Math.round(hit.score * 100)}% similar`
       : ''
-  const source =
-    hit.source === 'github' ? 'GitHub' : hit.source === 'itunes' ? 'App Store' : 'Web'
+  const source = SOURCE_LABELS[hit.source] ?? hit.source
   return (
     <li
       className={cn(
@@ -587,7 +594,7 @@ export function Nightscope({
                 aria-hidden
                 className={cn('size-1.5 rounded-full', s.enabled ? 'bg-gold' : 'bg-ash/40')}
               />
-              {s.name}
+              {SOURCE_LABELS[s.name] ?? s.name}
               {!s.enabled && s.reason && (
                 <span className="text-ash/70">— {s.reason}</span>
               )}

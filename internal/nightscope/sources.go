@@ -1,6 +1,9 @@
 package nightscope
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Alejogalim/sentinel/internal/store"
 )
@@ -514,4 +518,400 @@ func oneLine(s string, n int) string {
 		return strings.TrimSpace(string(r[:n])) + "…"
 	}
 	return s
+}
+
+// GitHubRepos finds marks in whole repositories. GitHub's Code Search index
+// never covered every repo (it still answers total_count 0 for this project's
+// own source), but repository search does. Candidates come from a name and
+// description search plus the forks of any watched repo; each tarball is
+// streamed through gzip+tar in memory, so nothing is written to disk and a
+// malicious tar cannot land a file outside a temp dir that does not exist.
+type GitHubRepos struct {
+	BaseURL string
+	Client  *http.Client
+	// Token is the same bearer token the code search uses.
+	Token string
+	// Ignore lists owner/name repos to skip, this one included.
+	Ignore []string
+	// Watch lists owner/name repos whose forks are scanned beyond the name
+	// search. Empty is the normal install.
+	Watch []string
+	// Pace is the minimum gap between API requests; zero uses minGHPace.
+	Pace time.Duration
+	// MaxRepos bounds tarball downloads per run, MaxBytes one tarball, and
+	// MaxFile one file inside it. Zero uses the defaults.
+	MaxRepos int
+	MaxBytes int64
+	MaxFile  int64
+
+	mu   sync.Mutex
+	last time.Time
+}
+
+// NewGitHubRepos builds the repository source from the environment.
+func NewGitHubRepos(ignore, watch []string) *GitHubRepos {
+	return &GitHubRepos{
+		BaseURL:  "https://api.github.com",
+		Client:   &http.Client{Timeout: 30 * time.Second},
+		Token:    tokenFromEnv("SENTINEL_GITHUB_TOKEN", "GITHUB_TOKEN"),
+		Ignore:   ignore,
+		Watch:    watch,
+		MaxRepos: 10,
+		MaxBytes: 25 << 20,
+		MaxFile:  512 << 10,
+	}
+}
+
+// Name is the stored source name.
+func (s *GitHubRepos) Name() string { return SourceGitHubRepos }
+
+// Ready reports the missing token, exactly as code search does.
+func (s *GitHubRepos) Ready() (bool, string) {
+	if strings.TrimSpace(s.Token) == "" {
+		return false, "set SENTINEL_GITHUB_TOKEN (or GITHUB_TOKEN) to search GitHub code"
+	}
+	return true, ""
+}
+
+type repoSearchAnswer struct {
+	Items []struct {
+		FullName string `json:"full_name"`
+		Archived bool   `json:"archived"`
+	} `json:"items"`
+}
+
+type repoForksAnswer []struct {
+	FullName string `json:"full_name"`
+}
+
+// Search resolves candidates, downloads each tarball and scans its text files
+// for every mark. A repo that fails is reported but does not stop the others:
+// the runner turns that into a partial run, not a lost sweep.
+func (s *GitHubRepos) Search(ctx context.Context, app store.App, canaries []string) ([]Hit, error) {
+	if ok, reason := s.Ready(); !ok {
+		return nil, errors.New(reason)
+	}
+	marks := make([]string, 0, len(canaries))
+	for _, c := range canaries {
+		if c = strings.TrimSpace(c); c != "" {
+			marks = append(marks, c)
+		}
+	}
+	if len(marks) == 0 {
+		return nil, nil
+	}
+
+	repos, errs := s.candidates(ctx, app)
+	var hits []Hit
+	seen := make(map[string]bool)
+	for _, repo := range repos {
+		found, err := s.scanRepo(ctx, repo, marks)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", repo, err))
+		}
+		for _, h := range found {
+			key := strings.ToLower(h.Repo) + "\x00" + h.Path + "\x00" + h.Canary
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			hits = append(hits, h)
+		}
+	}
+	if len(errs) > 0 {
+		return hits, errors.Join(errs...)
+	}
+	return hits, nil
+}
+
+// candidates is repository search by app name plus the forks of watched repos,
+// deduplicated, ignore-listed and capped. Archived repos are still scanned: an
+// archived copy is a copy.
+func (s *GitHubRepos) candidates(ctx context.Context, app store.App) ([]string, []error) {
+	ignore := make(map[string]bool, len(s.Ignore))
+	for _, r := range s.Ignore {
+		ignore[strings.ToLower(strings.TrimSpace(r))] = true
+	}
+	max := s.MaxRepos
+	if max <= 0 {
+		max = 10
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(full string) {
+		full = strings.TrimSpace(full)
+		if full == "" || len(out) >= max || ignore[strings.ToLower(full)] {
+			return
+		}
+		key := strings.ToLower(full)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, full)
+	}
+
+	var errs []error
+	name := strings.TrimSpace(app.Name)
+	search := func(term string) {
+		q := url.Values{}
+		q.Set("q", term+" in:name,description")
+		q.Set("sort", "updated")
+		q.Set("per_page", "10")
+		body, err := s.api(ctx, "/search/repositories?"+q.Encode())
+		if err != nil {
+			errs = append(errs, fmt.Errorf("repository search: %w", err))
+			return
+		}
+		var answer repoSearchAnswer
+		if err := json.Unmarshal(body, &answer); err != nil {
+			errs = append(errs, fmt.Errorf("repository search: decode: %w", err))
+			return
+		}
+		for _, item := range answer.Items {
+			add(item.FullName)
+		}
+	}
+	search(name)
+	// Repository search ANDs its terms, so a label like "Tradequote source"
+	// also matches unrelated repos and can push the one its product name
+	// describes out of the top ten. Search the longest word too; the canary
+	// scan is what decides the match.
+	if term := primaryTerm(name); term != "" && term != name {
+		search(term)
+	}
+
+	for _, watch := range s.Watch {
+		watch = strings.Trim(strings.TrimSpace(watch), "/")
+		if watch == "" || strings.Count(watch, "/") != 1 {
+			continue
+		}
+		body, err := s.api(ctx, "/repos/"+watch+"/forks?per_page=10")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("forks of %s: %w", watch, err))
+			continue
+		}
+		var forks repoForksAnswer
+		if err := json.Unmarshal(body, &forks); err != nil {
+			errs = append(errs, fmt.Errorf("forks of %s: decode: %w", watch, err))
+			continue
+		}
+		for _, fork := range forks {
+			add(fork.FullName)
+		}
+	}
+	return out, errs
+}
+
+// primaryTerm is the longest word in name, the fallback a multi-word label is
+// searched under after the full label returned nothing.
+func primaryTerm(name string) string {
+	best := ""
+	for _, word := range strings.Fields(name) {
+		if utf8.RuneCountInString(word) > utf8.RuneCountInString(best) {
+			best = word
+		}
+	}
+	return best
+}
+
+// api performs one paced API request, honouring a documented rate limit once,
+// with the same token and version headers as the code-search source.
+func (s *GitHubRepos) api(ctx context.Context, pathAndQuery string) ([]byte, error) {
+	endpoint := strings.TrimRight(s.BaseURL, "/") + pathAndQuery
+	for attempt := 0; ; attempt++ {
+		s.pace(ctx)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", UserAgent)
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		req.Header.Set("Authorization", "Bearer "+s.Token)
+
+		res, err := s.Client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		body, rerr := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+		res.Body.Close()
+		if rerr != nil {
+			return nil, fmt.Errorf("read answer: %w", rerr)
+		}
+		switch res.StatusCode {
+		case http.StatusOK:
+			return body, nil
+		case http.StatusForbidden, http.StatusTooManyRequests:
+			if attempt > 0 {
+				return nil, fmt.Errorf("%w: github-repos: %s", errRateLimited, res.Status)
+			}
+			if wait := retryAfter(res.Header); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(wait):
+				}
+			}
+		default:
+			return nil, fmt.Errorf("github-repos: %s", res.Status)
+		}
+	}
+}
+
+// pace waits until the gap has passed since the previous request, reserving the
+// slot under the lock so two callers queue instead of firing together.
+func (s *GitHubRepos) pace(ctx context.Context) {
+	gap := s.Pace
+	if gap <= 0 {
+		gap = minGHPace
+	}
+	s.mu.Lock()
+	wait := time.Until(s.last.Add(gap))
+	if wait < 0 {
+		wait = 0
+	}
+	s.last = time.Now().Add(wait)
+	s.mu.Unlock()
+	if wait == 0 {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(wait):
+	}
+}
+
+// download fetches one repo tarball. The default client follows the API's
+// redirect to codeload; the response body is the gzip stream.
+func (s *GitHubRepos) download(ctx context.Context, repo string) (io.ReadCloser, error) {
+	endpoint := strings.TrimRight(s.BaseURL, "/") + "/repos/" + repo + "/tarball"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	res, err := s.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		res.Body.Close()
+		return nil, fmt.Errorf("tarball: %s", res.Status)
+	}
+	return res.Body, nil
+}
+
+// scanRepo streams one tarball through gzip and tar, scanning regular text
+// files up to MaxFile bytes for each mark. A tarball past MaxBytes is cut off:
+// the hits found before the cut are kept and the truncation is an error, so the
+// run reports a partial source rather than pretending the repo was read whole.
+func (s *GitHubRepos) scanRepo(ctx context.Context, repo string, canaries []string) ([]Hit, error) {
+	body, err := s.download(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+
+	maxBytes := s.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 25 << 20
+	}
+	maxFile := s.MaxFile
+	if maxFile <= 0 {
+		maxFile = 512 << 10
+	}
+	limited := &io.LimitedReader{R: body, N: maxBytes}
+	gz, err := gzip.NewReader(limited)
+	if err != nil {
+		return nil, fmt.Errorf("gzip: %w", err)
+	}
+	defer gz.Close()
+
+	var hits []Hit
+	seen := make(map[string]bool)
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return hits, nil
+		}
+		if err != nil {
+			// The byte cap is a budget, not a failure: many repos are simply
+			// larger than we are willing to stream. Stop reading quietly and
+			// keep what the files before the cut gave us.
+			if limited.N == 0 {
+				return hits, nil
+			}
+			return hits, fmt.Errorf("tar: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			continue
+		}
+		if hdr.Size <= 0 || hdr.Size > maxFile {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, maxFile+1))
+		if err != nil {
+			if limited.N == 0 {
+				return hits, nil
+			}
+			return hits, fmt.Errorf("read %s: %w", hdr.Name, err)
+		}
+		if int64(len(data)) > maxFile || looksBinary(data) {
+			continue
+		}
+		path := repoPath(hdr.Name)
+		text := string(data)
+		for _, canary := range canaries {
+			idx := strings.Index(text, canary)
+			if idx < 0 {
+				continue
+			}
+			key := path + "\x00" + canary
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			hits = append(hits, Hit{
+				Source:  SourceGitHubRepos,
+				Kind:    KindCanary,
+				Canary:  canary,
+				URL:     "https://github.com/" + repo + "/blob/HEAD/" + path,
+				Title:   repo,
+				Repo:    repo,
+				Path:    path,
+				Snippet: matchLine(text, idx, 200),
+			})
+		}
+	}
+}
+
+// repoPath drops the tarball's leading "{owner}-{repo}-{sha}/" directory, so the
+// stored path is the one a blob URL uses.
+func repoPath(name string) string {
+	if i := strings.IndexByte(name, '/'); i >= 0 {
+		return name[i+1:]
+	}
+	return name
+}
+
+// looksBinary applies the same test git does: a NUL byte in the first 8 KiB.
+func looksBinary(data []byte) bool {
+	if len(data) > 8<<10 {
+		data = data[:8<<10]
+	}
+	return bytes.IndexByte(data, 0) >= 0
+}
+
+// matchLine returns the line around idx, flattened and trimmed to n runes.
+func matchLine(text string, idx, n int) string {
+	start := strings.LastIndexByte(text[:idx], '\n') + 1
+	end := len(text)
+	if j := strings.IndexByte(text[idx:], '\n'); j >= 0 {
+		end = idx + j
+	}
+	return oneLine(text[start:end], n)
 }

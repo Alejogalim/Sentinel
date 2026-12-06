@@ -1,10 +1,14 @@
 package nightscope
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -684,5 +688,231 @@ func TestGitHubCanonicalURLAndDedup(t *testing.T) {
 	}
 	if hits[0].URL != "https://github.com/x/clone/blob/HEAD/src/a.ts" {
 		t.Fatalf("url = %q", hits[0].URL)
+	}
+}
+
+// tarEntry is one file in a fake repo tarball.
+type tarEntry struct {
+	name string
+	data []byte
+}
+
+// makeTarball builds the gzip+tar body GitHub serves from /repos/{o}/{r}/tarball.
+func makeTarball(t *testing.T, entries ...tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		hdr := &tar.Header{
+			Name: e.name, Mode: 0o644, Size: int64(len(e.data)),
+			Typeflag: tar.TypeReg, ModTime: time.Unix(0, 0),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("tar header %s: %v", e.name, err)
+		}
+		if _, err := tw.Write(e.data); err != nil {
+			t.Fatalf("tar write %s: %v", e.name, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// TestGitHubReposTarballFindsCanary covers the whole transport: repository
+// search, the API's redirect to codeload, gzip+tar streaming, the binary and
+// oversize filters, and the canonical blob URL.
+func TestGitHubReposTarballFindsCanary(t *testing.T) {
+	body := makeTarball(t,
+		tarEntry{name: "x-clone-abc123/src/copied.ts", data: []byte("export const secret = 'mark-123'\n")},
+		tarEntry{name: "x-clone-abc123/logo.bin", data: append([]byte{0, 1, 2}, []byte("mark-123")...)},
+		tarEntry{name: "x-clone-abc123/big.txt", data: bytes.Repeat([]byte("mark-123 "), 20)},
+	)
+	var gotQuery, gotSort, gotPerPage string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/search/repositories", func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query().Get("q")
+		gotSort = r.URL.Query().Get("sort")
+		gotPerPage = r.URL.Query().Get("per_page")
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		io.WriteString(w, `{"items":[{"full_name":"x/clone"}]}`)
+	})
+	mux.HandleFunc("/repos/x/clone/tarball", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/codeload/x-clone-abc123.tar.gz", http.StatusFound)
+	})
+	mux.HandleFunc("/codeload/x-clone-abc123.tar.gz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-gzip")
+		w.Write(body)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	src := &GitHubRepos{
+		BaseURL: srv.URL, Client: srv.Client(), Token: "test-token",
+		Pace: time.Millisecond, MaxRepos: 10, MaxBytes: 25 << 20, MaxFile: 64,
+	}
+	hits, err := src.Search(context.Background(), store.App{Name: "Tradequote"}, []string{"mark-123"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if gotQuery != "Tradequote in:name,description" || gotSort != "updated" || gotPerPage != "10" {
+		t.Errorf("query = %q sort=%q per_page=%q", gotQuery, gotSort, gotPerPage)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("hits = %d, want 1: %+v", len(hits), hits)
+	}
+	h := hits[0]
+	if h.Source != SourceGitHubRepos || h.Kind != KindCanary || h.Canary != "mark-123" {
+		t.Errorf("hit = %+v", h)
+	}
+	if h.Repo != "x/clone" || h.Path != "src/copied.ts" {
+		t.Errorf("repo/path = %q %q", h.Repo, h.Path)
+	}
+	if h.URL != "https://github.com/x/clone/blob/HEAD/src/copied.ts" {
+		t.Errorf("url = %q", h.URL)
+	}
+	if !strings.Contains(h.Snippet, "mark-123") {
+		t.Errorf("snippet = %q", h.Snippet)
+	}
+}
+
+// TestGitHubReposScansForksAndHonoursIgnore: forks of a watched repo are
+// candidates; the ignore list applies to both listings.
+func TestGitHubReposScansForksAndHonoursIgnore(t *testing.T) {
+	body := makeTarball(t,
+		tarEntry{name: "forker-clone-abc/main.go", data: []byte("// mark-456 here\n")},
+	)
+	var forkPath string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/search/repositories", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"items":[{"full_name":"Alejogalim/sentinel"}]}`)
+	})
+	mux.HandleFunc("/repos/base/app/forks", func(w http.ResponseWriter, r *http.Request) {
+		forkPath = r.URL.Path
+		if r.URL.Query().Get("per_page") != "10" {
+			t.Errorf("forks per_page = %q", r.URL.Query().Get("per_page"))
+		}
+		io.WriteString(w, `[{"full_name":"forker/clone"},{"full_name":"Alejogalim/sentinel"}]`)
+	})
+	mux.HandleFunc("/repos/forker/clone/tarball", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	})
+	mux.HandleFunc("/repos/Alejogalim/sentinel/tarball", func(w http.ResponseWriter, r *http.Request) {
+		t.Error("ignored repo was downloaded")
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	src := &GitHubRepos{
+		BaseURL: srv.URL, Client: srv.Client(), Token: "test-token",
+		Ignore: []string{DefaultIgnoreRepos}, Watch: []string{"base/app"},
+		Pace: time.Millisecond, MaxRepos: 10, MaxBytes: 25 << 20, MaxFile: 512 << 10,
+	}
+	hits, err := src.Search(context.Background(), store.App{Name: "Tradequote"}, []string{"mark-456"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if forkPath != "/repos/base/app/forks" {
+		t.Errorf("forks path = %q", forkPath)
+	}
+	if len(hits) != 1 || hits[0].Repo != "forker/clone" {
+		t.Fatalf("hits = %+v", hits)
+	}
+}
+
+// TestGitHubReposTruncatesAtCap: a tarball past the byte cap stops safely and
+// reports the truncation instead of hanging or panicking.
+func TestGitHubReposTruncatesAtCap(t *testing.T) {
+	noise := make([]byte, 64<<10)
+	rand.New(rand.NewSource(1)).Read(noise)
+	body := makeTarball(t, tarEntry{name: "x-clone-abc/noise.bin", data: noise})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/search/repositories", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"items":[{"full_name":"x/clone"}]}`)
+	})
+	mux.HandleFunc("/repos/x/clone/tarball", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	src := &GitHubRepos{
+		BaseURL: srv.URL, Client: srv.Client(), Token: "test-token",
+		Pace: time.Millisecond, MaxRepos: 10, MaxBytes: 1024, MaxFile: 64 << 10,
+	}
+	hits, err := src.Search(context.Background(), store.App{Name: "Tradequote"}, []string{"mark-789"})
+	if err != nil {
+		t.Fatalf("the cap must stop the scan quietly, got: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Errorf("hits = %+v, want none", hits)
+	}
+}
+
+// TestGitHubReposWatchSetting: watchRepos is read from the environment and
+// reaches the source's fork list.
+func TestGitHubReposWatchSetting(t *testing.T) {
+	t.Setenv("SENTINEL_NIGHTSCOPE_WATCH_REPOS", "base/app, other/fork")
+	set := DefaultSettings()
+	if got := JoinList(set.WatchRepos); got != "base/app,other/fork" {
+		t.Fatalf("watchRepos = %q", got)
+	}
+	srcs := set.Sources()
+	var found *GitHubRepos
+	for _, s := range srcs {
+		if g, ok := s.(*GitHubRepos); ok {
+			found = g
+		}
+	}
+	if found == nil {
+		t.Fatalf("github-repos not in default sources: %+v", srcs)
+	}
+	if len(found.Watch) != 2 || found.Watch[0] != "base/app" {
+		t.Errorf("watch = %v", found.Watch)
+	}
+}
+
+// TestGitHubReposFallsBackToNameTerm: an app label with a qualifier still finds
+// the repo its product name describes, because repository search ANDs terms.
+func TestGitHubReposFallsBackToNameTerm(t *testing.T) {
+	var queries []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/search/repositories", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		queries = append(queries, q)
+		if q == "Tradequote source in:name,description" {
+			io.WriteString(w, `{"items":[{"full_name":"unrelated/repo"}]}`)
+			return
+		}
+		io.WriteString(w, `{"items":[{"full_name":"x/clone"}]}`)
+	})
+	empty := makeTarball(t)
+	for _, repo := range []string{"unrelated/repo", "x/clone"} {
+		mux.HandleFunc("/repos/"+repo+"/tarball", func(w http.ResponseWriter, r *http.Request) {
+			w.Write(empty)
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	src := &GitHubRepos{
+		BaseURL: srv.URL, Client: srv.Client(), Token: "test-token",
+		Pace: time.Millisecond, MaxRepos: 10, MaxBytes: 25 << 20, MaxFile: 512 << 10,
+	}
+	if _, err := src.Search(context.Background(), store.App{Name: "Tradequote source"}, []string{"mark-1"}); err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	want := []string{"Tradequote source in:name,description", "Tradequote in:name,description"}
+	if len(queries) != 2 || queries[0] != want[0] || queries[1] != want[1] {
+		t.Fatalf("queries = %v, want %v", queries, want)
 	}
 }
