@@ -656,9 +656,9 @@ export function Dragnet({
                                               <div className="relative pl-4">
                                                 <span
                                                   aria-hidden
-                                                  className="absolute left-0 top-0 h-full w-0.5 rounded-full bg-gold"
+                                                  className="absolute left-0 top-0 h-full w-0.5 rounded-full bg-verdigris"
                                                 />
-                                                <div className="text-[10px] uppercase tracking-[0.08em] text-gold">
+                                                <div className="text-[10px] uppercase tracking-[0.08em] text-verdigris">
                                                   Fix
                                                 </div>
                                                 <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
