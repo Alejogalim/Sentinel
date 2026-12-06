@@ -16,7 +16,7 @@ import { AddAppDialog } from './components/AddAppDialog'
 import { AsciiRain } from './components/AsciiRain'
 import { Badge } from './components/ui/badge'
 import { Button } from './components/ui/button'
-import { SentinelMark } from './components/SentinelMark'
+import lockup from './Logo/sentinel-lockup.png'
 import { Apps } from './screens/Apps'
 import { Dragnet } from './screens/Dragnet'
 import { Maze } from './screens/Maze'
@@ -136,17 +136,7 @@ function Shell({
 
       <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
         <header className="sticky top-0 z-30 flex flex-wrap items-center gap-x-7 gap-y-4 bg-void py-5">
-          <div className="flex shrink-0 items-center gap-2.5">
-            <SentinelMark className="h-9 w-auto" />
-            <div>
-              <div className="font-lockup text-[15px] font-semibold leading-none tracking-[0.06em] text-ivory">
-                SENTINEL
-              </div>
-              <div className="mt-1.5 font-mono text-[10px] uppercase leading-none tracking-[0.06em] text-ash">
-                You were here first
-              </div>
-            </div>
-          </div>
+          <img src={lockup} alt="Sentinel" className="h-8 w-auto shrink-0" />
 
           <nav
             className="flex flex-1 flex-wrap items-center justify-center gap-0.5"
@@ -181,11 +171,11 @@ function Shell({
         </header>
 
         <main id="main" tabIndex={-1} className="scroll-thin flex-1 pb-10 outline-none">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
             <h1
               ref={headingRef}
               tabIndex={-1}
-              className="text-[22px] font-medium tracking-[-0.01em] text-ivory outline-none"
+              className="text-[24px] font-semibold tracking-[-0.015em] text-ivory outline-none"
             >
               {title}
             </h1>
@@ -292,7 +282,7 @@ function NavButton({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'btn-fill flex h-8 items-center gap-2 rounded-md px-2.5 text-[13px]',
+        'btn-fill flex h-9 items-center gap-2 px-4 text-[13px]',
         '[--btn-fill:color-mix(in_oklab,var(--color-gold)_10%,transparent)]',
         '[--btn-hover-color:var(--color-ivory)]',
         active
