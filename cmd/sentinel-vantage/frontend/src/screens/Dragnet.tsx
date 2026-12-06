@@ -573,7 +573,14 @@ export function Dragnet({
                                   const isOpen = expanded === f.id
                                   return (
                                     <Fragment key={f.id}>
-                                      <tr className="even:bg-white/[0.015] hover:bg-raised/40">
+                                      <tr
+                                        className="cursor-pointer even:bg-white/[0.015] hover:bg-raised/40"
+                                        onClick={() => {
+                                          // Let people select evidence text without toggling.
+                                          if (window.getSelection()?.toString()) return
+                                          setExpanded(isOpen ? null : f.id)
+                                        }}
+                                      >
                                         <td className="relative px-4 py-2.5">
                                           <span
                                             aria-hidden
@@ -608,7 +615,6 @@ export function Dragnet({
                                             type="button"
                                             aria-expanded={isOpen}
                                             aria-controls={`finding-${f.id}`}
-                                            onClick={() => setExpanded(isOpen ? null : f.id)}
                                             className="rounded p-1 text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
                                           >
                                             <ChevronDown
@@ -635,10 +641,20 @@ export function Dragnet({
                                               {f.evidence}
                                             </p>
                                             <p className="mt-3 text-ash">{f.why}</p>
-                                            <p className="mt-2 text-ivory">
-                                              <span className="text-ash">Fix: </span>
-                                              {f.fix}
-                                            </p>
+                                            <div className="mt-3 flex gap-3 rounded-md bg-gold/[0.05] p-3">
+                                              <span
+                                                aria-hidden
+                                                className="w-0.5 shrink-0 rounded-full bg-gold"
+                                              />
+                                              <div className="min-w-0">
+                                                <div className="text-[10px] uppercase tracking-[0.08em] text-gold">
+                                                  Fix
+                                                </div>
+                                                <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
+                                                  {f.fix}
+                                                </p>
+                                              </div>
+                                            </div>
                                             {report.kind === 'url' ? (
                                               <div className="mt-3">
                                                 <CopyFixButton finding={f} />
