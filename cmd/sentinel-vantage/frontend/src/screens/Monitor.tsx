@@ -76,6 +76,12 @@ function WatchRing({ alert }: { alert: boolean }) {
         cy="48"
         r="44"
       />
+      <defs>
+        <radialGradient id="watch-sweep-gradient" cx="48" cy="48" r="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.04" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.22" />
+        </radialGradient>
+      </defs>
       <circle className="fill-none stroke-raised stroke-1" cx="48" cy="48" r="34" />
       <g className={cn(alert ? 'stroke-ember' : 'stroke-gold-deep')} strokeWidth="1">
         <line x1="48" y1="5" x2="48" y2="11" transform="rotate(0 48 48)" />
@@ -83,18 +89,8 @@ function WatchRing({ alert }: { alert: boolean }) {
         <line x1="48" y1="5" x2="48" y2="11" transform="rotate(180 48 48)" />
         <line x1="48" y1="5" x2="48" y2="11" transform="rotate(270 48 48)" />
       </g>
-      <g className="watch-sweep">
-        <path
-          className={cn('opacity-[0.16]', alert ? 'fill-ember' : 'fill-gold')}
-          d="M48 48 L48 6 A42 42 0 0 1 68 8 Z"
-        />
-        <line
-          className={cn('stroke-[1.5] opacity-85', alert ? 'stroke-ember' : 'stroke-gold')}
-          x1="48"
-          y1="48"
-          x2="48"
-          y2="6"
-        />
+      <g className={cn('watch-sweep', alert ? 'text-ember' : 'text-gold')}>
+        <path fill="url(#watch-sweep-gradient)" d="M48 48 L48 6 A42 42 0 0 1 74 14 Z" />
       </g>
       <circle className={cn(alert ? 'fill-ember' : 'fill-gold')} cx="48" cy="48" r="3" />
     </svg>

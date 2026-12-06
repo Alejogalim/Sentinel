@@ -114,16 +114,18 @@ function Shell({
       <AsciiRain />
 
       <aside className="relative z-10 flex w-56 shrink-0 flex-col border-r border-seam/60">
-        {/* The rule under the lockup is the same 56px datum as the header's
-            border, so the divider reads as one line across the whole shell. */}
-        <div className="flex h-14 items-center gap-2.5 border-b border-seam/60 px-4">
+        {/* Name and strapline stay together in the lockup; the rule below them
+            is the same 72px datum as the header's border. */}
+        <div className="flex h-[72px] items-center gap-2.5 border-b border-seam/60 px-4">
           <img src={sentinelMark} alt="" aria-hidden className="h-10 w-auto shrink-0" />
-          <div className="min-w-0 flex-1 font-lockup text-[12px] leading-none tracking-[0.14em] text-ivory">
-            SENTINEL
+          <div className="min-w-0 flex-1">
+            <div className="font-lockup text-[12px] leading-none tracking-[0.14em] text-ivory">
+              SENTINEL
+            </div>
+            <div className="mt-2 font-mono text-[8px] uppercase leading-none tracking-[0.18em] text-ash">
+              You were here first
+            </div>
           </div>
-        </div>
-        <div className="px-4 pb-1 pt-2 font-mono text-[8px] uppercase leading-none tracking-[0.18em] text-ash">
-          You were here first
         </div>
 
         <nav className="flex-1 space-y-5 px-2 py-2">
@@ -166,7 +168,7 @@ function Shell({
       </aside>
 
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between gap-4 border-b border-seam/60 px-6">
+        <header className="flex h-[72px] items-center justify-between gap-4 border-b border-seam/60 px-6">
           <div className="flex min-w-0 items-baseline gap-2">
             {screen !== 'apps' && screen !== 'settings' && (
               <>
