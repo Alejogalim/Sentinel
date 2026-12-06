@@ -7,6 +7,7 @@ import { Apps } from './screens/Apps'
 import { FeatureScreen } from './screens/features'
 import { Dragnet } from './screens/Dragnet'
 import { Maze } from './screens/Maze'
+import { Overclock } from './screens/Overclock'
 import { Witness } from './screens/Witness'
 import Monitor from './screens/Monitor'
 import { Settings } from './screens/Settings'
@@ -25,9 +26,14 @@ type Screen =
   | { id: 'witness' }
   | { id: 'lineup' }
   | { id: 'nightscope' }
+  | { id: 'overclock' }
   | { id: 'settings' }
 
-const nav: { id: Screen['id']; label: string; section: 'overview' | 'protect' }[] = [
+const nav: {
+  id: Screen['id']
+  label: string
+  section: 'overview' | 'protect' | 'account'
+}[] = [
   { id: 'apps', label: 'Apps', section: 'overview' },
   { id: 'dragnet', label: 'Dragnet', section: 'protect' },
   { id: 'perimeter', label: 'Perimeter', section: 'protect' },
@@ -36,9 +42,10 @@ const nav: { id: Screen['id']; label: string; section: 'overview' | 'protect' }[
   { id: 'witness', label: 'Witness', section: 'protect' },
   { id: 'lineup', label: 'Lineup', section: 'protect' },
   { id: 'nightscope', label: 'Nightscope', section: 'protect' },
+  { id: 'overclock', label: 'Overclock', section: 'account' },
 ]
 
-const simpleScreens: Screen['id'][] = ['apps', 'dragnet', 'perimeter', 'settings']
+const simpleScreens: Screen['id'][] = ['apps', 'dragnet', 'perimeter', 'overclock', 'settings']
 
 export default function App() {
   const [mode, setMode] = useState<Mode>('simple')
@@ -71,13 +78,17 @@ export default function App() {
         </div>
 
         <nav className="flex-1 space-y-6 px-3 py-2">
-          {(['overview', 'protect'] as const).map((section) => {
+          {(['overview', 'protect', 'account'] as const).map((section) => {
             const items = visible.filter((n) => n.section === section)
             if (items.length === 0) return null
             return (
               <div key={section}>
                 <div className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-ash/70">
-                  {section === 'overview' ? 'Overview' : 'Protect'}
+                  {section === 'overview'
+                    ? 'Overview'
+                    : section === 'protect'
+                      ? 'Protect'
+                      : 'Account'}
                 </div>
                 <div className="space-y-0.5">
                   {items.map((item) => (
@@ -165,6 +176,7 @@ export default function App() {
               {screen === 'maze' && <Maze apps={apps} status={core.status} />}
               {screen === 'witness' && <Witness apps={apps} status={core.status} />}
               {screen === 'perimeter' && <Monitor />}
+              {screen === 'overclock' && <Overclock status={core.status} />}
               {screen === 'settings' && (
                 <Settings
                   status={core.status}
@@ -178,7 +190,8 @@ export default function App() {
                 screen !== 'dragnet' &&
                 screen !== 'maze' &&
                 screen !== 'witness' &&
-                screen !== 'perimeter' && <FeatureScreen screenKey={screen} />}
+                screen !== 'perimeter' &&
+                screen !== 'overclock' && <FeatureScreen screenKey={screen} />}
             </motion.div>
           </AnimatePresence>
         </main>

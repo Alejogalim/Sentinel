@@ -184,6 +184,72 @@ export type MazeStats = {
   humanRequests: number
 }
 
+/**
+ * What GET /api/license reports. A licence is a signed token, checked with a
+ * key embedded in the build: `active` is an offline answer, not a round trip to
+ * Nucleus. The core names which gated features are open; the UI never infers it.
+ */
+export type LicenseStatus = {
+  plan: 'free' | 'overclock' | 'student'
+  email?: string
+  expires?: string
+  active: boolean
+  unlocked: string[]
+  locked: string[]
+}
+
+/** The four capability keys a licence gates, in the order the screen lists them. */
+export const gatedFeatureKeys = [
+  'hosted_perimeter',
+  'nightscope',
+  'lineup',
+  'cloud_ai',
+] as const
+
+export type GatedFeatureKey = (typeof gatedFeatureKeys)[number]
+
+const planNames: Record<LicenseStatus['plan'], string> = {
+  free: 'Free',
+  overclock: 'Overclock',
+  student: 'Student',
+}
+
+/** "overclock" -> "Overclock"; an unreadable plan is named Free, never invented. */
+export function planName(plan: LicenseStatus['plan']): string {
+  return planNames[plan] ?? 'Free'
+}
+
+/**
+ * The core's answer, made safe. A missing or misspelled list means locked,
+ * never "everything on": the screen may only call a feature unlocked when the
+ * core named it. An old or unreadable plan reads as Free, not as paid.
+ */
+export function normaliseLicense(input: unknown): LicenseStatus {
+  const raw = (input && typeof input === 'object' ? input : {}) as Partial<LicenseStatus>
+  const plan: LicenseStatus['plan'] =
+    raw.plan === 'overclock' || raw.plan === 'student' ? raw.plan : 'free'
+  const list = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
+  return {
+    plan,
+    email: typeof raw.email === 'string' && raw.email.trim() ? raw.email.trim() : undefined,
+    expires: typeof raw.expires === 'string' && raw.expires.trim() ? raw.expires.trim() : undefined,
+    active: raw.active === true,
+    unlocked: list(raw.unlocked),
+    locked: list(raw.locked),
+  }
+}
+
+/** A stored licence that no longer verifies reads as expired, not as free. */
+export function licenseExpired(license: LicenseStatus): boolean {
+  return !license.active && (license.plan === 'overclock' || license.plan === 'student')
+}
+
+/** Only an explicit unlock counts; a key the core did not name stays locked. */
+export function licenseUnlocked(license: LicenseStatus, key: GatedFeatureKey): boolean {
+  return license.active && license.unlocked.includes(key)
+}
+
 export type CoreEvent = {
   ts: string
   session: string
@@ -280,6 +346,19 @@ export const api = {
   // 404 here is the normal state before the first approval, not an error.
   mazeBundle: (appId: number) => request<MazeBundle>(`/api/maze/bundle?appId=${appId}`),
   mazeStats: (appId: number) => request<MazeStats>(`/api/maze/stats?appId=${appId}`),
+  // The licence routes are newer than the shell: a core built before them
+  // answers 404 (and an unfinished one 501). Overclock.tsx keeps the plans up
+  // and says the route is missing, rather than hiding the screen.
+  license: () => request<LicenseStatus>('/api/license'),
+  // 422 means the token is expired, tampered with or malformed; the core's
+  // {"error"} wording is shown verbatim so the user knows whether to renew or
+  // re-paste. DELETE forgets the licence on this machine and answers Free.
+  activateLicense: (token: string) =>
+    request<LicenseStatus>('/api/license', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  deactivateLicense: () => request<LicenseStatus>('/api/license', { method: 'DELETE' }),
 }
 
 export function eventsURL() {

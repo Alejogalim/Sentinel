@@ -24,6 +24,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/maze"
+	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/witness"
@@ -131,6 +132,91 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
 		events.ServeSSE(w, r, bus)
+	})
+
+	// ---- Overclock ----
+	// Activation is checked here, with the public key compiled into this build
+	// and the local clock. There is no network call, ever: the app has to keep
+	// working with the laptop offline, which is most of why a licence is a
+	// signature instead of a server check.
+
+	// licenseStatus reads what the license row says and describes it at now.
+	// Free is the absence of a row, not an error.
+	licenseStatus := func(ctx context.Context, now time.Time) (overclock.Status, error) {
+		token, claims, found, err := st.LoadLicense(ctx)
+		if err != nil {
+			return overclock.Status{}, err
+		}
+		if !found {
+			return overclock.Describe(overclock.Claims{Plan: overclock.PlanFree}, now), nil
+		}
+		// The row is a cache, not the source of truth: describe what the signed
+		// token says. An expired token keeps its stored claims so Describe can
+		// show the date and lock the features; anything else that does not
+		// verify (a hand-edited row, a token from another product) degrades to
+		// Free rather than unlocking gated features.
+		verified, err := overclock.Verify(overclock.PublicKey, token, now)
+		switch {
+		case err == nil:
+			claims = verified
+		case errors.Is(err, overclock.ErrExpired):
+			// keep claims; Describe reports them as expired
+		default:
+			claims = overclock.Claims{Plan: overclock.PlanFree}
+		}
+		return overclock.Describe(claims, now), nil
+	}
+
+	mux.HandleFunc("GET /api/license", func(w http.ResponseWriter, r *http.Request) {
+		status, err := licenseStatus(r.Context(), time.Now())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	})
+
+	mux.HandleFunc("POST /api/license", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+		var body struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		token := strings.TrimSpace(body.Token)
+		if token == "" {
+			writeError(w, http.StatusBadRequest, errors.New("token is required"))
+			return
+		}
+		now := time.Now()
+		claims, err := overclock.Verify(overclock.PublicKey, token, now)
+		if err != nil {
+			// 422: the request is well formed, the licence is not acceptable.
+			// reason is a stable word (expired/signature/malformed/plan) so the
+			// activation screen never has to parse the prose.
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+				"error":  err.Error(),
+				"reason": licenseReason(err),
+			})
+			return
+		}
+		// One licence per install: SaveLicense replaces the old row, so pasting
+		// a new key is reactivation and not a second licence.
+		if err := st.SaveLicense(r.Context(), token, claims); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, overclock.Describe(claims, now))
+	})
+
+	mux.HandleFunc("DELETE /api/license", func(w http.ResponseWriter, r *http.Request) {
+		if err := st.ClearLicense(r.Context()); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, overclock.Describe(overclock.Claims{Plan: overclock.PlanFree}, time.Now()))
 	})
 
 	// Package self-hosting files; registered explicitly so it wins over the reverse proxy below.
@@ -926,6 +1012,23 @@ func writeScanError(w http.ResponseWriter, err error) {
 	writeError(w, http.StatusBadGateway, err)
 }
 
+// licenseReason turns a Verify error into the word the activation screen shows.
+// The UI branches on this instead of on prose, so the messages stay editable.
+func licenseReason(err error) string {
+	switch {
+	case errors.Is(err, overclock.ErrExpired):
+		return "expired"
+	case errors.Is(err, overclock.ErrSignature):
+		return "signature"
+	case errors.Is(err, overclock.ErrMalformed):
+		return "malformed"
+	case errors.Is(err, overclock.ErrPlan):
+		return "plan"
+	default:
+		return "invalid"
+	}
+}
+
 // consentPreview is what POST /api/dragnet/consent returns: the redacted chunks
 // a cloud call would carry, in the order the scan prepared them. ChunksTotal is
 // stated separately so a future cap on the preview cannot make the UI claim the
@@ -951,7 +1054,7 @@ func guard(port string, next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
 			if r.Method == http.MethodOptions {
-				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type")
 				w.WriteHeader(http.StatusNoContent)
 				return

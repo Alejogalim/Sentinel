@@ -50,8 +50,9 @@ export function Settings({
       </Card>
 
       <p className="mt-4 max-w-2xl text-xs text-ash/80">
-        AI provider, license and privacy controls land with the model settings screen. Until then the
-        core reads <code className="font-mono text-ivory">SENTINEL_AI_*</code> from its environment.
+        AI provider and privacy controls land with the model settings screen; the licence and plan
+        live on Overclock. Until then the core reads{' '}
+        <code className="font-mono text-ivory">SENTINEL_AI_*</code> from its environment.
       </p>
     </>
   )

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/overclock"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -262,6 +264,82 @@ func (s *Store) ListWitness(ctx context.Context, appID int64) ([]WitnessRecord, 
 		return nil, fmt.Errorf("store: list witness: %w", err)
 	}
 	return records, nil
+}
+
+// SaveLicense records the active licence: the token is the natural key, so the
+// signature that was checked on activation travels with the row and LoadLicense
+// never has to trust a hand-edited column.
+//
+// Saving replaces whatever was there: one licence per install. A second row for
+// a new token would keep the old one findable, and the store would have to guess
+// which one is real.
+func (s *Store) SaveLicense(ctx context.Context, token string, c overclock.Claims) error {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return errors.New("store: licence token required")
+	}
+	if !overclock.KnownPlan(c.Plan) {
+		return fmt.Errorf("store: licence plan %q is not recognised", c.Plan)
+	}
+
+	// exp 0 means "never", which the schema expresses as NULL rather than as a
+	// timestamp in 1970.
+	var expires any
+	if c.Exp != 0 {
+		expires = formatTime(time.Unix(c.Exp, 0))
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	defer tx.Rollback() // no-op once the commit below succeeds
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM licenses`); err != nil {
+		return fmt.Errorf("store: clear old licence: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO licenses (key, tier, email, issued, expires, revoked) VALUES (?, ?, ?, ?, ?, 0)`,
+		token, c.Plan, c.Email, formatTime(time.Now()), expires); err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: save licence: %w", err)
+	}
+	return nil
+}
+
+// LoadLicense returns the active token and the claims recorded with it. found is
+// false when nothing was activated, which is not an error: a Free install is a
+// normal install.
+func (s *Store) LoadLicense(ctx context.Context) (token string, c overclock.Claims, found bool, err error) {
+	var expires sql.NullString
+	err = s.DB.QueryRowContext(ctx,
+		`SELECT key, tier, COALESCE(email, ''), expires FROM licenses WHERE revoked = 0 ORDER BY issued DESC LIMIT 1`).
+		Scan(&token, &c.Plan, &c.Email, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", overclock.Claims{}, false, nil
+	}
+	if err != nil {
+		return "", overclock.Claims{}, false, fmt.Errorf("store: load licence: %w", err)
+	}
+	if expires.Valid && expires.String != "" {
+		exp, perr := time.Parse(time.RFC3339, expires.String)
+		if perr != nil {
+			return "", overclock.Claims{}, false, fmt.Errorf("store: parse licence expiry: %w", perr)
+		}
+		c.Exp = exp.Unix()
+	}
+	return token, c, true, nil
+}
+
+// ClearLicense deactivates the install. It is idempotent: clearing twice is not
+// an error, because deactivation is a destination, not a transition.
+func (s *Store) ClearLicense(ctx context.Context) error {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM licenses`); err != nil {
+		return fmt.Errorf("store: clear licence: %w", err)
+	}
+	return nil
 }
 
 // formatTime renders t as RFC3339 UTC, the schema's timestamp form.
