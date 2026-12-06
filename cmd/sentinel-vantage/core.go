@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
@@ -520,11 +522,9 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return
 		}
 
-		// Persist so a restart does not lose the scan, and so Lineup/Nightscope
-		// can read history without re-scanning.
-		if err := st.SaveFindings(r.Context(), target.ID, rep.Findings); err != nil {
-			log.Printf("dragnet: saving findings for %s: %v", target.Name, err)
-		}
+		// Findings are persisted by SaveReport in the same transaction as the
+		// report; a second writer here made findings.created drift from
+		// reports.scanned_at and turned a NULL line into 0.
 
 		// The shell watches this stream; a scan is a score event.
 		bus.Publish(events.Event{
@@ -1071,14 +1071,15 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		path := filepath.Join(dir, target.Name+".bundle.json")
+		bundleName := bundleFileName(target.Name, target.ID)
+		path := filepath.Join(dir, bundleName+".bundle.json")
 		if err := maze.Save(path, approved); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		// Perimeter verifies the signature before serving a decoy; it needs the
 		// public half next to the bundle.
-		pubPath := filepath.Join(dir, target.Name+".bundle.pub.pem")
+		pubPath := filepath.Join(dir, bundleName+".bundle.pub.pem")
 		if err := os.WriteFile(pubPath, maze.PublicKeyPEM(key), 0o644); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -1106,7 +1107,42 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		b, ok := mazeApproved[id]
 		mazeMu.Unlock()
 		if !ok {
-			writeError(w, http.StatusNotFound, errors.New("no approved maze bundle for this app"))
+			// The approved map is in memory; the signed bundle is on disk. After a
+			// restart the screen used to say "not approved" while Perimeter served
+			// the file. Load and verify it, so both agree.
+			apps, err := st.ListApps(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			var app store.App
+			found := false
+			for _, a := range apps {
+				if a.ID == id {
+					app, found = a, true
+					break
+				}
+			}
+			if !found {
+				writeError(w, http.StatusNotFound, errors.New("unknown app"))
+				return
+			}
+			dir := filepath.Join(filepath.Dir(maze.KeyPath()), "maze")
+			fromDisk, err := maze.Load(filepath.Join(dir, bundleFileName(app.Name, app.ID)+".bundle.json"))
+			if err != nil {
+				writeError(w, http.StatusNotFound, errors.New("no approved maze bundle for this app"))
+				return
+			}
+			if key, err := maze.LoadOrCreateKey(); err == nil {
+				if verr := maze.VerifyBundle(fromDisk, key.Public().(ed25519.PublicKey)); verr != nil {
+					writeError(w, http.StatusConflict, fmt.Errorf("stored bundle does not verify: %w", verr))
+					return
+				}
+			}
+			mazeMu.Lock()
+			mazeApproved[id] = fromDisk
+			mazeMu.Unlock()
+			writeJSON(w, http.StatusOK, fromDisk)
 			return
 		}
 		writeJSON(w, http.StatusOK, b)
@@ -2199,6 +2235,36 @@ func probeOllama(ctx context.Context) ollamaStatus {
 		}
 	}
 	out.Detected = true
+	return out
+}
+
+// bundleFileName turns an app name into one path segment. Names are user input:
+// "research/../../etc" must not be able to write outside the bundle directory,
+// and the result must not contain a parent segment even without a separator.
+func bundleFileName(name string, appID int64) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range name {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || r == '_' || r == '.':
+			b.WriteRune(r)
+			dash = false
+		case r == '-':
+			b.WriteRune(r)
+			dash = false
+		default:
+			if !dash {
+				b.WriteByte('-')
+				dash = true
+			}
+		}
+	}
+	out := strings.Trim(strings.TrimSpace(b.String()), ".-")
+	out = strings.ReplaceAll(out, "..", "-")
+	out = strings.Trim(out, ".-")
+	if out == "" {
+		return fmt.Sprintf("app-%d", appID)
+	}
 	return out
 }
 

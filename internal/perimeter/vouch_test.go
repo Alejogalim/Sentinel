@@ -89,7 +89,7 @@ func TestVouchGateValidTokenPasses(t *testing.T) {
 
 	for name, claims := range map[string]map[string]any{
 		"unix exp":      liveClaims(),
-		"rfc3339 exp":   {"email": "a@b.test", "exp": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+		"rfc3339 exp":   {"email": "a@b.test", "tier": "verified", "exp": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
 		"extra claims":  {"email": "a@b.test", "tier": "verified", "iat": 1, "exp": time.Now().Add(time.Hour).Unix()},
 		"padded base64": nil, // built below, same claims, padded signature
 	} {
@@ -349,5 +349,41 @@ func TestVerifiedClientBypassesRecordBudget(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "SKU-199") {
 		t.Fatalf("export body truncated: %d bytes", rec.Body.Len())
+	}
+}
+
+// The Perimeter verifier had drifted from internal/vouch: it ignored the tier
+// claim, so a lower tier (or a token with no tier at all) reached the upstream.
+func TestVouchGateRejectsNonVerifiedTier(t *testing.T) {
+	_, priv, path := vouchKeyPair(t)
+	reached := false
+	h := VouchGate(path, VouchPath)(vouchNext(&reached))
+
+	for name, claims := range map[string]map[string]any{
+		"tier basic": {"email": "a@b.test", "tier": "basic", "exp": time.Now().Add(time.Hour).Unix()},
+		"no tier":    {"email": "a@b.test", "exp": time.Now().Add(time.Hour).Unix()},
+	} {
+		token := vouchToken(t, priv, claims)
+		if rec := gateRequest(t, h, VouchPath, token); rec.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d, want 403", name, rec.Code)
+		}
+	}
+	if reached {
+		t.Fatal("a non-verified tier reached the protected handler")
+	}
+}
+
+// The path match is case-insensitive: an upstream may serve the same route in
+// another case, and the gate must not be bypassed by capitalisation.
+func TestVouchGateMatchesPathCaseInsensitively(t *testing.T) {
+	_, _, path := vouchKeyPair(t)
+	reached := false
+	h := VouchGate(path, VouchPath)(vouchNext(&reached))
+
+	if rec := gateRequest(t, h, "/API/MATERIALS/EXPORT", ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("uppercase path without a token: status %d, want 403", rec.Code)
+	}
+	if reached {
+		t.Fatal("uppercase path reached the upstream without a token")
 	}
 }

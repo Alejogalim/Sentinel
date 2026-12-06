@@ -79,7 +79,9 @@ func (g *vouchGate) wrap(next http.Handler) http.Handler {
 // guards reports whether p is the protected path, ignoring a trailing slash or a
 // doubled segment so a cosmetic rewrite cannot slip past the tier.
 func (g *vouchGate) guards(p string) bool {
-	return path.Clean(p) == path.Clean(g.protected)
+	// Case-insensitive: an upstream (Express, IIS, some nginx rewrites) may serve
+	// /API/MATERIALS/EXPORT from the same handler, so the gate must match it too.
+	return strings.EqualFold(path.Clean(p), path.Clean(g.protected))
 }
 
 // allow reports whether r carries a valid verified-client cookie. No key means
@@ -177,10 +179,16 @@ func VerifyVouchToken(pub ed25519.PublicKey, token string, now time.Time) error 
 		return errors.New("malformed payload")
 	}
 	var claims struct {
-		Exp json.RawMessage `json:"exp"`
+		Exp  json.RawMessage `json:"exp"`
+		Tier string          `json:"tier"`
 	}
 	if err := json.Unmarshal(body, &claims); err != nil {
 		return errors.New("payload is not JSON")
+	}
+	// The tier is in the payload so a lower tier cannot be mistaken for the
+	// verified one; internal/vouch enforces this, and this copy had drifted.
+	if claims.Tier != "verified" {
+		return errors.New("token is not for the verified tier")
 	}
 	exp, err := vouchExpiry(claims.Exp)
 	if err != nil {
