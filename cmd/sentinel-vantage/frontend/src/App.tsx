@@ -4,6 +4,7 @@ import {
   Gauge,
   KeyRound,
   LayoutGrid,
+  Menu,
   Moon,
   Plus,
   Radar,
@@ -13,6 +14,7 @@ import {
   Settings as SettingsIcon,
   Stamp,
   Waypoints,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -122,13 +124,25 @@ function Shell({
   })
   const [screen, setScreen] = useState<ScreenId>('apps')
   const [addOpen, setAddOpen] = useState(false)
+  const [navOpen, setNavOpen] = useState(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
 
   // Moving between features should not leave focus and scroll behind.
   useEffect(() => {
     headingRef.current?.focus()
     window.scrollTo({ top: 0 })
+    setNavOpen(false)
   }, [screen])
+
+  // The narrow-window sidebar closes with Escape.
+  useEffect(() => {
+    if (!navOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNavOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [navOpen])
 
   const visible = useMemo(
     () => nav.filter((n) => (brand === 'vantage' ? vantageNav.includes(n.id) : n.id !== 'vantage')),
@@ -164,14 +178,34 @@ function Shell({
       </a>
 
       <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[88rem] flex-col px-6">
-        <header className="sticky top-0 z-30 bg-void pb-3 pt-5">
-          <div className="flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 bg-void py-4">
+          <div className="flex items-center gap-4">
             <img
               src={brand === 'vantage' ? vantageLockup : lockup}
               alt={brand === 'vantage' ? 'Vantage' : 'Sentinel'}
               className="h-8 w-auto shrink-0"
             />
-            <div className="flex items-center gap-3">
+
+            <nav
+              className="hidden min-[1600px]:flex flex-1 items-center justify-center gap-0.5"
+              aria-label="Features"
+            >
+              {visible.map((item) => (
+                <NavButton
+                  key={item.id}
+                  item={item}
+                  active={screen === item.id}
+                  onClick={() => setScreen(item.id)}
+                />
+              ))}
+              <NavButton
+                item={{ id: 'settings', label: 'Settings', icon: SettingsIcon }}
+                active={screen === 'settings'}
+                onClick={() => setScreen('settings')}
+              />
+            </nav>
+
+            <div className="ml-auto flex shrink-0 items-center gap-3">
               {core.status !== 'online' && (
                 <span className="flex items-center gap-2 text-[11px] text-ash-dim">
                   <span aria-hidden className="size-1.5 rounded-full bg-ash/40" />
@@ -179,28 +213,61 @@ function Shell({
                 </span>
               )}
               <BrandToggle brand={brand} onChange={changeBrand} />
+              <Button
+                variant="ghost"
+                size="icon"
+                className="min-[1600px]:hidden"
+                aria-label="Open sections"
+                aria-expanded={navOpen}
+                onClick={() => setNavOpen(true)}
+              >
+                <Menu />
+              </Button>
             </div>
           </div>
-
-          <nav
-            className="mt-3 flex flex-wrap items-center justify-center gap-0.5"
-            aria-label="Features"
-          >
-            {visible.map((item) => (
-              <NavButton
-                key={item.id}
-                item={item}
-                active={screen === item.id}
-                onClick={() => setScreen(item.id)}
-              />
-            ))}
-            <NavButton
-              item={{ id: 'settings', label: 'Settings', icon: SettingsIcon }}
-              active={screen === 'settings'}
-              onClick={() => setScreen('settings')}
-            />
-          </nav>
         </header>
+
+        {navOpen && (
+          <div className="fixed inset-0 z-40 min-[1600px]:hidden">
+            <button
+              type="button"
+              aria-label="Close sections"
+              className="absolute inset-0 cursor-default bg-void/70"
+              onClick={() => setNavOpen(false)}
+            />
+            <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] overflow-y-auto border-r border-seam bg-void p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <span className="text-[11px] uppercase tracking-widest text-ash-dim">Sections</span>
+                <Button variant="ghost" size="icon" aria-label="Close sections" onClick={() => setNavOpen(false)}>
+                  <X />
+                </Button>
+              </div>
+              <nav className="flex flex-col gap-0.5" aria-label="Features">
+                {visible.map((item) => (
+                  <NavButton
+                    key={item.id}
+                    item={item}
+                    active={screen === item.id}
+                    wide
+                    onClick={() => {
+                      setScreen(item.id)
+                      setNavOpen(false)
+                    }}
+                  />
+                ))}
+                <NavButton
+                  item={{ id: 'settings', label: 'Settings', icon: SettingsIcon }}
+                  active={screen === 'settings'}
+                  wide
+                  onClick={() => {
+                    setScreen('settings')
+                    setNavOpen(false)
+                  }}
+                />
+              </nav>
+            </aside>
+          </div>
+        )}
 
         <main id="main" tabIndex={-1} className="scroll-thin flex-1 pb-10 outline-none">
           <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
@@ -340,10 +407,13 @@ function NavButton({
   item,
   active,
   onClick,
+  wide = false,
 }: {
   item: { id: ScreenId; label: string; icon: LucideIcon }
   active: boolean
   onClick: () => void
+  /** Full-width row, for the narrow-window sidebar. */
+  wide?: boolean
 }) {
   const Icon = item.icon
   return (
@@ -352,7 +422,8 @@ function NavButton({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'btn-fill flex h-9 items-center gap-2 px-4 text-[13px]',
+        'btn-fill flex h-9 items-center gap-2 text-[13px]',
+        wide ? 'w-full justify-start px-3' : 'shrink-0 px-3',
         '[--btn-fill:color-mix(in_oklab,var(--color-gold)_10%,transparent)]',
         '[--btn-hover-color:var(--color-ivory)]',
         active
