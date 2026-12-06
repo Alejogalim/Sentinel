@@ -180,3 +180,21 @@ defaults are doing the work — worth a look before the demo.
 
 Until those two are addressed, T3's second half is **not** met: the policy is
 correct and unit-tested, but the live gateway serves decoys to humans.
+
+---
+
+## Update — T5 and T6 are done; all six teammate tasks are built
+
+Branches pushed and green: `teammate/apps-shell`, `teammate/dragnet`, `teammate/witness`, `teammate/maze`, `teammate/overclock`, `teammate/vantage-modes`, `teammate/vouch`.
+
+**`scripts/e2e.sh` is the audit.** It checks T0–T6 against the running services and prints PASS/FAIL/SKIP with the observed value. Latest run, after restarting services that predated the source: **33 PASS, 0 FAIL, 1 SKIP** (witness bundles live in SQLite, by design). `docs/e2e-report.md` has the table.
+
+**Restart the demo services before recording.** Two of them were older than the source and behaved differently: the old Perimeter served a decoy on the first ask (the ordering bug) and had no Vouch gate. After restart, a fresh session's first decoy probe stays at level 1 and gets the upstream page.
+
+**Still yours:**
+1. The detector's false positives (headed Chrome reaches level 3 at 0.95). Everything else about Maze is now correct.
+2. Merge the six branches into `main` — only T0/T1 are there.
+3. Tripwire (`tripwire.Generate`/`List`) — Maze canaries are placeholders, Witness canaries empty.
+4. Carbon (L5) — T4's dogfooding step and the Carbon feature.
+
+**New operational notes:** Vouch keeps WebAuthn credentials in memory, so restarting Tradequote forgets enrolments (expected for the demo). `vouch.pub.pem` appears on first enrolment; until then Perimeter's Vouch gate logs "gate disabled" and the app's own check still enforces the 403.
