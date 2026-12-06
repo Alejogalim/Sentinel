@@ -68,59 +68,39 @@
   background-image: linear-gradient(180deg, var(--color-gold-bright), var(--color-gold) 45%, var(--color-gold-deep));
 }
 
-/* Primary action: gold outline at rest; on hover or keyboard focus the solid
-   gold rises from the bottom edge. The text flips late in the sweep so it is
-   never black-on-black: the fill reaches the label before the label turns
-   black, and turns back to gold only after the fill has drained away. */
-.btn-gold-fill {
+/* Every button lights up from the bottom edge on hover. The fill colour and
+   the hover label colour are set per variant with --btn-fill / --btn-hover-color. */
+.btn-fill {
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  color: var(--color-gold);
-  border: 1px solid color-mix(in oklab, var(--color-gold) 70%, transparent);
-  background: color-mix(in oklab, var(--color-void) 70%, transparent);
-  transition:
-    color 70ms ease 140ms,
-    border-color 180ms ease;
+  transition: color 70ms ease 140ms;
 }
 
-.btn-gold-fill::before {
+.btn-fill::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: var(--color-gold);
+  background: var(--btn-fill, var(--color-gold));
   transform: scaleY(0);
   transform-origin: bottom;
-  transition:
-    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 120ms ease;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.btn-gold-fill:hover {
-  color: var(--color-void);
-  border-color: var(--color-gold);
-  transition:
-    color 56ms ease 70ms,
-    border-color 180ms ease;
-}
-
-.btn-gold-fill:hover::before {
+.btn-fill:hover::before {
   transform: scaleY(1);
 }
 
+.btn-fill:hover {
+  color: var(--btn-hover-color, var(--color-void));
+  transition: color 56ms ease 70ms;
+}
+
 /* Keyboard focus must not look pressed: ring only, no fill. */
-.btn-gold-fill:focus-visible {
-  border-color: var(--color-gold);
-}
-
-.btn-gold-fill:active::before {
-  background: var(--color-gold-deep);
-}
-
-.scroll-thin {
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-seam) transparent;
+.btn-fill:focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
 }
 
 /* Dialog entry. CSS keyframes, not the `animate-in` class (not installed). */

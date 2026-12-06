@@ -114,17 +114,16 @@ function Shell({
       <AsciiRain />
 
       <aside className="relative z-10 flex w-56 shrink-0 flex-col border-r border-seam/60">
-        <div className="flex items-center gap-2.5 px-4 py-4">
+        {/* The rule under the lockup is the same 56px datum as the header's
+            border, so the divider reads as one line across the whole shell. */}
+        <div className="flex h-14 items-center gap-2.5 border-b border-seam/60 px-4">
           <img src={sentinelMark} alt="" aria-hidden className="h-10 w-auto shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="font-lockup text-[12px] leading-none tracking-[0.14em] text-ivory">
-              SENTINEL
-            </div>
-            <div aria-hidden className="mt-2 h-px w-full bg-ash/25" />
-            <div className="mt-1.5 font-mono text-[8px] uppercase leading-none tracking-[0.18em] text-ash">
-              You were here first
-            </div>
+          <div className="min-w-0 flex-1 font-lockup text-[12px] leading-none tracking-[0.14em] text-ivory">
+            SENTINEL
           </div>
+        </div>
+        <div className="px-4 pb-1 pt-2 font-mono text-[8px] uppercase leading-none tracking-[0.18em] text-ash">
+          You were here first
         </div>
 
         <nav className="flex-1 space-y-5 px-2 py-2">
