@@ -583,7 +583,15 @@ export function Dragnet({
                             </button>
                           </h3>
 
-                          <div id={`rows-${g.category}`} hidden={!open}>
+                          <div
+                            id={`rows-${g.category}`}
+                            inert={!open}
+                            className={cn(
+                              'grid overflow-hidden transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
+                              open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
+                            )}
+                          >
+                            <div className="min-h-0">
                             <table className="w-full border-collapse text-[13px]">
                               <caption className="sr-only">
                                 {g.label}: {g.findings.length} findings
@@ -771,6 +779,7 @@ export function Dragnet({
                                 )}
                               </tbody>
                             </table>
+                            </div>
                           </div>
                         </section>
                       )
