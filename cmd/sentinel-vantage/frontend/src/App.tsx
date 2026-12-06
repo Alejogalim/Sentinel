@@ -27,7 +27,7 @@ import { useApps } from './lib/useApps'
 import { AppSelectionProvider, useAppSelection } from './lib/appSelection'
 import { useCore, type CoreStatus } from './lib/useCore'
 import { useEvents } from './lib/useEvents'
-import sentinelMark from './assets/sentinel-mark.png'
+import { SentinelMark } from './components/SentinelMark'
 import { cn } from './lib/utils'
 
 type Mode = 'simple' | 'advanced'
@@ -117,7 +117,7 @@ function Shell({
         {/* Name and strapline stay together in the lockup; the rule below them
             is the same 72px datum as the header's border. */}
         <div className="flex h-[72px] items-center gap-2.5 border-b border-seam/60 px-4">
-          <img src={sentinelMark} alt="" aria-hidden className="h-10 w-auto shrink-0" />
+          <SentinelMark className="h-10 w-auto shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="font-lockup text-[12px] leading-none tracking-[0.14em] text-ivory">
               SENTINEL
