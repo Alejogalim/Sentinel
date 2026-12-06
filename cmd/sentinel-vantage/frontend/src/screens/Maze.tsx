@@ -5,6 +5,7 @@ import {
   type MazeBundle,
   type MazeDecoy,
   type MazeProblem,
+  type MazeStats,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
@@ -94,6 +95,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const [problems, setProblems] = useState<MazeProblem[]>([])
   /** True only after this core has signed a bundle; a draft is never signed. */
   const [signed, setSigned] = useState(false)
+  const [stats, setStats] = useState<MazeStats | null>(null)
 
   const [drafting, setDrafting] = useState(false)
   const [approving, setApproving] = useState(false)
@@ -269,6 +271,24 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     }
   }, [approving, selected])
 
+  // The core counts requests per app; a missing route hides the box, never a 0.
+  useEffect(() => {
+    setStats(null)
+    if (selected === null || status !== 'online') return
+    let alive = true
+    api
+      .mazeStats(selected)
+      .then((counters) => {
+        if (alive) setStats(counters)
+      })
+      .catch(() => {
+        if (alive) setStats(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [selected, status])
+
   const appIds = apps.map((a) => a.id).join(',')
   useEffect(() => {
     if (status !== 'online' || apps.length === 0) {
@@ -418,6 +438,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             </section>
           )}
           <StagePrimer />
+          {stats && <Absorbed stats={stats} />}
         </>
       )}
 
@@ -894,6 +915,72 @@ function StagePrimer() {
                 ))}
               </div>
             )}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+/**
+ * What the decoys have absorbed so far. The counts come from the core; a missing
+ * or malformed number is left out rather than rendered as a convincing 0.
+ */
+function Absorbed({ stats }: { stats: MazeStats }) {
+  const absorbed = Number.isFinite(stats.decoyHits) ? stats.decoyHits : null
+  const agents = Number.isFinite(stats.agentRequests) ? stats.agentRequests : null
+  const humans = Number.isFinite(stats.humanRequests) ? stats.humanRequests : null
+  if (absorbed === null) return null
+
+  const cells: { value: number; label: string; dot: string; body: string }[] = [
+    {
+      value: absorbed,
+      label: 'absorbed by decoys',
+      dot: 'bg-ember',
+      body: 'A flagged session asked for the app and was handed a fake route carrying a canary instead.',
+    },
+  ]
+  if (agents !== null) {
+    cells.push({
+      value: agents,
+      label: 'agent requests',
+      dot: 'bg-gold',
+      body: 'Every request the core has counted from an agent session.',
+    })
+  }
+  if (humans !== null) {
+    cells.push({
+      value: humans,
+      label: 'human requests',
+      dot: 'bg-ash',
+      body: 'A person is never served a decoy — only a session that already misbehaved is.',
+    })
+  }
+
+  return (
+    <section className="mt-5 border bg-transparent" aria-labelledby="maze-absorbed">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-6 py-3">
+        <h2 id="maze-absorbed" className="text-[13px] font-medium text-ivory">
+          Absorbed and stopped
+        </h2>
+        <span className="font-mono text-[11px] text-ash-dim">counted by the core · not estimated</span>
+      </div>
+      <div className={cn('grid', cells.length === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2')}>
+        {cells.map((cell, i) => (
+          <div
+            key={cell.label}
+            className={cn('p-6', i > 0 && 'border-t md:border-l md:border-t-0')}
+          >
+            <div className="flex items-center gap-2">
+              <span aria-hidden className={cn('size-2 shrink-0 rounded-full', cell.dot)} />
+              <span className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
+                {cell.label}
+              </span>
+            </div>
+            <div className="mt-2 font-mono text-[28px] leading-none tabular-nums text-ivory">
+              {cell.value.toLocaleString()}
+            </div>
+            <p className="mt-2 text-[12px] leading-[1.55] text-ash">{cell.body}</p>
           </div>
         ))}
       </div>
