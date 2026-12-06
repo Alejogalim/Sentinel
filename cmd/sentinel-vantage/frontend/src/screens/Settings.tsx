@@ -26,8 +26,7 @@ export function Settings({
   return (
     <>
       <div className="mb-6">
-        <h1 className="text-xl font-semibold">Settings</h1>
-        <p className="mt-1 text-sm text-ash">Where Vantage talks to the rest of Sentinel.</p>
+        <p className="text-[13px] leading-[1.55] text-ash">Where Vantage talks to the rest of Sentinel.</p>
       </div>
 
       <Card>

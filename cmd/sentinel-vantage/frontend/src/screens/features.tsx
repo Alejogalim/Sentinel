@@ -61,7 +61,7 @@ export function FeatureScreen({ screenKey }: { screenKey: string }) {
     <>
       <div className="mb-6">
         <div className="flex items-center gap-2">
-          <h1 className="text-xl font-semibold">{f.title}</h1>
+          <h2 className="text-[15px] font-medium text-ivory">{f.title}</h2>
           <Badge tone="ash">{f.owner}</Badge>
         </div>
         <p className="mt-1 text-sm text-ash">{f.question}</p>

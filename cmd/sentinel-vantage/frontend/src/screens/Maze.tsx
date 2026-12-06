@@ -8,6 +8,7 @@ import {
   type MazeStats,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -117,7 +118,7 @@ function onTabKey(
 }
 
 export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const { selectedId: selected, setSelectedId: setSelected } = useAppSelection()
   const [bundle, setBundle] = useState<MazeBundle | null>(null)
   const [problems, setProblems] = useState<MazeProblem[]>([])
   /** True only after this core has signed a bundle; a draft is never signed. */
@@ -139,10 +140,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   /** A draft on screen must survive a core blip; only a fresh store read sets it. */
   const bundleRef = useRef<MazeBundle | null>(null)
   const loadSeq = useRef(0)
-
-  useEffect(() => {
-    if (selected === null && apps.length > 0) setSelected(apps[0].id)
-  }, [apps, selected])
 
   useEffect(() => {
     selectedRef.current = selected
@@ -342,8 +339,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-xl">
-          <h1 className="text-xl font-semibold">Maze</h1>
-          <p className="mt-1 text-sm text-ash">
+          <p className="text-[13px] leading-[1.55] text-ash">
             Agents get the truth first; only a session that has already misbehaved gets a decoy.
           </p>
         </div>

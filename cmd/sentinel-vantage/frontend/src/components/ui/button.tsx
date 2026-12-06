@@ -10,7 +10,8 @@ const buttonVariants = cva(
         // Interactive gold fill lives in styles.css (.btn-gold-fill) because it
         // needs a pseudo-element and timing that utilities can't express.
         primary: 'btn-gold-fill',
-        secondary: 'bg-raised text-ivory hover:bg-seam/60 border border-seam transition-colors duration-200',
+        secondary:
+          'bg-raised text-ivory hover:bg-seam/60 border border-seam transition-colors duration-200',
         ghost: 'text-ash hover:text-ivory hover:bg-raised transition-colors duration-200',
         danger: 'bg-ember text-black hover:opacity-90 transition-opacity duration-200',
       },
@@ -26,11 +27,28 @@ const buttonVariants = cva(
 )
 
 export type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> &
-  VariantProps<typeof buttonVariants>
+  VariantProps<typeof buttonVariants> & {
+    /** Shows a spinner, marks the control busy, and blocks repeats. */
+    loading?: boolean
+  }
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => (
-    <button ref={ref} className={cn(buttonVariants({ variant, size }), className)} {...props} />
+  ({ className, variant, size, loading, disabled, children, ...props }, ref) => (
+    <button
+      ref={ref}
+      className={cn(buttonVariants({ variant, size }), className)}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      {...props}
+    >
+      {loading && (
+        <span
+          aria-hidden
+          className="size-3 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent"
+        />
+      )}
+      {children}
+    </button>
   ),
 )
 Button.displayName = 'Button'

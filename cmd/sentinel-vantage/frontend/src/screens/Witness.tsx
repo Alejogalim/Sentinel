@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -71,7 +72,7 @@ function newestFirst(a: WitnessView, b: WitnessView) {
 }
 
 export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const { selectedId: selected, setSelectedId: setSelected } = useAppSelection()
   const [bundles, setBundles] = useState<WitnessView[]>([])
   const [listLoading, setListLoading] = useState(false)
   const [listProblem, setListProblem] = useState<Problem | null>(null)
@@ -87,10 +88,6 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
   /** The app on screen, so an answer for a previous app is never shown as this one's. */
   const selectedRef = useRef<number | null>(selected)
   const listSeq = useRef(0)
-
-  useEffect(() => {
-    if (selected === null && apps.length > 0) setSelected(apps[0].id)
-  }, [apps, selected])
 
   useEffect(() => {
     selectedRef.current = selected
@@ -218,8 +215,7 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-xl">
-          <h1 className="text-xl font-semibold">Witness</h1>
-          <p className="mt-1 text-sm text-ash">
+          <p className="text-[13px] leading-[1.55] text-ash">
             A timestamped record of what your app was and when — enough to prove you had it first,
             without uploading your code.
           </p>

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { api, type ApplyResult, type Finding, type ScanReport } from '../lib/api'
 import type { AppView } from '../lib/useApps'
+import { ChevronDown } from 'lucide-react'
 import { AiTriageToggle } from '../components/AiTriageToggle'
 import { ConsentDialog } from '../components/ConsentDialog'
 import { FixDialog } from '../components/FixDialog'
@@ -11,6 +12,7 @@ import { useAIStatus } from '../lib/useAIStatus'
 import { copyText } from '../lib/clipboard'
 import type { CoreStatus } from '../lib/useCore'
 import { cn } from '../lib/utils'
+import { useAppSelection } from '../lib/appSelection'
 
 const categoryLabel: Record<Finding['category'], string> = {
   secret: 'Secret in the bundle',
@@ -22,18 +24,19 @@ const categoryLabel: Record<Finding['category'], string> = {
 }
 
 const severityTone: Record<Finding['severity'], string> = {
-  critical: 'text-ember border-ember/40',
-  high: 'text-ember/90 border-ember/30',
-  medium: 'text-gold border-gold/30',
-  low: 'text-ash border-seam',
+  critical: 'bg-ember text-void border-ember',
+  high: 'border-ember/70 text-ember',
+  medium: 'border-ash/40 text-ivory',
+  low: 'border-seam text-ash',
 }
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
 
-function scoreTone(score: number) {
-  if (score >= 80) return 'text-verdigris'
-  if (score >= 50) return 'text-gold'
-  return 'text-ember'
+const severityRail: Record<Finding['severity'], string> = {
+  critical: 'bg-ember',
+  high: 'bg-ember/70',
+  medium: 'bg-ash/40',
+  low: 'bg-seam',
 }
 
 function shortLocation(f: Finding) {
@@ -56,13 +59,15 @@ function tidyTriageNote(n: string) {
 }
 
 export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const { selectedId: selected, setSelectedId: setSelected } = useAppSelection()
   const [report, setReport] = useState<ScanReport | null>(null)
   const [scanning, setScanning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** The finding whose patch is open in the dialog. */
   const [fixFor, setFixFor] = useState<Finding | null>(null)
-  /** findingId -> file the core wrote, so a card can say what already happened. */
+  /** The finding whose details are expanded in the table. */
+  const [expanded, setExpanded] = useState<string | null>(null)
+  /** findingId -> file the core wrote, so a row can say what already happened. */
   const [applied, setApplied] = useState<Record<string, string>>({})
   const [aiOn, setAiOn] = useState(false)
   /** Cloud AI: review the redacted chunks before anything is sent. */
@@ -73,10 +78,6 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const ai = useAIStatus(status)
   /** The app currently on screen, for results that arrive after a switch. */
   const selectedRef = useRef<number | null>(selected)
-
-  useEffect(() => {
-    if (selected === null && apps.length > 0) setSelected(apps[0].id)
-  }, [apps, selected])
 
   useEffect(() => {
     selectedRef.current = selected
@@ -186,8 +187,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Dragnet</h1>
-          <p className="mt-1 text-sm text-ash">
+          <p className="text-[13px] leading-[1.55] text-ash">
             What your app hands to anyone who opens it: secrets, logic, source maps, prompts.
           </p>
         </div>
@@ -238,7 +238,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
               )}
             >
               {a.name}
-              <span className="ml-2 text-ash/60">{a.isURL ? 'URL' : 'folder'}</span>
+              <span className="ml-2 text-ash-dim">{a.isURL ? 'URL' : 'folder'}</span>
             </button>
           ))}
         </div>
@@ -255,10 +255,16 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
           <div className="space-y-2">
             <Card className="h-fit text-center">
               <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
-              <div className={cn('font-display text-6xl leading-none mt-2', scoreTone(report.score))}>
+              <div className={cn('mt-2 font-display text-6xl leading-none', report.score < 50 ? 'text-ember' : 'text-ivory')}>
                 {report.score}
               </div>
-              <div className="mt-1 text-xs text-ash">out of 100 · lower is worse</div>
+              <div aria-hidden className="mx-auto mt-3 h-1 w-24 overflow-hidden rounded-full bg-raised">
+                <div
+                  className={cn('h-full rounded-full', report.score < 50 ? 'bg-ember' : 'bg-ash')}
+                  style={{ width: `${Math.max(0, Math.min(100, report.score))}%` }}
+                />
+              </div>
+              <div className="mt-2 text-xs text-ash">out of 100 · lower is worse</div>
               <div className="mt-4 space-y-1 text-left text-[11px] text-ash">
                 <div className="flex justify-between">
                   <span>Findings</span>
@@ -278,7 +284,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                 </div>
               </div>
               {otherNotes.length > 0 && (
-                <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash/70">
+                <div className="mt-4 border-t border-seam pt-3 text-left text-[10px] text-ash-dim">
                   {otherNotes.map((n) => (
                     <div key={n} className="mb-1">
                       {n}
@@ -291,7 +297,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
             {triageLine && (
               // One line, not the notes dump: what the AI step sent, in the core's
               // own words. The full sentence stays in the DOM for screen readers.
-              <p className="truncate text-[11px] leading-snug text-ash/80" title={triageLine}>
+              <p className="truncate text-[11px] leading-snug text-ash" title={triageLine}>
                 <span className="text-ash">AI triage · </span>
                 {triageLine}
               </p>
@@ -300,7 +306,7 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
           <div className="space-y-3">
             {report.kind === 'url' && report.findings.length > 0 && (
-              <p className="text-xs text-ash/80">
+              <p className="text-xs text-ash">
                 URL scans read the live page, so there is no file to patch. Copy a fix to take it to
                 your code.
               </p>
@@ -315,75 +321,122 @@ export function Dragnet({ apps, status }: { apps: AppView[]; status: CoreStatus 
                 </CardBody>
               </Card>
             ) : (
-              SEVERITIES.filter((sev) => report.findings.some((f) => f.severity === sev)).map((sev) => (
-                <section key={sev} aria-labelledby={`sev-${sev}`}>
-                  <h2
-                    id={`sev-${sev}`}
-                    className="mb-2 mt-1 text-[11px] uppercase tracking-widest text-ash"
-                  >
-                    {sev} · {report.findings.filter((f) => f.severity === sev).length}
-                  </h2>
-                  <div className="space-y-3">
-                    {report.findings.filter((f) => f.severity === sev).map((f) => (
-                <Card key={f.id}>
-                  <CardHeader>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className={cn('rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide', severityTone[f.severity])}>
-                          {f.severity}
-                        </span>
-                        <CardTitle>{categoryLabel[f.category]}</CardTitle>
-                      </div>
-                      <p className="mt-1 truncate font-mono text-[11px] text-ash" title={shortLocation(f)}>
-                        {shortLocation(f)}
-                      </p>
-                    </div>
-                    <span className="text-[10px] text-ash/60">{f.id}</span>
-                  </CardHeader>
-                  <CardBody>
-                    <p className="rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90 overflow-hidden">
-                      {f.evidence}
-                    </p>
-                    <p className="mt-3">{f.why}</p>
-                    <p className="mt-2 text-ivory">
-                      <span className="text-ash">Fix: </span>
-                      {f.fix}
-                    </p>
-                    {report.kind === 'url' ? (
-                      // No files on the other side of a URL scan, so the fix is
-                      // guidance to copy — never a claim that something was patched.
-                      <div className="mt-3">
-                        <CopyFixButton finding={f} />
-                      </div>
-                    ) : (
-                      f.autofix && (
-                        <div className="mt-3 flex flex-wrap items-center gap-3">
-                          <Badge tone="gold">autofix available</Badge>
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
-                            onClick={() => setFixFor(f)}
-                          >
-                            Fix…
-                            <span className="sr-only"> — {categoryLabel[f.category]}</span>
-                          </Button>
-                          {applied[f.id] && (
-                            <span className="text-[11px] text-verdigris">
-                              patched <span className="font-mono">{applied[f.id]}</span> · scan again
-                              to verify
-                            </span>
-                          )}
-                        </div>
-                      )
-                    )}
-                  </CardBody>
-                </Card>
-                    ))}
-                  </div>
-                </section>
-              ))
+              <div className="overflow-hidden rounded-lg bg-basalt/70 ring-1 ring-inset ring-white/[0.06]">
+                <table className="w-full border-collapse text-[13px]">
+                  <caption className="sr-only">Findings, most severe first</caption>
+                  <thead>
+                    <tr className="border-b border-seam/60 text-left">
+                      <th scope="col" className="w-28 px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                        Severity
+                      </th>
+                      <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                        Finding
+                      </th>
+                      <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
+                        Location
+                      </th>
+                      <th scope="col" className="w-10 px-4 py-2">
+                        <span className="sr-only">Details</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...report.findings]
+                      .sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity))
+                      .map((f) => {
+                        const open = expanded === f.id
+                        return (
+                          <Fragment key={f.id}>
+                            <tr className="border-b border-seam/30 last:border-0 hover:bg-raised/40">
+                              <td className="relative px-4 py-2.5">
+                                <span
+                                  aria-hidden
+                                  className={cn('absolute left-0 top-0 h-full w-0.5', severityRail[f.severity])}
+                                />
+                                <span
+                                  className={cn(
+                                    'rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wide',
+                                    severityTone[f.severity],
+                                  )}
+                                >
+                                  {f.severity}
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5 text-ivory">{categoryLabel[f.category]}</td>
+                              <td
+                                className="max-w-[38ch] truncate px-4 py-2.5 font-mono text-[11px] text-ash"
+                                title={shortLocation(f)}
+                              >
+                                {shortLocation(f)}
+                              </td>
+                              <td className="px-4 py-2.5 text-right">
+                                <button
+                                  type="button"
+                                  aria-expanded={open}
+                                  aria-controls={`finding-${f.id}`}
+                                  onClick={() => setExpanded(open ? null : f.id)}
+                                  className="rounded p-1 text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                                >
+                                  <ChevronDown
+                                    aria-hidden
+                                    className={cn('size-4 transition-transform', open && 'rotate-180')}
+                                    strokeWidth={1.5}
+                                  />
+                                  <span className="sr-only">
+                                    {open ? 'Hide' : 'Show'} details for {categoryLabel[f.category]}
+                                  </span>
+                                </button>
+                              </td>
+                            </tr>
+                            {open && (
+                              <tr id={`finding-${f.id}`} className="border-b border-seam/30 bg-void/40">
+                                <td colSpan={4} className="px-4 py-4">
+                                  <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
+                                    {f.evidence}
+                                  </p>
+                                  <p className="mt-3 text-ash">{f.why}</p>
+                                  <p className="mt-2 text-ivory">
+                                    <span className="text-ash">Fix: </span>
+                                    {f.fix}
+                                  </p>
+                                  {report.kind === 'url' ? (
+                                    <div className="mt-3">
+                                      <CopyFixButton finding={f} />
+                                    </div>
+                                  ) : (
+                                    f.autofix && (
+                                      <div className="mt-3 flex flex-wrap items-center gap-3">
+                                        <Badge tone="gold">autofix available</Badge>
+                                        <Button
+                                          type="button"
+                                          variant="secondary"
+                                          size="sm"
+                                          onClick={() => setFixFor(f)}
+                                        >
+                                          Fix…
+                                          <span className="sr-only">
+                                            {' '}
+                                            — {categoryLabel[f.category]}
+                                          </span>
+                                        </Button>
+                                        {applied[f.id] && (
+                                          <span className="text-[11px] text-verdigris">
+                                            patched <span className="font-mono">{applied[f.id]}</span>{' '}
+                                            · scan again to verify
+                                          </span>
+                                        )}
+                                      </div>
+                                    )
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        )
+                      })}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </div>

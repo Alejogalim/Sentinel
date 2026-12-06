@@ -13,10 +13,12 @@
   --color-gold-deep: #8c6a1e;
   --color-ivory: #efe8d8;
   --color-ash: #a39a86;
+  --color-ash-dim: #8b8374;
   --color-ember: #e0563b;
   --color-verdigris: #5fb39a;
 
   --font-display: "Unbounded", ui-sans-serif, system-ui, sans-serif;
+  --font-lockup: "Michroma", "Unbounded", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -91,22 +93,25 @@
   transform: scaleY(0);
   transform-origin: bottom;
   transition:
-    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 120ms ease;
 }
 
-.btn-gold-fill:hover,
-.btn-gold-fill:focus-visible {
+.btn-gold-fill:hover {
   color: var(--color-void);
   border-color: var(--color-gold);
   transition:
-    color 60ms ease 85ms,
+    color 56ms ease 70ms,
     border-color 180ms ease;
 }
 
-.btn-gold-fill:hover::before,
-.btn-gold-fill:focus-visible::before {
+.btn-gold-fill:hover::before {
   transform: scaleY(1);
+}
+
+/* Keyboard focus must not look pressed: ring only, no fill. */
+.btn-gold-fill:focus-visible {
+  border-color: var(--color-gold);
 }
 
 .btn-gold-fill:active::before {
@@ -116,4 +121,50 @@
 .scroll-thin {
   scrollbar-width: thin;
   scrollbar-color: var(--color-seam) transparent;
+}
+
+/* Dialog entry. CSS keyframes, not the `animate-in` class (not installed). */
+@keyframes dialog-overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dialog-panel-in {
+  from { opacity: 0; transform: translate(-50%, -50%) scale(0.98); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-dialog-motion] {
+    animation: none !important;
+  }
+}
+
+/* Perimeter's watch ring: the only place the metallic accent sweeps. */
+@keyframes watch-sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.watch-sweep {
+  transform-box: view-box;
+  transform-origin: center;
+  animation: watch-sweep 6s linear infinite;
+}
+
+@keyframes watch-pulse {
+  0% { transform: scale(1); opacity: 0.65; }
+  45% { transform: scale(1.05); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.watch-ring-alert {
+  animation: watch-pulse 900ms ease-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .watch-sweep,
+  .watch-ring-alert {
+    animation: none !important;
+  }
 }
