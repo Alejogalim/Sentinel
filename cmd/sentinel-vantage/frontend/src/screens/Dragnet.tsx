@@ -456,9 +456,9 @@ export function Dragnet({
               <p className="mt-3 text-[10px] text-ash-dim">Scanned {clock(report.scannedAt)}</p>
               <Button
                 type="button"
-                variant="ghost"
+                variant="primary"
                 size="sm"
-                className="mt-1 h-7 w-full"
+                className="mt-3 w-full"
                 onClick={startScan}
                 disabled={status !== 'online' || scanning}
               >
