@@ -42,23 +42,11 @@ var selfCheckSkip = map[string]bool{
 // second: a finding the scan never saw cannot be "closed" by a fix.
 func SelfCheck(ctx context.Context, root string, fx Fix, target Finding) (SelfCheckResult, error) {
 	var res SelfCheckResult
-	src, err := filepath.Abs(root)
+	dir, cleanup, err := scratchCopy(ctx, root)
 	if err != nil {
-		return res, fmt.Errorf("selfcheck: resolve root: %w", err)
-	}
-	if src, err = filepath.EvalSymlinks(src); err != nil {
-		return res, fmt.Errorf("selfcheck: resolve root: %w", err)
-	}
-
-	dir, err := os.MkdirTemp("", "sentinel-selfcheck-*")
-	if err != nil {
-		return res, fmt.Errorf("selfcheck: temp dir: %w", err)
-	}
-	defer os.RemoveAll(dir)
-
-	if err := selfCheckCopy(ctx, src, dir); err != nil {
 		return res, err
 	}
+	defer cleanup()
 
 	first, err := ScanFolder(ctx, dir)
 	if err != nil {
@@ -77,6 +65,35 @@ func SelfCheck(ctx context.Context, root string, fx Fix, target Finding) (SelfCh
 	res.After = len(second.Findings)
 	res.Closed = hasFingerprint(first.Findings, want) && !hasFingerprint(second.Findings, want)
 	return res, nil
+}
+
+// CopyTree copies the tree under src into a fresh temp dir, with the same skips
+// and size limits a self-check uses. The caller runs cleanup when it is done
+// with dst; on error nothing is left behind.
+func CopyTree(src string) (dst string, cleanup func(), err error) {
+	return scratchCopy(context.Background(), src)
+}
+
+// scratchCopy is CopyTree with the caller's context, so a cancelled request
+// stops the copy instead of finishing it.
+func scratchCopy(ctx context.Context, src string) (string, func(), error) {
+	abs, err := filepath.Abs(src)
+	if err != nil {
+		return "", nil, fmt.Errorf("copy: resolve root: %w", err)
+	}
+	if abs, err = filepath.EvalSymlinks(abs); err != nil {
+		return "", nil, fmt.Errorf("copy: resolve root: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "sentinel-selfcheck-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("copy: temp dir: %w", err)
+	}
+	cleanup := func() { os.RemoveAll(dir) }
+	if err := selfCheckCopy(ctx, abs, dir); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return dir, cleanup, nil
 }
 
 func hasFingerprint(fs []Finding, fp string) bool {

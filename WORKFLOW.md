@@ -508,7 +508,14 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 each item's status is open | applied | verified | needs_human
 //   preview_fix   { appId, itemId }  -> { itemId, kind, diff, files, diffHash, selfCheck }
 //                 selfCheck = { closed, findingsBefore, findingsAfter } from a scan of a scratch
-//                 copy of the folder, or { error }. D- items only. Changes nothing.
+//                 copy of the folder, or { error }. D-, H-build and T-canaries items. Changes nothing.
+//   harden_build  { appId }  -> { itemId:"H-build", kind, diff, files, diffHash, selfCheck }
+//                 the Vite config at the root: sourcemap off, console and debugger dropped from the
+//                 production bundle. selfCheck = { closed } from a scratch copy. Changes nothing.
+//   plant_canaries { appId } -> { itemId:"T-canaries", kind, diff, files, diffHash, selfCheck }
+//                 stores the app's Tripwire canary set if it has none (an existing set is kept), then
+//                 previews planting it. selfCheck = { closed, marksDecoded, marks } from a copy.
+//                 apply_fix with the diffHash writes it; the marks never reach the audit file.
 //   apply_fix     { appId, itemId, diffHash, dryRun?=true, branch?=true }  (write)
 //                 dry run -> { applied:false, dryRun:true, diffHash, files }
 //                 applied -> { applied:true, branch?, from?, files, next, note? }  next is "verify_fix",
@@ -538,6 +545,7 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 // Item ids are stable across scans of the same tree:
 //   D-<12 hex>  Dragnet item: SHA-256 of category|file+url|evidence, first 12 hex chars.
 //   R-<12 hex>  Red Team item: the first 12 hex chars of the finding's fingerprint.
+//   H-build     the hardened Vite build (harden_build); T-canaries the Tripwire plant (plant_canaries).
 // fixplan/v1 is extended additively. Patch.shape gains (for Dragnet categories):
 //   move_secret_server_side (secret), disable_sourcemaps (sourcemap), strip_debug
 //   (debug_artifact), move_logic_server_side (logic_in_client, prompt_leak),
@@ -587,6 +595,9 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
   "location": { "url": "...", "file": "...", "line": 42 },
   "evidence": "short excerpt (redacted)", "why": "what a copier gets",
   "fix": "concrete step", "autofix": true }
+// fix.kind: sourcemap|secret_env|secret_proxy|debug_strip|build_harden. build_harden is
+// HardenBuild (harden_build), not Suggest. secret_proxy moves a client-side provider key
+// behind server/sentinel-proxy-<provider>.mjs; anything it refuses falls back to secret_env.
 ```
 
 ```jsonc

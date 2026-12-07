@@ -143,3 +143,33 @@ reach the audit log. No hidden Unicode in templates (ASCII only).
 - `resolveItem` keeps S05's refusal order for every prefix; T- apply passes `diffHash` to the route.
 
 ## Notes
+- CONFLICT, needs a decision: proxy-first routing (step 2) changes StudyForge's `src/config.ts`
+  from secret_env to secret_proxy. Two existing tests assert the old secret_env result and now
+  fail: `TestFixSecretEnvStudyForge` and `TestFixApplyRefusesAfterFileEdit/secret_rotated`
+  (fix_test.go is not in the allow-list, so they are untouched). The task rule "existing dragnet
+  tests keep passing unchanged" cannot hold together with step 2. Either update those two
+  expectations to secret_proxy, or drop the proxy-first routing.
+- The scanner (scan.go, not in the allow-list) only flags `sourcemap: true`. It never reports
+  `productionBrowserSourceMaps` or `devtool`, so suggestConfigSourcemap is reachable only by a
+  finding built by hand; the tests do that.
+- HardenBuild reads the root's own vite.config.* rather than findViteConfig(abs, abs). findViteConfig
+  only accepts a config that still has `sourcemap: true`, so after the first fix it would answer
+  "nothing to do" and the esbuild half would never be checked. Root-only, as the plan's wording says.
+- HardenBuild drops console and debugger for Vite only. The goal line mentions Next and webpack,
+  but step 3 specifies only Vite, so Next/webpack drop is not done.
+- verifyHarden answers closed when the root has no Vite config (nothing to harden). verifyCanaries
+  answers still_open when no canaries are stored.
+- preview_fix on T-canaries calls /api/tripwire/patch/preview, which stores a canary set when
+  there is none. So the "Changes nothing" text is not strictly true for that item; plant_canaries
+  is marked Write for the same reason.
+- CopyTree(src) has the plan's signature and uses context.Background(). The internal scratchCopy
+  takes the caller's context, and SelfCheck uses it.
+- SelfCheck's error strings changed from "selfcheck: resolve root"/"selfcheck: temp dir" to "copy: ...".
+  No test depended on them.
+- Apply now MkdirAll's the folder for a file it creates. Without that, server/sentinel-proxy-*.mjs
+  could not be written into a project with no server/ folder.
+- The proxy template is byte-identical to the plan block (checked with diff).
+- secret_proxy skips any path with a `api` segment, as the plan says, so src/api/ client code keeps
+  secret_env.
+- The audit item-id pattern now admits H-build and T-canaries, so their calls are not blanked.
+- Fix pass: two pre-existing StudyForge expectations updated from secret_env to secret_proxy (planner decision).

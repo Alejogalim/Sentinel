@@ -20,7 +20,7 @@ import (
 type Fix struct {
 	FindingID string   `json:"findingId"`
 	Title     string   `json:"title"`
-	Kind      string   `json:"kind"` // "sourcemap" | "secret_env" | "debug_strip"
+	Kind      string   `json:"kind"` // "sourcemap" | "secret_env" | "secret_proxy" | "debug_strip" | "build_harden"
 	Path      string   `json:"path"`
 	Diff      string   `json:"diff"`
 	Files     []string `json:"files"`
@@ -66,8 +66,16 @@ func Suggest(root string, rep Report) ([]Fix, error) {
 		switch f.Category {
 		case CatSourcemap:
 			fx, err = suggestSourcemap(abs, f)
+			if errors.Is(err, errNoFix) {
+				fx, err = suggestConfigSourcemap(abs, f)
+			}
 		case CatSecret:
-			fx, err = suggestSecretEnv(abs, f, env)
+			// The proxy is the real fix for a key in client code. Whatever it
+			// refuses falls back to the environment rewrite, as it always did.
+			fx, err = suggestSecretProxy(abs, f, env)
+			if errors.Is(err, errNoFix) {
+				fx, err = suggestSecretEnv(abs, f, env)
+			}
 		case CatDebug:
 			fx, err = suggestDebugStrip(abs, f)
 		default:
@@ -112,10 +120,11 @@ func Apply(root string, fx Fix) error {
 	}
 
 	type write struct {
-		rel  string
-		full string
-		body string
-		mode os.FileMode
+		rel   string
+		full  string
+		body  string
+		mode  os.FileMode
+		mkdir bool // a new file may sit in a folder that does not exist yet
 	}
 	var writes []write
 
@@ -140,7 +149,7 @@ func Apply(root string, fx Fix) error {
 				}
 				return fmt.Errorf("fix: refusing to apply: %s already exists and was not created by this fix", rel)
 			}
-			writes = append(writes, write{rel: rel, full: full, body: body, mode: 0o644})
+			writes = append(writes, write{rel: rel, full: full, body: body, mode: 0o644, mkdir: true})
 			continue
 		}
 
@@ -174,6 +183,11 @@ func Apply(root string, fx Fix) error {
 
 	// Second pass: all hunks matched, so writing cannot leave a half-applied fix.
 	for _, w := range writes {
+		if w.mkdir {
+			if err := os.MkdirAll(filepath.Dir(w.full), 0o755); err != nil {
+				return fmt.Errorf("fix: create %s: %w", w.rel, err)
+			}
+		}
 		if err := os.WriteFile(w.full, []byte(w.body), w.mode); err != nil {
 			return fmt.Errorf("fix: write %s: %w", w.rel, err)
 		}
