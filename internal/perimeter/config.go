@@ -3,6 +3,8 @@ package perimeter
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -102,6 +104,7 @@ func DefaultConfig() Config {
 }
 
 // LoadConfig reads path (YAML) over DefaultConfig; path "" → defaults. Env overrides afterwards: PERIMETER_LISTEN, PERIMETER_UPSTREAM, PERIMETER_ADMIN, PERIMETER_MAZE, PERIMETER_VOUCH_PUB, PERIMETER_TRIPWIRE_LEDGER.
+// Last, a leading "~/" in maze_bundle, vouch_pub and tripwire.ledger expands to the home directory.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	if path != "" {
@@ -131,5 +134,22 @@ func LoadConfig(path string) (Config, error) {
 	if v := os.Getenv("PERIMETER_TRIPWIRE_LEDGER"); v != "" {
 		cfg.Tripwire.Ledger = v
 	}
+	cfg.MazeBundle = expandHome(cfg.MazeBundle)
+	cfg.VouchPub = expandHome(cfg.VouchPub)
+	cfg.Tripwire.Ledger = expandHome(cfg.Tripwire.Ledger)
 	return cfg, nil
+}
+
+// expandHome replaces a leading "~/" with the home directory. Any other value, "~" alone and
+// "~user/..." included, is returned unchanged, as is every value when the home directory
+// cannot be found.
+func expandHome(p string) string {
+	if !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	return filepath.Join(home, p[len("~/"):])
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/fixplan"
 	"github.com/Alejogalim/sentinel/internal/mcp"
+	"github.com/Alejogalim/sentinel/internal/perimeter"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
@@ -41,21 +42,21 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 	return []mcp.Tool{
 		{
 			Name:        "preview_fix",
-			Description: "Preview the fix for one item (D-... Dragnet, H-build or T-canaries): its unified diff, the diffHash apply_fix needs, and a self-check on a scratch copy of the folder that says whether the fix closes the finding. A move_to_server fix (logic in client code) skips the scratch check: it answers selfCheck {partial, followups} and followups, the call sites to switch by hand before verify_fix. Changes nothing.",
-			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
+			Description: "Preview the fix for one item (D-... Dragnet, H-build, T-canaries or P-perimeter): its unified diff, the diffHash apply_fix needs, and a self-check on a scratch copy of the folder that says whether the fix closes the finding. A move_to_server fix (logic in client code) skips the scratch check: it answers selfCheck {partial, followups} and followups, the call sites to switch by hand before verify_fix. P-perimeter needs upstream. Changes nothing.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
 			Call:        e.toolPreviewFix,
 		},
 		{
 			Name:        "apply_fix",
 			Write:       true,
 			Description: "Apply a previewed fix. dryRun defaults to true and only answers what would change. With dryRun:false it writes the fix on a new git branch (branch:false writes in place). The folder must be under a --write root, and diffHash must match the current diff from preview_fix.",
-			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"diffHash":{"type":"string","minLength":1},"dryRun":{"type":"boolean"},"branch":{"type":"boolean"}}`, []string{"appId", "itemId", "diffHash"}),
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1},"diffHash":{"type":"string","minLength":1},"dryRun":{"type":"boolean"},"branch":{"type":"boolean"}}`, []string{"appId", "itemId", "diffHash"}),
 			Call:        e.toolApplyFix,
 		},
 		{
 			Name:        "verify_fix",
-			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, and a search of the folder for the marks for T-canaries. Records the verdict. An item still open after two checks is needs_human.",
-			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, a search of the folder for the marks for T-canaries, and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). Records the verdict. An item still open after two checks is needs_human.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
 			Call:        e.toolVerifyFix,
 		},
 		{
@@ -75,15 +76,45 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 	}
 }
 
-// allTools is every tool the server offers: the read tools, then the fix tools.
+// allTools is every tool the server offers: the read tools, then the fix tools,
+// then the setup and measure tools.
 func (e *mcpEnv) allTools() []mcp.Tool {
-	return append(e.tools(), e.writeTools()...)
+	out := append(e.tools(), e.writeTools()...)
+	return append(out, e.setupTools()...)
 }
 
-// fixArgs is what the fix tools take. apply_fix adds its own fields.
+// toolProtect is protect: the P-perimeter preview, with the command that starts
+// the gateway. It changes nothing; apply_fix with the diffHash writes the file.
+func (e *mcpEnv) toolProtect(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		AppID    int64  `json:"appId"`
+		Upstream string `json:"upstream"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	hash := ""
+	defer func() { e.audit("protect", a.AppID, itemPerimeter, hash, true, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	res, hash, err := e.preview(ctx, app, itemPerimeter, a.Upstream)
+	if err != nil {
+		return nil, err
+	}
+	res["run"] = perimeterRun
+	return res, nil
+}
+
+// fixArgs is what the fix tools take. apply_fix adds its own fields. Upstream is
+// only read for P-perimeter, the one item whose content depends on a value the
+// caller names.
 type fixArgs struct {
-	AppID  int64  `json:"appId"`
-	ItemID string `json:"itemId"`
+	AppID    int64  `json:"appId"`
+	ItemID   string `json:"itemId"`
+	Upstream string `json:"upstream"`
 }
 
 func (e *mcpEnv) toolPreviewFix(ctx context.Context, args json.RawMessage) (out any, err error) {
@@ -98,7 +129,7 @@ func (e *mcpEnv) toolPreviewFix(ctx context.Context, args json.RawMessage) (out 
 	if err != nil {
 		return nil, err
 	}
-	out, hash, err = e.preview(ctx, app, a.ItemID)
+	out, hash, err = e.preview(ctx, app, a.ItemID, a.Upstream)
 	if err != nil {
 		return nil, err
 	}
@@ -107,8 +138,8 @@ func (e *mcpEnv) toolPreviewFix(ctx context.Context, args json.RawMessage) (out 
 
 // preview answers the shape preview_fix, harden_build and plant_canaries share:
 // the item's diff, the hash apply_fix must echo, and the self-check result.
-func (e *mcpEnv) preview(ctx context.Context, app store.App, itemID string) (map[string]any, string, error) {
-	item, err := e.resolveItem(ctx, app, itemID)
+func (e *mcpEnv) preview(ctx context.Context, app store.App, itemID, upstream string) (map[string]any, string, error) {
+	item, err := e.resolveItem(ctx, app, itemID, upstream)
 	if err != nil {
 		return nil, "", err
 	}
@@ -148,7 +179,7 @@ func (e *mcpEnv) toolHardenBuild(ctx context.Context, args json.RawMessage) (out
 	if err != nil {
 		return nil, err
 	}
-	out, hash, err = e.preview(ctx, app, itemHardenBuild)
+	out, hash, err = e.preview(ctx, app, itemHardenBuild, "")
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +208,7 @@ func (e *mcpEnv) toolPlantCanaries(ctx context.Context, args json.RawMessage) (o
 	if err := e.call(ctx, http.MethodPost, "/api/tripwire/generate", map[string]any{"appId": app.ID}, nil); err != nil {
 		return nil, err
 	}
-	out, hash, err = e.preview(ctx, app, itemCanaries)
+	out, hash, err = e.preview(ctx, app, itemCanaries, "")
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +249,7 @@ func (e *mcpEnv) toolApplyFix(ctx context.Context, args json.RawMessage) (out an
 	if st == stateNeedsHuman {
 		return nil, &mcp.ToolError{Code: "needs_human", Message: "this item failed verification twice; a person has to decide what happens next"}
 	}
-	item, err := e.resolveItem(ctx, app, a.ItemID)
+	item, err := e.resolveItem(ctx, app, a.ItemID, a.Upstream)
 	if err != nil {
 		return nil, err
 	}
@@ -315,8 +346,10 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 		verdict, detail, err = e.verifyHarden(ctx, app)
 	case a.ItemID == itemCanaries:
 		verdict, detail, err = e.verifyCanaries(ctx, app)
+	case a.ItemID == itemPerimeter:
+		verdict, detail, err = verifyPerimeter(app, a.Upstream)
 	default:
-		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team), or are H-build or T-canaries"}
+		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team), or are H-build, T-canaries or P-perimeter"}
 	}
 	if err != nil {
 		return nil, err
@@ -526,6 +559,7 @@ func (e *mcpEnv) dragnetFix(ctx context.Context, app store.App, itemID string) (
 const (
 	itemHardenBuild = "H-build"
 	itemCanaries    = "T-canaries"
+	itemPerimeter   = "P-perimeter"
 )
 
 // resolvedItem is one fix the fix tools can preview, check and apply, whatever
@@ -544,7 +578,7 @@ type resolvedItem struct {
 // resolveItem finds the fix an item names, from the tree as it is now. Every
 // prefix keeps the refusals in the order the fix tools document: no_folder
 // first, then whatever the item itself refuses.
-func (e *mcpEnv) resolveItem(ctx context.Context, app store.App, itemID string) (resolvedItem, error) {
+func (e *mcpEnv) resolveItem(ctx context.Context, app store.App, itemID, upstream string) (resolvedItem, error) {
 	switch {
 	case strings.HasPrefix(itemID, "D-"):
 		return e.resolveDragnet(ctx, app, itemID)
@@ -552,6 +586,8 @@ func (e *mcpEnv) resolveItem(ctx context.Context, app store.App, itemID string) 
 		return e.resolveHarden(ctx, app)
 	case itemID == itemCanaries:
 		return e.resolveCanaries(ctx, app)
+	case itemID == itemPerimeter:
+		return e.resolvePerimeter(ctx, app, upstream)
 	}
 	return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "only Dragnet items (D-), H-build and T-canaries have an automatic fix; a Red Team item is fixed by hand and checked with verify_fix"}
 }
@@ -703,6 +739,136 @@ func distinctHits(hits []tripwire.Hit, values []string) int {
 	return len(seen)
 }
 
+// perimeterRel is where protect writes the gateway config, root-relative.
+const perimeterRel = "sentinel/perimeter.yaml"
+
+// perimeterRun is the command the agent runs to start the gateway. Sentinel does
+// not start processes; the caller does.
+const perimeterRun = "sentinel-perimeter serve -config sentinel/perimeter.yaml"
+
+// resolvePerimeter is P-perimeter: sentinel/perimeter.yaml that fronts upstream
+// with the app's approved Maze bundle and the Vouch key when they exist. A file
+// already there with other content is refused, never overwritten. The
+// self-check loads the generated bytes with the gateway's own loader.
+func (e *mcpEnv) resolvePerimeter(ctx context.Context, app store.App, upstream string) (resolvedItem, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is nothing to write a gateway config into"}
+	}
+	upstream = strings.TrimSpace(upstream)
+	if upstream == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "bad_request", Message: "upstream is required: the http:// or https:// address the gateway fronts, for example http://127.0.0.1:8080"}
+	}
+	gen := perimeter.GenOpts{Upstream: upstream}
+	if mazeFile := filepath.Join(perimeter.DefaultMazeDir(), bundleFileName(app.Name, app.ID)+".bundle.json"); fileExists(mazeFile) {
+		gen.MazeBundle = mazeFile
+	}
+	if key := perimeter.DefaultVouchPub(); key != "" && fileExists(key) {
+		gen.VouchPub = key
+	}
+	body, err := perimeter.GenerateConfig(gen)
+	if err != nil {
+		return resolvedItem{}, &mcp.ToolError{Code: "bad_request", Message: err.Error()}
+	}
+
+	existing, err := os.ReadFile(filepath.Join(app.Root, perimeterRel))
+	switch {
+	case err == nil && string(existing) == string(body):
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: perimeterRel + " already matches this upstream: nothing to apply, run verify_fix"}
+	case err == nil:
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: perimeterRel + " exists with other content and is not overwritten; edit it by hand or remove it, then protect again"}
+	case !errors.Is(err, os.ErrNotExist):
+		return resolvedItem{}, err
+	}
+
+	diff, files := dragnet.BuildPatch([]dragnet.Edit{{Path: perimeterRel, After: string(body), Create: true}})
+	fx := dragnet.Fix{
+		FindingID: "PROTECT",
+		Title:     "Front the app with the Perimeter gateway",
+		Kind:      "wire_gateway",
+		Path:      perimeterRel,
+		Diff:      diff,
+		Files:     files,
+	}
+	return resolvedItem{
+		Kind:  fx.Kind,
+		Diff:  diff,
+		Files: files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			return selfCheckPerimeter(body, upstream)
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			if branch {
+				return dragnet.ApplyOnBranch(app.Root, fx)
+			}
+			return "", "", dragnet.Apply(app.Root, fx)
+		},
+	}, nil
+}
+
+// selfCheckPerimeter writes the generated bytes to a temp file and loads them with
+// LoadConfig, the same loader sentinel-perimeter serve uses. The answer says what
+// the loader resolved; it holds no paths.
+func selfCheckPerimeter(body []byte, upstream string) (any, error) {
+	f, err := os.CreateTemp("", "perimeter-check-*.yaml")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(body); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	cfg, err := perimeter.LoadConfig(f.Name())
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Upstream != upstream {
+		return nil, fmt.Errorf("the generated config fronts %s, not %s", cfg.Upstream, upstream)
+	}
+	return map[string]any{
+		"loads":      true,
+		"upstream":   cfg.Upstream,
+		"mazePinned": cfg.MazeBundle != "",
+		"vouchGate":  cfg.VouchPub != "",
+	}, nil
+}
+
+// verifyPerimeter is closed when sentinel/perimeter.yaml loads and fronts the
+// upstream the caller names. Anything else is still_open.
+func verifyPerimeter(app store.App, upstream string) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is no gateway config to check"}
+	}
+	upstream = strings.TrimSpace(upstream)
+	if upstream == "" {
+		return "", "", &mcp.ToolError{Code: "bad_request", Message: "upstream is required to verify P-perimeter: the address the gateway should front"}
+	}
+	path := filepath.Join(app.Root, perimeterRel)
+	if !fileExists(path) {
+		return "still_open", perimeterRel + " is not in the folder", nil
+	}
+	cfg, err := perimeter.LoadConfig(path)
+	if err != nil {
+		return "still_open", perimeterRel + " does not load: " + err.Error(), nil
+	}
+	if cfg.Upstream != upstream {
+		return "still_open", fmt.Sprintf("%s fronts %s, not %s", perimeterRel, cfg.Upstream, upstream), nil
+	}
+	return "closed", perimeterRel + " loads and fronts " + upstream, nil
+}
+
+// fileExists reports whether p names an existing regular file.
+func fileExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
 // verifyHarden asks the build config again. Nothing left to harden is closed.
 func (e *mcpEnv) verifyHarden(ctx context.Context, app store.App) (string, string, error) {
 	if strings.TrimSpace(app.Root) == "" {
@@ -826,7 +992,7 @@ type auditLine struct {
 }
 
 var (
-	auditItemRe = regexp.MustCompile(`^(?:[DR]-[0-9a-f]{12}|H-build|T-canaries)$`)
+	auditItemRe = regexp.MustCompile(`^(?:[DR]-[0-9a-f]{12}|H-build|T-canaries|P-perimeter)$`)
 	auditHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 

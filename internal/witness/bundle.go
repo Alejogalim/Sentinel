@@ -72,7 +72,8 @@ type VerifyResult struct {
 	Changed []string `json:"changed,omitempty"`
 }
 
-// Digest is SHA-256 over RFC 8785 canonical JSON of the subject and canaries.
+// Digest is SHA-256 over canonical JSON (sorted keys, Go encoding/json escaping) of the
+// subject and canaries. This is not RFC 8785; changing it would invalidate stored bundles.
 // The same content must always produce the same digest: that is what makes the
 // timestamp mean something.
 func Digest(subject Subject, canaries []string) (string, error) {
@@ -104,7 +105,7 @@ func Digest(subject Subject, canaries []string) (string, error) {
 
 	// encoding/json sorts struct fields by declaration order and map keys
 	// lexicographically, and omits nothing here, so its output is the
-	// canonical form we need (RFC 8785 §3.2 for these types).
+	// canonical form this digest is defined over (sorted keys, Go JSON; not RFC 8785).
 	body, err := json.Marshal(canonical)
 	if err != nil {
 		return "", err

@@ -95,3 +95,55 @@ canary values in the generated YAML. Tests bind nothing outside loopback.
 - `measure` has no hard-coded numbers; every entry has `source` and `at`.
 
 ## Notes
+- Part A done (steps 1-4, 7). Steps 5, 6, 8 and the MCP block of step 9 are left for Part B.
+  Tests: `GenerateConfig|Tarpit` in internal/perimeter pass (MEASURE: tarpit seconds after 2 held requests: 0.1).
+  `internal/perimeter`, `internal/store` pass. `internal/witness` and `cmd/sentinel-vantage` fail only on the known
+  TestStampAndVerifyLive (FreeTSA down) and TestVerifyClosesWhatTheFixRemoved. `go build ./...` and `go vet ./...` clean.
+- Surprise: step 3 said to comment that the old names "count sessions". Only `agentRequests` and `humanRequests`
+  count sessions. `decoyHits` is the absorbed request count, so the comment says so.
+- Surprise: no existing maze stats test exists, so no `maze_stats_test.go` was added (step 3 says extend only). The
+  handler was checked with a throwaway test against a fake `/sessions`, then deleted. Teammate-owned contract: tell them.
+- Witness: besides the step 7 comment, `bundle.go` line ~107 also claimed "RFC 8785 §3.2", so it was reworded too.
+  `internal/witness/tsa.go:49` still says "RFC 8785 canonical subject+canaries". It is outside the allowed files and was left alone.
+- Surprise for step 5: `GenerateConfig` keeps `Tripwire.Ledger` at its default, which is an absolute path under the
+  builder's home directory (`~/.local/share/sentinel/tripwire-ledger.jsonl`). That path ends up in the generated YAML. If
+  the file lands in an app repo, the home path leaks; step 5 may want to blank it.
+- A stray `sentinel-vantage` binary from `go build ./cmd/sentinel-vantage` was removed from the worktree root.
+
+### Part B done
+- Steps 5, 6, 8, the MCP block of step 9, and planner additions 1-3. Files: `internal/perimeter/genconfig.go` (+tests),
+  `cmd/sentinel-vantage/mcp.go`, `mcp_tools.go`, `mcp_write.go`, `mcp_protect_test.go` and `mcp_addapp_test.go` (new),
+  `scripts/mcp-demo.sh` (new), `docs/mcp.md` (new), `WORKFLOW.md`. Nothing committed. `demo/` untouched.
+- Tests: `go test -run 'MCP|GenerateConfig'` passes for both packages; full `cmd/sentinel-vantage` fails only on the known
+  TestVerifyClosesWhatTheFixRemoved. `internal/witness` fails only on the known TestStampAndVerifyLive. `go build ./...`,
+  `go vet ./...` clean. `scripts/mcp-demo.sh` exits 0 in both the jq and the grep/sed (`SENTINEL_DEMO_NO_JQ=1`) paths.
+- RESOLVED (final fix pass): `LoadConfig` now expands a leading `~/` in `maze_bundle`, `vouch_pub` and `tripwire.ledger`
+  (after the env overrides). `GenerateConfig` writes a bundle or Vouch key under $HOME as `~/...` when the file exists, and
+  leaves the key out when it does not, so a missing bundle still falls back to the newest verifying one. `protect` therefore
+  pins the app's approved Maze bundle. Tests: `TestLoadConfigExpandsATildeToHome`, `TestGenerateConfigPinsAnExistingBundleAsTilde`,
+  `TestMCPProtectPinsTheApprovedBundle`. An upstream with credentials is refused with `bad_request`
+  (`TestGenerateConfigRejectsCredentials`, `TestMCPProtectRefusesUpstreamCredentials`).
+- Privacy: the tripwire key is left out of the YAML, not blanked. An explicit `ledger: ""` would disable the ledger rather
+  than fall back to the default. VouchPub under $HOME is left out only when it is `DefaultVouchPub()`, where the default
+  already points; any other path under $HOME is an error.
+- Surprise: `tools()` is pinned to four tools by an existing test, so `add_app`, `protect` and `measure` are in
+  `setupTools()`, appended in `allTools()`.
+- Surprise: `add_app` default kind. The spec said `web`, but `scanApp` picks URL scan for `web` and folder scan for
+  `desktop`, so a root-only `web` app can never be scanned. The default is `desktop` for a root and `web` for a url,
+  the same as the store's `normalizeKind`.
+- Surprise: `verify_fix` needed `upstream` too. A P-perimeter verdict depends on which upstream the caller asked for, and
+  the ledger does not keep it. So `upstream` is optional on preview/apply/verify and required for P-perimeter.
+- Surprise: `toolResult` round-trips `structuredContent` through a map, so every object's keys come back sorted. Items
+  start with `"category"`, not `"itemId"`. A grep/sed parser that relies on key order breaks, which is why the demo's
+  fallback splits on `"category"`.
+- Surprise: a scan starts a background Witness snapshot (core.go, `takeWitness`) that asks FreeTSA and Rekor for proofs
+  and calls `tripwire.Ensure`. Canaries therefore appear shortly after a scan, without `plant_canaries`. The demo does not
+  wait for it, so `tripwire.canaries` in `measure` can be 0 or 6 depending on timing. That is the stored truth at read time.
+- Surprise: the Perimeter admin on this machine (port 7701) answered during a demo run. The demo pins
+  `SENTINEL_PERIMETER_ADMIN` to 127.0.0.1:9 so it does not report another process's traffic.
+- Demo: `move_to_server` items are previewed only, not applied, because their verify needs the call sites changed by hand
+  (applying one left it `still_open`). The demo also runs `protect` on StudyForge (not in the brief) so the new item shows.
+- `measure` counts from `/sessions` are capped at 100 sessions, so they are named `*_listed`. Perimeter counts are for
+  the one gateway, not per app; the source text says so.
+- `bad_request` is a new tool error code (protect, add_app, P-perimeter without upstream). Existing bad arguments still
+  return `invalid_input`. The audit regex now allows `P-perimeter`.

@@ -21,6 +21,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/fixplan"
 	"github.com/Alejogalim/sentinel/internal/mcp"
 	"github.com/Alejogalim/sentinel/internal/store"
+	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
 
 // mcpEnv is what the MCP tools reach the install through. Routes go through the
@@ -149,6 +150,216 @@ func (e *mcpEnv) tools() []mcp.Tool {
 			Call:        e.toolFixPlan,
 		},
 	}
+}
+
+// setupTools are the tools added after the fix tools: registering an app, the
+// gateway preview, and the measured numbers. None changes a folder. add_app and
+// measure write or read only the store, and protect only previews.
+func (e *mcpEnv) setupTools() []mcp.Tool {
+	return []mcp.Tool{
+		{
+			Name:        "add_app",
+			Description: "Register a folder or URL as an app, so an agent working in a repo can scan and fix it. root must be an absolute existing folder. kind is web (a URL scan) or desktop (a folder scan); when omitted it is web if there is a url and desktop otherwise, the same default the store uses. If an app with the same root already exists, it is returned (created:false) instead of a duplicate.",
+			InputSchema: schema(`{"name":{"type":"string","minLength":1},"root":{"type":"string","minLength":1},"url":{"type":"string","minLength":1},"kind":{"type":"string","enum":["web","desktop"]}}`, []string{"name"}),
+			Call:        e.toolAddApp,
+		},
+		{
+			Name:        "protect",
+			Description: "Preview sentinel/perimeter.yaml for an app: a Perimeter gateway that fronts upstream (http or https address), with the app's approved Maze bundle and the Vouch key when they exist. Answers the apply_fix shape (itemId P-perimeter, diff, diffHash, selfCheck that loads the config) and run, the command that starts the gateway. Changes nothing; apply_fix with upstream and the diffHash writes the file.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"upstream":{"type":"string","minLength":1}}`, []string{"appId", "upstream"}),
+			Call:        e.toolProtect,
+		},
+		{
+			Name:        "measure",
+			Description: "Every number Sentinel holds for an app, each with its source and at: the stored Dragnet score and finding count, the last Red Team run, the active canaries, the fix ledger counts, and the live Perimeter gateway counts (one gateway for all apps). Anything not measured is listed in missing, never estimated.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
+			Call:        e.toolMeasure,
+		},
+	}
+}
+
+// addAppRow is the answer to add_app: the app, and whether this call created it.
+type addAppRow struct {
+	App     store.App `json:"app"`
+	Created bool      `json:"created"`
+}
+
+// toolAddApp registers an app through the core's POST /api/apps, the same route the
+// Dragnet screen uses, unless an app with the same folder is already there.
+func (e *mcpEnv) toolAddApp(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		Name string `json:"name"`
+		Root string `json:"root"`
+		URL  string `json:"url"`
+		Kind string `json:"kind"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(a.Name)
+	if name == "" {
+		return nil, &mcp.ToolError{Code: "bad_request", Message: "name is required"}
+	}
+	root := strings.TrimSpace(a.Root)
+	kind := strings.TrimSpace(a.Kind)
+	if kind == "" {
+		// A web app scans its URL and a desktop app scans its folder, so the
+		// default follows what the app was given, as the store's own default does.
+		kind = "desktop"
+		if strings.TrimSpace(a.URL) != "" {
+			kind = "web"
+		}
+	}
+	if kind != "web" && kind != "desktop" {
+		return nil, &mcp.ToolError{Code: "bad_request", Message: "kind must be web or desktop"}
+	}
+
+	if root != "" {
+		if !filepath.IsAbs(root) {
+			return nil, &mcp.ToolError{Code: "bad_request", Message: "root must be an absolute folder path"}
+		}
+		if st, err := os.Stat(root); err != nil || !st.IsDir() {
+			return nil, &mcp.ToolError{Code: "bad_request", Message: "root must be an existing folder"}
+		}
+		root = filepath.Clean(root)
+		want := root
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			want = resolved
+		}
+		apps, err := e.st.ListApps(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, app := range apps {
+			if app.Root == "" {
+				continue
+			}
+			have, err := filepath.EvalSymlinks(app.Root)
+			if err != nil {
+				have = filepath.Clean(app.Root)
+			}
+			if have == want {
+				return addAppRow{App: app, Created: false}, nil
+			}
+		}
+	}
+
+	var app store.App
+	if err := e.call(ctx, http.MethodPost, "/api/apps", map[string]any{
+		"name": name, "kind": kind, "root": root, "url": strings.TrimSpace(a.URL),
+	}, &app); err != nil {
+		return nil, err
+	}
+	return addAppRow{App: app, Created: true}, nil
+}
+
+// measured is one number in the measure answer. Source names where it came from
+// and At is when it was stored, or when it was read for a value with no stored
+// timestamp of its own.
+type measured struct {
+	Name   string    `json:"name"`
+	Value  any       `json:"value"`
+	Unit   string    `json:"unit,omitempty"`
+	Source string    `json:"source"`
+	At     time.Time `json:"at"`
+}
+
+// toolMeasure answers only what is stored or read live now. Every value below is
+// a result of a query or a live call; a source that has nothing is named in
+// missing, not given a number.
+func (e *mcpEnv) toolMeasure(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		AppID int64 `json:"appId"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	nums := []measured{}
+	missing := []string{}
+	now := time.Now().UTC().Truncate(time.Second)
+	add := func(name string, value any, unit, source string, at time.Time) {
+		nums = append(nums, measured{Name: name, Value: value, Unit: unit, Source: source, At: at})
+	}
+
+	rep, ok, err := e.st.LoadReport(ctx, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		add("dragnet.score", rep.Score, "", "dragnet scan (stored)", rep.ScannedAt)
+		add("dragnet.findings", len(rep.Findings), "", "dragnet scan (stored)", rep.ScannedAt)
+	} else {
+		missing = append(missing, "dragnet: never scanned")
+	}
+
+	runs, err := e.st.ListVantageRuns(ctx, app.ID, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) > 0 {
+		r := runs[0]
+		src := fmt.Sprintf("red team run %d (stored)", r.ID)
+		add("redteam.score", r.Score, "", src, r.Created)
+		add("redteam.findings", r.Findings, "", src, r.Created)
+	} else {
+		missing = append(missing, "redteam: no run stored")
+	}
+
+	cans, err := tripwire.List(ctx, e.st, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	add("tripwire.canaries", len(cans), "", "tripwire canary set (stored)", now)
+
+	rows, err := e.st.LedgerForApp(ctx, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	byItem := map[string][]store.LedgerRow{}
+	for _, r := range rows {
+		byItem[r.ItemID] = append(byItem[r.ItemID], r)
+	}
+	counts := map[string]int{}
+	for _, item := range byItem {
+		counts[itemState(item)]++
+	}
+	const ledgerSrc = "mcp fix ledger (stored)"
+	add("fixes.applied", counts[stateApplied], "", ledgerSrc, now)
+	add("fixes.verified", counts[stateVerified], "", ledgerSrc, now)
+	add("fixes.needs_human", counts[stateNeedsHuman], "", ledgerSrc, now)
+
+	// Perimeter is one gateway for every app, so its counts are not per app.
+	var snap struct {
+		Absorbed      int     `json:"absorbed"`
+		Blocked       int     `json:"blocked"`
+		TarpitSeconds float64 `json:"tarpit_seconds"`
+		Sessions      []struct {
+			Level int `json:"level"`
+		} `json:"sessions"`
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := perimeterGet(pctx, "/sessions", &snap); err != nil {
+		missing = append(missing, "perimeter: not running")
+	} else {
+		agents := 0
+		for _, s := range snap.Sessions {
+			if s.Level >= 1 {
+				agents++
+			}
+		}
+		const perimSrc = "perimeter admin /sessions (live, one gateway for all apps)"
+		add("perimeter.sessions_listed", len(snap.Sessions), "", perimSrc+", newest 100 at most", now)
+		add("perimeter.agent_sessions_listed", agents, "", perimSrc+", newest 100 at most", now)
+		add("perimeter.absorbed", snap.Absorbed, "", perimSrc, now)
+		add("perimeter.blocked", snap.Blocked, "", perimSrc, now)
+		add("perimeter.tarpit_seconds", snap.TarpitSeconds, "seconds", perimSrc, now)
+	}
+	return map[string]any{"numbers": nums, "missing": missing}, nil
 }
 
 // schema builds an object schema with no extra properties allowed.
