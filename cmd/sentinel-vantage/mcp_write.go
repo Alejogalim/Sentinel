@@ -41,7 +41,7 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 	return []mcp.Tool{
 		{
 			Name:        "preview_fix",
-			Description: "Preview the Dragnet fix for one item (D-...): its unified diff, the diffHash apply_fix needs, and a self-check on a scratch copy of the folder that says whether the fix closes the finding. Changes nothing.",
+			Description: "Preview the fix for one item (D-... Dragnet, H-build or T-canaries): its unified diff, the diffHash apply_fix needs, and a self-check on a scratch copy of the folder that says whether the fix closes the finding. Changes nothing.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
 			Call:        e.toolPreviewFix,
 		},
@@ -54,9 +54,23 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 		},
 		{
 			Name:        "verify_fix",
-			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item, a live Red Team re-probe for an R- item (the app needs a URL). Records the verdict. An item still open after two checks is needs_human.",
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item, a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, and a search of the folder for the marks for T-canaries. Records the verdict. An item still open after two checks is needs_human.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
 			Call:        e.toolVerifyFix,
+		},
+		{
+			Name:        "harden_build",
+			Description: "Preview the hardened production build for a folder with a Vite config at its root (item H-build): source maps off and console and debugger dropped from the bundle. Answers the same shape as preview_fix, with a self-check on a scratch copy. Changes no file.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
+			Call:        e.toolHardenBuild,
+		},
+		{
+			// Write is set because the call stores the app's canary set when it has none.
+			Name:        "plant_canaries",
+			Write:       true,
+			Description: "Preview planting Tripwire canaries in the app's source (item T-canaries). Keeps the app's canary set if it has one, else makes one, then answers the diff, the diffHash and a self-check that finds every mark on a scratch copy. Changes no file: apply_fix with the diffHash writes it.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
+			Call:        e.toolPlantCanaries,
 		},
 	}
 }
@@ -84,26 +98,86 @@ func (e *mcpEnv) toolPreviewFix(ctx context.Context, args json.RawMessage) (out 
 	if err != nil {
 		return nil, err
 	}
-	finding, fx, err := e.dragnetFix(ctx, app, a.ItemID)
+	out, hash, err = e.preview(ctx, app, a.ItemID)
 	if err != nil {
 		return nil, err
 	}
-	hash = tripwire.DiffHash(fx.Diff)
+	return out, nil
+}
+
+// preview answers the shape preview_fix, harden_build and plant_canaries share:
+// the item's diff, the hash apply_fix must echo, and the self-check result.
+func (e *mcpEnv) preview(ctx context.Context, app store.App, itemID string) (map[string]any, string, error) {
+	item, err := e.resolveItem(ctx, app, itemID)
+	if err != nil {
+		return nil, "", err
+	}
+	hash := tripwire.DiffHash(item.Diff)
 
 	var check any
-	if res, cerr := dragnet.SelfCheck(ctx, app.Root, fx, finding); cerr != nil {
+	if res, cerr := item.SelfCheck(ctx); cerr != nil {
 		check = map[string]string{"error": cerr.Error()}
 	} else {
 		check = res
 	}
 	return map[string]any{
-		"itemId":    a.ItemID,
-		"kind":      fx.Kind,
-		"diff":      fx.Diff,
-		"files":     fx.Files,
+		"itemId":    itemID,
+		"kind":      item.Kind,
+		"diff":      item.Diff,
+		"files":     item.Files,
 		"diffHash":  hash,
 		"selfCheck": check,
-	}, nil
+	}, hash, nil
+}
+
+func (e *mcpEnv) toolHardenBuild(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		AppID int64 `json:"appId"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	hash := ""
+	defer func() { e.audit("harden_build", a.AppID, itemHardenBuild, hash, true, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	out, hash, err = e.preview(ctx, app, itemHardenBuild)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// toolPlantCanaries stores the app's canary set if it has none, then previews
+// planting it. The stored marks are never written to the audit file.
+func (e *mcpEnv) toolPlantCanaries(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		AppID int64 `json:"appId"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	hash := ""
+	defer func() { e.audit("plant_canaries", a.AppID, itemCanaries, hash, true, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(app.Root) == "" {
+		return nil, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to plant canaries in"}
+	}
+	if err := e.call(ctx, http.MethodPost, "/api/tripwire/generate", map[string]any{"appId": app.ID}, nil); err != nil {
+		return nil, err
+	}
+	out, hash, err = e.preview(ctx, app, itemCanaries)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (e *mcpEnv) toolApplyFix(ctx context.Context, args json.RawMessage) (out any, err error) {
@@ -140,13 +214,13 @@ func (e *mcpEnv) toolApplyFix(ctx context.Context, args json.RawMessage) (out an
 	if st == stateNeedsHuman {
 		return nil, &mcp.ToolError{Code: "needs_human", Message: "this item failed verification twice; a person has to decide what happens next"}
 	}
-	_, fx, err := e.dragnetFix(ctx, app, a.ItemID)
+	item, err := e.resolveItem(ctx, app, a.ItemID)
 	if err != nil {
 		return nil, err
 	}
 	// The hash is recomputed here, from the tree as it is now. A caller cannot
 	// apply a diff nobody previewed by echoing back a hash.
-	hash = tripwire.DiffHash(fx.Diff)
+	hash = tripwire.DiffHash(item.Diff)
 	if hash != a.DiffHash {
 		return nil, &mcp.ToolError{Code: "stale_diff", Message: "the fix now produces a different diff; run preview_fix again and review the new one"}
 	}
@@ -161,23 +235,23 @@ func (e *mcpEnv) toolApplyFix(ctx context.Context, args json.RawMessage) (out an
 	}
 
 	if dryRun {
-		return map[string]any{"applied": false, "dryRun": true, "diffHash": hash, "files": fx.Files}, nil
+		return map[string]any{"applied": false, "dryRun": true, "diffHash": hash, "files": item.Files}, nil
 	}
 
-	res := map[string]any{"applied": true, "files": fx.Files, "next": "verify_fix"}
+	res := map[string]any{"applied": true, "files": item.Files, "next": "verify_fix"}
 	branch := ""
 	if onBranch {
-		b, from, err := dragnet.ApplyOnBranch(app.Root, fx)
+		b, from, err := item.Apply(ctx, true)
 		if err != nil {
-			return nil, &mcp.ToolError{Code: "conflict", Message: err.Error()}
+			return nil, applyError(err)
 		}
 		branch = b
 		res["branch"] = b
 		res["from"] = from
 		res["next"] = "git switch " + b + " (or merge it), then verify_fix"
 		res["note"] = "the fix is committed on " + b + " and the folder is still on " + from + "; check the branch out or merge it, then verify_fix"
-	} else if err := dragnet.Apply(app.Root, fx); err != nil {
-		return nil, &mcp.ToolError{Code: "conflict", Message: err.Error()}
+	} else if _, _, err := item.Apply(ctx, false); err != nil {
+		return nil, applyError(err)
 	}
 	if err := e.st.RecordApply(ctx, app.ID, a.ItemID, hash, branch); err != nil {
 		if errors.Is(err, store.ErrAlreadyApplied) {
@@ -186,6 +260,16 @@ func (e *mcpEnv) toolApplyFix(ctx context.Context, args json.RawMessage) (out an
 		return nil, err
 	}
 	return res, nil
+}
+
+// applyError keeps the code a route or a patch gave a refused write. Anything
+// else is a conflict: the write was refused, not the request.
+func applyError(err error) error {
+	var te *mcp.ToolError
+	if errors.As(err, &te) {
+		return te
+	}
+	return &mcp.ToolError{Code: "conflict", Message: err.Error()}
 }
 
 func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out any, err error) {
@@ -223,8 +307,12 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 		verdict, detail, err = e.verifyDragnet(ctx, app, a.ItemID)
 	case strings.HasPrefix(a.ItemID, "R-"):
 		verdict, detail, err = e.verifyRedTeam(ctx, app, a.ItemID)
+	case a.ItemID == itemHardenBuild:
+		verdict, detail, err = e.verifyHarden(ctx, app)
+	case a.ItemID == itemCanaries:
+		verdict, detail, err = e.verifyCanaries(ctx, app)
 	default:
-		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team)"}
+		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team), or are H-build or T-canaries"}
 	}
 	if err != nil {
 		return nil, err
@@ -380,6 +468,216 @@ func (e *mcpEnv) dragnetFix(ctx context.Context, app store.App, itemID string) (
 	return dragnet.Finding{}, dragnet.Fix{}, &mcp.ToolError{Code: "no_autofix", Message: "Dragnet has no automatic fix for this finding; the fix text in get_fix_plan says what to change"}
 }
 
+// Item ids that are not a finding's fingerprint: the two fixes Sentinel plans for
+// a folder as a whole.
+const (
+	itemHardenBuild = "H-build"
+	itemCanaries    = "T-canaries"
+)
+
+// resolvedItem is one fix the fix tools can preview, check and apply, whatever
+// kind of item it is. Diff and Files are what a reviewer reads; SelfCheck proves
+// the fix on a scratch copy; Apply writes it, on a branch when branch is true.
+type resolvedItem struct {
+	Kind      string
+	Diff      string
+	Files     []string
+	SelfCheck func(ctx context.Context) (any, error)
+	Apply     func(ctx context.Context, branch bool) (branchName, from string, err error)
+}
+
+// resolveItem finds the fix an item names, from the tree as it is now. Every
+// prefix keeps the refusals in the order the fix tools document: no_folder
+// first, then whatever the item itself refuses.
+func (e *mcpEnv) resolveItem(ctx context.Context, app store.App, itemID string) (resolvedItem, error) {
+	switch {
+	case strings.HasPrefix(itemID, "D-"):
+		return e.resolveDragnet(ctx, app, itemID)
+	case itemID == itemHardenBuild:
+		return e.resolveHarden(ctx, app)
+	case itemID == itemCanaries:
+		return e.resolveCanaries(ctx, app)
+	}
+	return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "only Dragnet items (D-), H-build and T-canaries have an automatic fix; a Red Team item is fixed by hand and checked with verify_fix"}
+}
+
+// resolveDragnet is the D- item: the stored finding and the fix Suggest builds for it.
+func (e *mcpEnv) resolveDragnet(ctx context.Context, app store.App, itemID string) (resolvedItem, error) {
+	finding, fx, err := e.dragnetFix(ctx, app, itemID)
+	if err != nil {
+		return resolvedItem{}, err
+	}
+	return resolvedItem{
+		Kind:  fx.Kind,
+		Diff:  fx.Diff,
+		Files: fx.Files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			return dragnet.SelfCheck(ctx, app.Root, fx, finding)
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			if branch {
+				return dragnet.ApplyOnBranch(app.Root, fx)
+			}
+			return "", "", dragnet.Apply(app.Root, fx)
+		},
+	}, nil
+}
+
+// resolveHarden is H-build: the Vite config at the root, hardened. Its self-check
+// applies the fix to a copy and asks whether there is still anything to harden.
+func (e *mcpEnv) resolveHarden(ctx context.Context, app store.App) (resolvedItem, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is nothing to patch"}
+	}
+	fx, err := dragnet.HardenBuild(app.Root)
+	if dragnet.IsNoFix(err) {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "there is nothing to harden: the root has no Vite config, or the build is already hardened"}
+	}
+	if err != nil {
+		return resolvedItem{}, err
+	}
+	return resolvedItem{
+		Kind:  fx.Kind,
+		Diff:  fx.Diff,
+		Files: fx.Files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			dir, cleanup, err := dragnet.CopyTree(app.Root)
+			if err != nil {
+				return nil, err
+			}
+			defer cleanup()
+			if err := dragnet.Apply(dir, fx); err != nil {
+				return nil, err
+			}
+			_, err = dragnet.HardenBuild(dir)
+			return map[string]any{"closed": dragnet.IsNoFix(err)}, nil
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			if branch {
+				return dragnet.ApplyOnBranch(app.Root, fx)
+			}
+			return "", "", dragnet.Apply(app.Root, fx)
+		},
+	}, nil
+}
+
+// resolveCanaries is T-canaries: Tripwire's patch, asked of the core so the
+// diff and the write are the ones the Vantage screen shows. The core applies
+// only the diff whose hash is sent, so Apply passes diffHash through.
+func (e *mcpEnv) resolveCanaries(ctx context.Context, app store.App) (resolvedItem, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to plant canaries in"}
+	}
+	var prev struct {
+		Diff  string   `json:"diff"`
+		Files []string `json:"files"`
+	}
+	if err := e.call(ctx, http.MethodPost, "/api/tripwire/patch/preview", map[string]any{"appId": app.ID}, &prev); err != nil {
+		return resolvedItem{}, err
+	}
+	if strings.TrimSpace(prev.Diff) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "the canaries are already planted in this app"}
+	}
+	hash := tripwire.DiffHash(prev.Diff)
+	return resolvedItem{
+		Kind:  "tripwire",
+		Diff:  prev.Diff,
+		Files: prev.Files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			cans, err := tripwire.List(ctx, e.st, app.ID)
+			if err != nil {
+				return nil, err
+			}
+			values := tripwire.Values(cans)
+			dir, cleanup, err := dragnet.CopyTree(app.Root)
+			if err != nil {
+				return nil, err
+			}
+			defer cleanup()
+			scratch := app
+			scratch.Root = dir
+			if _, err := tripwire.Apply(scratch, cans); err != nil {
+				return nil, err
+			}
+			dec, err := tripwire.DecodePath(dir, values, "")
+			if err != nil {
+				return nil, err
+			}
+			hits := distinctHits(dec.Hits, values)
+			return map[string]any{
+				"closed":       len(values) > 0 && hits == len(values),
+				"marksDecoded": hits,
+				"marks":        len(values),
+			}, nil
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			var out struct {
+				Branch string `json:"branch"`
+				From   string `json:"from"`
+			}
+			err := e.call(ctx, http.MethodPost, "/api/tripwire/patch/apply", map[string]any{
+				"appId": app.ID, "branch": branch, "diffHash": hash,
+			}, &out)
+			return out.Branch, out.From, err
+		},
+	}, nil
+}
+
+// distinctHits counts how many of the planted values a decode found, each once.
+func distinctHits(hits []tripwire.Hit, values []string) int {
+	want := map[string]bool{}
+	for _, v := range values {
+		want[v] = true
+	}
+	seen := map[string]bool{}
+	for _, h := range hits {
+		if want[h.Canary] {
+			seen[h.Canary] = true
+		}
+	}
+	return len(seen)
+}
+
+// verifyHarden asks the build config again. Nothing left to harden is closed.
+func (e *mcpEnv) verifyHarden(ctx context.Context, app store.App) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is no build config to check"}
+	}
+	_, err := dragnet.HardenBuild(app.Root)
+	switch {
+	case dragnet.IsNoFix(err):
+		return "closed", "the root's Vite config has no source maps and drops console and debugger", nil
+	case err != nil:
+		return "", "", err
+	}
+	return "still_open", "the root's Vite config still ships source maps or keeps console and debugger", nil
+}
+
+// verifyCanaries searches the folder for every planted mark. A folder where the
+// marks are not all found is still_open; with no marks at all nothing is planted.
+func (e *mcpEnv) verifyCanaries(ctx context.Context, app store.App) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to search"}
+	}
+	cans, err := tripwire.List(ctx, e.st, app.ID)
+	if err != nil {
+		return "", "", err
+	}
+	values := tripwire.Values(cans)
+	if len(values) == 0 {
+		return "still_open", "no canaries are planted: run plant_canaries first", nil
+	}
+	dec, err := tripwire.DecodePath(app.Root, values, "")
+	if err != nil {
+		return "", "", err
+	}
+	hits := distinctHits(dec.Hits, values)
+	if hits == len(values) {
+		return "closed", fmt.Sprintf("the folder holds all %d planted marks", len(values)), nil
+	}
+	return "still_open", fmt.Sprintf("the folder holds %d of %d planted marks", hits, len(values)), nil
+}
+
 // state says where one item stands, from its ledger rows: needs_human when it
 // failed verification twice or was applied in two different ways; verified when
 // the newest verdict is closed; applied when a diff was written; else open.
@@ -463,7 +761,7 @@ type auditLine struct {
 }
 
 var (
-	auditItemRe = regexp.MustCompile(`^[DR]-[0-9a-f]{12}$`)
+	auditItemRe = regexp.MustCompile(`^(?:[DR]-[0-9a-f]{12}|H-build|T-canaries)$`)
 	auditHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
