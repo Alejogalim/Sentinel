@@ -20,10 +20,13 @@ import (
 type Fix struct {
 	FindingID string   `json:"findingId"`
 	Title     string   `json:"title"`
-	Kind      string   `json:"kind"` // "sourcemap" | "secret_env" | "debug_strip"
+	Kind      string   `json:"kind"` // "sourcemap" | "secret_env" | "secret_proxy" | "debug_strip" | "move_to_server"
 	Path      string   `json:"path"`
 	Diff      string   `json:"diff"`
 	Files     []string `json:"files"`
+	// Followups are the call sites the caller must change by hand, one line each.
+	// Sentinel does not rewrite them; a move_to_server fix is proven by LogicShipped.
+	Followups []string `json:"followups,omitempty"`
 }
 
 // Fix kinds. The UI keys its one-click buttons and its copy off these strings.
@@ -66,13 +69,24 @@ func Suggest(root string, rep Report) ([]Fix, error) {
 		switch f.Category {
 		case CatSourcemap:
 			fx, err = suggestSourcemap(abs, f)
+			if errors.Is(err, errNoFix) {
+				fx, err = suggestConfigSourcemap(abs, f)
+			}
 		case CatSecret:
-			fx, err = suggestSecretEnv(abs, f, env)
+			// The proxy is the real fix for a key in client code. Whatever it
+			// refuses falls back to the environment rewrite, as it always did.
+			fx, err = suggestSecretProxy(abs, f, env)
+			if errors.Is(err, errNoFix) {
+				fx, err = suggestSecretEnv(abs, f, env)
+			}
 		case CatDebug:
 			fx, err = suggestDebugStrip(abs, f)
+		case CatLogic:
+			// Logic in the client is moved behind an endpoint: a new server module
+			// and a typed shim, with the call sites listed for the agent to switch.
+			fx, err = suggestMoveLogic(abs, f)
 		default:
-			// Logic in the client, prompts and endpoint maps need a design
-			// decision (move it behind an API), not a text substitution.
+			// Prompts and endpoint maps need a design decision, not a text substitution.
 			continue
 		}
 		switch {
@@ -112,10 +126,11 @@ func Apply(root string, fx Fix) error {
 	}
 
 	type write struct {
-		rel  string
-		full string
-		body string
-		mode os.FileMode
+		rel   string
+		full  string
+		body  string
+		mode  os.FileMode
+		mkdir bool // a new file may sit in a folder that does not exist yet
 	}
 	var writes []write
 
@@ -140,7 +155,7 @@ func Apply(root string, fx Fix) error {
 				}
 				return fmt.Errorf("fix: refusing to apply: %s already exists and was not created by this fix", rel)
 			}
-			writes = append(writes, write{rel: rel, full: full, body: body, mode: 0o644})
+			writes = append(writes, write{rel: rel, full: full, body: body, mode: 0o644, mkdir: true})
 			continue
 		}
 
@@ -174,6 +189,11 @@ func Apply(root string, fx Fix) error {
 
 	// Second pass: all hunks matched, so writing cannot leave a half-applied fix.
 	for _, w := range writes {
+		if w.mkdir {
+			if err := os.MkdirAll(filepath.Dir(w.full), 0o755); err != nil {
+				return fmt.Errorf("fix: create %s: %w", w.rel, err)
+			}
+		}
 		if err := os.WriteFile(w.full, []byte(w.body), w.mode); err != nil {
 			return fmt.Errorf("fix: write %s: %w", w.rel, err)
 		}

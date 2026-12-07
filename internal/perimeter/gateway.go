@@ -3,6 +3,8 @@ package perimeter
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -76,7 +78,18 @@ const (
 	signalNoJS            = "no_js"
 	signalDecoy           = "decoy"
 	signalShieldPrefix    = "shield:"
+	signalVouchQuota      = "vouch_quota"
+	signalCoverage        = "coverage"
 )
+
+// vouchWindow is how long one verified token session's export count lasts.
+const vouchWindow = 15 * time.Minute
+
+// vouchUse is a verified token session's export count since first.
+type vouchUse struct {
+	n     int
+	first time.Time
+}
 
 // beaconJS is the script injected into every proxied HTML response. It reports four cheap
 // automation facts a plain header cannot carry:
@@ -232,12 +245,15 @@ type Gateway struct {
 
 	trusted []*net.IPNet // trusted_proxies: peers whose X-Forwarded-For is believed
 
-	mu        sync.Mutex
-	sessions  map[string]*session
-	ipWindows map[string]*ipWindow
-	absorbed  int
-	blocked   int
-	lastSweep time.Time
+	mu           sync.Mutex
+	sessions     map[string]*session
+	ipWindows    map[string]*ipWindow
+	vouchExports map[string]vouchUse // verified token session -> exports in its window
+	cov          coverage            // distinct records served to heavy readers in the rolling hour
+	absorbed     int
+	blocked      int
+	tarpitHeld   time.Duration // total time tarpitted requests were actually held, across sessions
+	lastSweep    time.Time
 
 	sem         chan struct{} // global tarpit slots
 	tarpitDelay time.Duration
@@ -259,21 +275,23 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		return nil, err
 	}
 	g := &Gateway{
-		cfg:         cfg,
-		model:       model,
-		keyer:       keyer,
-		bus:         bus,
-		bundle:      bundle,
-		rec:         rec,
-		ledger:      newMarkLedger(cfg.Tripwire.Ledger),
-		shield:      NewShield(cfg.Shield),
-		target:      target,
-		trusted:     trusted,
-		sessions:    make(map[string]*session),
-		ipWindows:   make(map[string]*ipWindow),
-		sem:         make(chan struct{}, maxTarpits),
-		tarpitDelay: defaultTarpitDelay,
-		aiSem:       make(chan struct{}, maxAIReasons),
+		cfg:          cfg,
+		model:        model,
+		keyer:        keyer,
+		bus:          bus,
+		bundle:       bundle,
+		rec:          rec,
+		ledger:       newMarkLedger(cfg.Tripwire.Ledger),
+		shield:       NewShield(cfg.Shield),
+		target:       target,
+		trusted:      trusted,
+		sessions:     make(map[string]*session),
+		ipWindows:    make(map[string]*ipWindow),
+		vouchExports: make(map[string]vouchUse),
+		cov:          coverage{seen: make(map[uint64]time.Time)},
+		sem:          make(chan struct{}, maxTarpits),
+		tarpitDelay:  defaultTarpitDelay,
+		aiSem:        make(chan struct{}, maxAIReasons),
 	}
 	if cfg.VouchPub != "" {
 		g.vouch = newVouchGate(cfg.VouchPub, VouchPath)
@@ -321,6 +339,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verified := g.vouch != nil && g.vouch.guards(r.URL.Path) && g.vouch.verified(r)
+	if verified && r.Method == http.MethodGet && g.vouchExhausted(w, r, id, time.Now()) {
+		return
+	}
 
 	// Honest files reach everyone at every level, unscored.
 	if r.Method == http.MethodGet {
@@ -912,6 +933,31 @@ func (g *Gateway) ipPinned(ip string, now time.Time) bool {
 	return w != nil && now.Before(w.pinUntil)
 }
 
+// heavyAfter reports whether session id would hold at least the heavy-reader threshold of
+// distinct records once hashes are delivered to it: the coverage budget judges a session on
+// what it holds after the response, so a fresh session is not light for its first pages.
+func (g *Gateway) heavyAfter(id string, hashes []uint64, b Budget) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.sessions[id]
+	if s == nil {
+		return false
+	}
+	n := len(s.records)
+	fresh := make(map[uint64]struct{}, len(hashes))
+	for _, h := range hashes {
+		if _, ok := s.records[h]; ok {
+			continue
+		}
+		if _, ok := fresh[h]; ok {
+			continue
+		}
+		fresh[h] = struct{}{}
+		n++
+	}
+	return n >= heavyThreshold(b)
+}
+
 // ipWouldExceed reports whether delivering hashes would take ip past limit distinct records
 // in the rolling day, counting only hashes the address does not hold yet.
 func (g *Gateway) ipWouldExceed(ip string, hashes []uint64, limit int, now time.Time) bool {
@@ -1298,6 +1344,28 @@ func (g *Gateway) modify(resp *http.Response) error {
 	if len(hashes) == 0 {
 		return nil
 	}
+	// The coverage budget withholds a heavy reader's response that would take the records
+	// served to heavy readers this hour past CoveragePerHour, when it holds a record they were
+	// not already served in that hour. A response that takes nothing new is delivered. Heavy
+	// is judged on the session's records after this response, and the same decision decides
+	// the coverage add below.
+	limit := cfg.Budget.CoveragePerHour
+	heavy := limit > 0 && !info.verified && g.heavyAfter(info.id, hashes, cfg.Budget)
+	if heavy {
+		g.mu.Lock()
+		g.cov.prune(now)
+		fresh := g.cov.wouldAddNew(hashes)
+		served := g.cov.count()
+		g.mu.Unlock()
+		if fresh > 0 && served+fresh > limit {
+			g.mark(info.id, func(s *session) { s.addSignal(signalCoverage) })
+			g.blockedAdd(1)
+			g.publish(events.Event{TS: now, Session: info.id, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: info.level,
+				Reason: fmt.Sprintf("coverage: heavy readers received %d distinct records this hour", served)})
+			withheld(resp)
+			return nil
+		}
+	}
 	// The address budget withholds a response that would take it past its rolling day: the
 	// copier never receives the page that crosses 800 records, and every later data request
 	// from the address is refused until the window clears.
@@ -1318,6 +1386,11 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// records for a verified export is the honest reading, since no budget was approached.
 	if !info.verified {
 		g.noteRecords(info.id, info.ip, hashes, now)
+		if heavy {
+			g.mu.Lock()
+			g.cov.add(hashes, now)
+			g.mu.Unlock()
+		}
 	}
 	// The records were counted in canonical form — where they are counted at all — so reordering
 	// their keys changes no count; a flagged session's decoy rows are appended after the count
@@ -1664,13 +1737,24 @@ func (g *Gateway) tarpit(w http.ResponseWriter, r *http.Request, id string, risk
 	g.absorbedAdd(1)
 	g.publish(events.Event{TS: time.Now(), Session: id, Kind: events.KindTarpit, Path: r.URL.Path, Risk: risk, Level: level})
 
+	// Each held request adds its time once: on the client's cancel or on the delay, never both.
+	start := time.Now()
 	select {
 	case <-r.Context().Done():
+		g.tarpitHeldAdd(time.Since(start))
 		return
 	case <-time.After(g.tarpitDelay):
 	}
+	g.tarpitHeldAdd(time.Since(start))
 	w.Header().Set("Retry-After", "30")
 	http.Error(w, "slow down", http.StatusTooManyRequests)
+}
+
+// tarpitHeldAdd counts d of time a tarpitted request was held.
+func (g *Gateway) tarpitHeldAdd(d time.Duration) {
+	g.mu.Lock()
+	g.tarpitHeld += d
+	g.mu.Unlock()
 }
 
 // acquireTarpit takes one global and one per-session tarpit slot, or reports the slot is unavailable.
@@ -1739,6 +1823,52 @@ func (g *Gateway) setReason(id string, level int, reason string) bool {
 		return false
 	}
 	s.Reason = reason
+	return true
+}
+
+// vouchExhausted counts one export by the verified token on r against that token
+// session's quota. When the quota is spent it records the signal, publishes an
+// attack event, answers 429 without touching the upstream, and returns true.
+func (g *Gateway) vouchExhausted(w http.ResponseWriter, r *http.Request, id string, now time.Time) bool {
+	key := g.vouch.session(r)
+	if key == "" {
+		// The token has no session claim: key on the token itself.
+		c, err := r.Cookie(VouchCookie)
+		if err != nil {
+			return false
+		}
+		sum := sha256.Sum256([]byte(c.Value))
+		key = hex.EncodeToString(sum[:])
+	}
+	limit := g.config().VouchExportsPerToken
+	if limit <= 0 {
+		limit = 2
+	}
+
+	g.mu.Lock()
+	for k, u := range g.vouchExports {
+		if now.Sub(u.first) > vouchWindow {
+			delete(g.vouchExports, k)
+		}
+	}
+	u := g.vouchExports[key]
+	spent := u.n >= limit
+	if !spent {
+		if u.n == 0 {
+			u.first = now
+		}
+		u.n++
+		g.vouchExports[key] = u
+	}
+	g.mu.Unlock()
+	if !spent {
+		return false
+	}
+
+	g.mark(id, func(s *session) { s.addSignal(signalVouchQuota) })
+	reason := signalVouchQuota + ": export quota spent for this verified session"
+	g.publish(events.Event{TS: now, Session: id, Kind: events.KindAttack, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "export quota for this verified session is spent"})
 	return true
 }
 

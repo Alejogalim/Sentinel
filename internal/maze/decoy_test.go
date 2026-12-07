@@ -20,9 +20,13 @@ func tradequoteRoutes() []Route {
 	}
 }
 
+// draftMarks are the caller-supplied canaries the template and draft tests use:
+// a production draft never has decoys without them (see TestDraftWithoutCanariesHasNoDecoys).
+var draftMarks = []string{"markAlphaV1", "SKU AB-1234-Q", "markGammaV3"}
+
 func TestDraftFromTemplates(t *testing.T) {
 	routes := tradequoteRoutes()
-	b := DraftFromTemplates("Tradequote", routes, nil)
+	b := DraftFromTemplates("Tradequote", routes, draftMarks)
 
 	if b.V != 1 || b.App != "Tradequote" {
 		t.Fatalf("bundle header = v%d app %q, want v1 Tradequote", b.V, b.App)
@@ -81,7 +85,7 @@ func TestDraftFromTemplatesUsesProvidedCanaries(t *testing.T) {
 // relies on: the offline draft is not just plausible, it clears the policy gate.
 func TestDraftFromTemplatesPassesLint(t *testing.T) {
 	b := Build("Tradequote", tradequoteRoutes(),
-		DraftFromTemplates("Tradequote", tradequoteRoutes(), nil).Decoys,
+		DraftFromTemplates("Tradequote", tradequoteRoutes(), draftMarks).Decoys,
 		"All rights reserved.", time.Now())
 	if problems := Lint(b); Blocking(problems) {
 		t.Fatalf("template draft is blocked by the linter: %+v", problems)
@@ -89,7 +93,7 @@ func TestDraftFromTemplatesPassesLint(t *testing.T) {
 }
 
 func TestDraftFromTemplatesNoRoutes(t *testing.T) {
-	b := DraftFromTemplates("Empty", nil, nil)
+	b := DraftFromTemplates("Empty", nil, draftMarks)
 	if len(b.Decoys) != 3 {
 		t.Fatalf("got %d decoys, want 3", len(b.Decoys))
 	}
@@ -249,14 +253,14 @@ func TestDecoyDraftInvalidJSON(t *testing.T) {
 
 func TestDecoyDraftClientError(t *testing.T) {
 	client := &decoyTestClient{err: fmt.Errorf("upstream is down")}
-	_, err := Draft(context.Background(), client, "Tradequote", tradequoteRoutes(), nil)
+	_, err := Draft(context.Background(), client, "Tradequote", tradequoteRoutes(), draftMarks)
 	if err == nil || !strings.Contains(err.Error(), "upstream is down") {
 		t.Fatalf("Draft error = %v, want the client error wrapped", err)
 	}
 }
 
 func TestDecoyDraftNilClientFallsBackToTemplates(t *testing.T) {
-	b, err := Draft(context.Background(), nil, "Tradequote", tradequoteRoutes(), nil)
+	b, err := Draft(context.Background(), nil, "Tradequote", tradequoteRoutes(), draftMarks)
 	if err != nil {
 		t.Fatalf("Draft with nil client: %v", err)
 	}
@@ -285,5 +289,27 @@ func TestDecoyDraftFoldsTypographicQuotes(t *testing.T) {
 	}
 	if !isASCII(b.Decoys[0].Body) {
 		t.Errorf("typographic punctuation survived: %q", b.Decoys[0].Body)
+	}
+}
+
+// With no Tripwire marks a draft carries no decoys and never calls the model: a
+// placeholder mark would be served to a crawler and could never be traced back.
+func TestDraftWithoutCanariesHasNoDecoys(t *testing.T) {
+	for _, marks := range [][]string{nil, {}, {"  ", ""}} {
+		if b := DraftFromTemplates("Tradequote", tradequoteRoutes(), marks); len(b.Decoys) != 0 {
+			t.Fatalf("template draft with marks %q has %d decoys, want none", marks, len(b.Decoys))
+		}
+	}
+
+	client := &decoyTestClient{err: fmt.Errorf("model must not be called without canaries")}
+	b, err := Draft(context.Background(), client, "Tradequote", tradequoteRoutes(), nil)
+	if err != nil {
+		t.Fatalf("Draft without canaries: %v", err)
+	}
+	if client.gotMsgs != nil {
+		t.Fatal("Draft called the model without any canaries")
+	}
+	if b.V != 1 || b.App != "Tradequote" || len(b.Decoys) != 0 {
+		t.Fatalf("Draft without canaries = v%d %q with %d decoys, want an empty v1 bundle", b.V, b.App, len(b.Decoys))
 	}
 }

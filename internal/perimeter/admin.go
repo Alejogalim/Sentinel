@@ -2,6 +2,7 @@ package perimeter
 
 import (
 	"encoding/json"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -54,7 +55,8 @@ func hostGuard(next http.Handler) http.Handler {
 	})
 }
 
-// serveSessions reports the absorbed and blocked counts and up to 100 sessions, newest first.
+// serveSessions reports the absorbed, blocked and tarpit-seconds counts and up to 100
+// sessions, newest first. tarpit_seconds is the time scrapers were actually held in the tarpit.
 func (g *Gateway) serveSessions(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	sessions := make([]session, 0, len(g.sessions))
@@ -64,6 +66,7 @@ func (g *Gateway) serveSessions(w http.ResponseWriter, r *http.Request) {
 		sessions = append(sessions, c)
 	}
 	absorbed, blocked := g.absorbed, g.blocked
+	tarpitSeconds := math.Round(g.tarpitHeld.Seconds()*10) / 10
 	g.mu.Unlock()
 
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].LastSeen.After(sessions[j].LastSeen) })
@@ -71,10 +74,11 @@ func (g *Gateway) serveSessions(w http.ResponseWriter, r *http.Request) {
 		sessions = sessions[:maxSessions]
 	}
 	writeJSON(w, http.StatusOK, struct {
-		Absorbed int       `json:"absorbed"`
-		Blocked  int       `json:"blocked"`
-		Sessions []session `json:"sessions"`
-	}{absorbed, blocked, sessions})
+		Absorbed      int       `json:"absorbed"`
+		Blocked       int       `json:"blocked"`
+		TarpitSeconds float64   `json:"tarpit_seconds"`
+		Sessions      []session `json:"sessions"`
+	}{absorbed, blocked, tarpitSeconds, sessions})
 }
 
 // resetSession drops a session back to level 0 with its signals, window and counters

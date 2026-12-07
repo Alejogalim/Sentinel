@@ -387,3 +387,89 @@ func TestVouchGateMatchesPathCaseInsensitively(t *testing.T) {
 		t.Fatal("uppercase path reached the upstream without a token")
 	}
 }
+
+// The payload segment alone is not a signing input: a signature over "<payload>"
+// must not pass the gate, only one over "vch1.<payload>".
+func TestVouchBarePayloadSignatureRejected(t *testing.T) {
+	_, priv, path := vouchKeyPair(t)
+	reached := false
+	h := VouchGate(path, VouchPath)(vouchNext(&reached))
+
+	good := vouchToken(t, priv, liveClaims())
+	if rec := gateRequest(t, h, VouchPath, good); rec.Code != http.StatusOK {
+		t.Fatalf("well-formed token: status %d, want 200", rec.Code)
+	}
+
+	parts := strings.Split(good, ".")
+	forged := vouchScheme + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(parts[1])))
+	if rec := gateRequest(t, h, VouchPath, forged); rec.Code != http.StatusForbidden {
+		t.Fatalf("bare-payload signature: status %d, want 403", rec.Code)
+	}
+}
+
+// Each verified token session may export vouch_exports_per_token times (2 here,
+// the default). The third is answered 429 before the upstream is called, the
+// session records vouch_quota, and a different token session is unaffected.
+func TestVouchExportQuota(t *testing.T) {
+	_, priv, path := vouchKeyPair(t)
+
+	var hits atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		items := make([]string, 50)
+		for i := range items {
+			items[i] = fmt.Sprintf(`{"sku":"SKU-%03d"}`, i)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "["+strings.Join(items, ",")+"]")
+	}))
+	t.Cleanup(up.Close)
+
+	cfg := testConfig(up.URL)
+	cfg.VouchPub = path
+	cfg.VouchExportsPerToken = 2
+	g := testGateway(t, cfg, nil)
+
+	export := func(cookies []*http.Cookie, token string) *httptest.ResponseRecorder {
+		req := browserHeaders(httptest.NewRequest(http.MethodGet, "http://gw"+VouchPath, nil))
+		req.AddCookie(&http.Cookie{Name: VouchCookie, Value: token})
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		return rec
+	}
+
+	claims := liveClaims()
+	claims["session"] = "s_quota"
+	token := vouchToken(t, priv, claims)
+
+	first := export(nil, token)
+	if first.Code != http.StatusOK {
+		t.Fatalf("export 1: status %d, want 200", first.Code)
+	}
+	keyer := firstCookie(t, first)
+	cookies := []*http.Cookie{keyer}
+
+	if rec := export(cookies, token); rec.Code != http.StatusOK {
+		t.Fatalf("export 2: status %d, want 200", rec.Code)
+	}
+	third := export(cookies, token)
+	if third.Code != http.StatusTooManyRequests {
+		t.Fatalf("export 3: status %d, want 429", third.Code)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("upstream hits %d, want 2 (the refused export must not reach it)", got)
+	}
+	if !sessionByID(t, g, sessionIDOf(t, keyer)).hasSignal(signalVouchQuota) {
+		t.Fatalf("session did not record %q", signalVouchQuota)
+	}
+	t.Logf("MEASURE: vouch export quota: 2 allowed, 3rd answered %d", third.Code)
+
+	otherClaims := liveClaims()
+	otherClaims["session"] = "s_other"
+	if rec := export(cookies, vouchToken(t, priv, otherClaims)); rec.Code != http.StatusOK {
+		t.Fatalf("second token session: status %d, want 200", rec.Code)
+	}
+}

@@ -253,6 +253,9 @@ func TestFixSourcemapStudyForge(t *testing.T) {
 
 // --- secret_env -----------------------------------------------------------
 
+// Client JS keys now move behind a server proxy (slice 06); secret_env remains
+// for server/Go files (TestFixSecretEnvGo, and TestProxyFixGoFileKeepsSecretEnv
+// in fix_proxy_test.go).
 func TestFixSecretEnvStudyForge(t *testing.T) {
 	root := copyDemo(t, "studyforge")
 	before := scan(t, root)
@@ -272,8 +275,8 @@ func TestFixSecretEnvStudyForge(t *testing.T) {
 	if !ok {
 		t.Fatalf("no fix for %s: %+v", finding.ID, fixes)
 	}
-	if fx.Kind != KindSecretEnv {
-		t.Fatalf("fix kind %q, want %q", fx.Kind, KindSecretEnv)
+	if fx.Kind != KindSecretProxy {
+		t.Fatalf("fix kind %q, want %q", fx.Kind, KindSecretProxy)
 	}
 	assertWellFormedDiff(t, fx)
 
@@ -283,8 +286,8 @@ func TestFixSecretEnvStudyForge(t *testing.T) {
 	if !contains(fx.Files, ".env.example") {
 		t.Errorf(".env.example is not in the fix: %v", fx.Files)
 	}
-	if !strings.Contains(fx.Diff, "process.env.OPENAI_API_KEY") {
-		t.Errorf("diff does not read the value from the environment:\n%s", fx.Diff)
+	if !contains(fx.Files, "server/sentinel-proxy-openai.mjs") {
+		t.Errorf("the server-side proxy is not in the fix: %v", fx.Files)
 	}
 	if !strings.Contains(fx.Diff, "+OPENAI_API_KEY=\n") {
 		t.Errorf("diff does not add an empty variable to .env.example:\n%s", fx.Diff)
@@ -301,8 +304,8 @@ func TestFixSecretEnvStudyForge(t *testing.T) {
 	if strings.Contains(cfg, "sk-proj-studyforge-demo-key-4f8a2c9e") {
 		t.Errorf("the key is still in the source:\n%s", cfg)
 	}
-	if !strings.Contains(cfg, "process.env.OPENAI_API_KEY") {
-		t.Errorf("the source does not read the variable:\n%s", cfg)
+	if !strings.Contains(cfg, "/api/sentinel-proxy/openai/v1") {
+		t.Errorf("the source does not point at the proxy:\n%s", cfg)
 	}
 	if !strings.Contains(cfg, "export const OPENAI_API_KEY") {
 		t.Errorf("the export disappeared, breaking its importers:\n%s", cfg)
@@ -563,7 +566,7 @@ func TestFixApplyRefusesAfterFileEdit(t *testing.T) {
 		},
 		{
 			name:    "secret rotated",
-			fixKind: KindSecretEnv,
+			fixKind: KindSecretProxy,
 			edit: func(t *testing.T, p string, _ Fix) {
 				replaceInFile(t, p, "sk-proj-studyforge-demo-key-4f8a2c9e", "sk-proj-rotated-key-for-test")
 			},
@@ -680,14 +683,21 @@ func TestFixNoFixForHumanFindings(t *testing.T) {
 	root := copyDemo(t, "tradequote")
 	rep := scan(t, root)
 
+	// Slice 07: a decision-table module now has a move_to_server scaffold; everything else stays human.
 	fixes := suggest(t, root, rep)
+	var moves []Fix
 	for _, f := range rep.Findings {
-		if _, ok := fixForFinding(fixes, f.ID); ok {
-			t.Errorf("offered a patch for %s %s", f.Category, f.Location)
+		fx, ok := fixForFinding(fixes, f.ID)
+		if !ok {
+			continue
 		}
+		if f.Category != CatLogic || fx.Kind != KindMoveLogic || fx.Path != "web/src/lib/pricing.ts" {
+			t.Errorf("offered a patch for %s %s: %+v", f.Category, f.Location, fx)
+		}
+		moves = append(moves, fx)
 	}
-	if len(fixes) != 0 {
-		t.Errorf("expected no fixes for a report of logic and endpoints, got %+v", fixes)
+	if len(moves) != 1 || len(fixes) != 1 {
+		t.Errorf("expected exactly one move_to_server fix for web/src/lib/pricing.ts, got %+v", fixes)
 	}
 
 	urlReport := Report{

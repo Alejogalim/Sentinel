@@ -51,7 +51,8 @@ func (s *sim) breach(ctx context.Context) {
 			break
 		}
 	}
-	s.probeLoginRateLimit(ctx)
+	// The login throttle is the queue's throttle lead, not this stage's: one check
+	// owns that hypothesis, so a run does not report it twice under two categories.
 
 	s.step(AgentExploit, "Controlled write checks complete",
 		fmt.Sprintf("%d new finding(s)", len(s.findings)-before), len(s.findings)-before)
@@ -422,147 +423,6 @@ func (s *sim) probeStoredXSS(ctx context.Context, c createCandidate) {
 		Location:   Location{URL: c.Endpoint, Param: field},
 		Confidence: "confirmed",
 		CWE:        "CWE-79",
-	})
-}
-
-// probeLoginRateLimit sends five wrong credentials and watches for a limiter.
-// It never tries a real password and never enumerates users.
-func (s *sim) probeLoginRateLimit(ctx context.Context) {
-	type loginCand struct {
-		Endpoint string
-		Fields   []string
-	}
-	seen := map[string]bool{}
-	tokenProtected := map[string]bool{}
-	var cands []loginCand
-
-	for _, page := range sortedBodyKeys(s.pageBodies) {
-		body := string(s.pageBodies[page])
-		for _, m := range formRe.FindAllStringSubmatch(body, -1) {
-			attrs, inner := m[1], m[2]
-			if !strings.EqualFold(formMethod(attrs), http.MethodPost) {
-				continue
-			}
-			action := page
-			if a := actionRe.FindStringSubmatch(attrs); a != nil && a[1] != "" {
-				if abs := s.resolve(a[1]); abs != "" {
-					action = abs
-				}
-			}
-			if !loginish(action) || seen[action] {
-				continue
-			}
-			// A form with a CSRF token cannot be submitted by this probe: every
-			// attempt would be refused before any password check, and a 403
-			// would read as "no throttle" when nothing was tested.
-			if csrfTokenRe.MatchString(inner) {
-				s.note("breach: skipped the login probe at " + action + " (the form carries an anti-CSRF token)")
-				tokenProtected[action] = true
-				seen[action] = true
-				continue
-			}
-			seen[action] = true
-			cands = append(cands, loginCand{Endpoint: action, Fields: inputNames(inner)})
-		}
-	}
-	for k := range s.endpoints {
-		if tokenProtected[k] {
-			continue
-		}
-		// A route the crawl never saw as a form has no declared fields; only a
-		// password-shaped login is worth a guess, and a WebAuthn challenge is
-		// not. loginishEndpoint is that stricter test.
-		if loginishEndpoint(k) && !seen[k] {
-			seen[k] = true
-			cands = append(cands, loginCand{Endpoint: k})
-		}
-	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].Endpoint < cands[j].Endpoint })
-	if len(cands) > 1 {
-		cands = cands[:1]
-	}
-	if len(cands) == 0 {
-		return
-	}
-
-	user := "vantage-" + randHex(5) + "@example.invalid"
-	pass := "vantage-" + randHex(5)
-	var (
-		statuses []int
-		refusals [][]byte
-	)
-
-	for range 5 {
-		if ctx.Err() != nil || s.requests >= s.max {
-			return
-		}
-		v := url.Values{}
-		if len(cands[0].Fields) == 0 {
-			v.Set("username", user)
-			v.Set("password", pass)
-		} else {
-			for _, f := range cands[0].Fields {
-				low := strings.ToLower(f)
-				switch {
-				case strings.Contains(low, "pass"):
-					v.Set(f, pass)
-				case strings.Contains(low, "user"), strings.Contains(low, "email"), strings.Contains(low, "login"):
-					v.Set(f, user)
-				default:
-					v.Set(f, "vantage")
-				}
-			}
-		}
-		status, _, body, err := s.send(ctx, s.raw, http.MethodPost, cands[0].Endpoint, "",
-			strings.NewReader(v.Encode()),
-			map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
-		if err != nil {
-			return
-		}
-		if status == http.StatusTooManyRequests || status == http.StatusLocked {
-			s.note("breach: the login route answered " + http.StatusText(status) + " after repeated failures")
-			return
-		}
-		low := strings.ToLower(string(body))
-		if strings.Contains(low, "locked") || strings.Contains(low, "too many") {
-			s.note("breach: the login route reported a lockout after repeated failures")
-			return
-		}
-		statuses = append(statuses, status)
-		refusals = append(refusals, body)
-	}
-	if len(statuses) < 5 {
-		return
-	}
-	// At least one attempt must have reached a credential check. A route that
-	// answers 403 to everything (a WAF, a blocklist, a token the probe cannot
-	// supply) tested nothing, and saying "no slow-down" would be a lie.
-	checked := false
-	for i, st := range statuses {
-		switch st {
-		case http.StatusUnauthorized:
-			checked = true
-		case http.StatusOK:
-			// A 200 is a real answer only when the body is not the refusal page.
-			if !refusalBody(refusals[i]) {
-				checked = true
-			}
-		}
-	}
-	if !checked {
-		s.note("breach: the login route refused every attempt without checking a credential; the rate-limit probe proved nothing")
-		return
-	}
-	s.add(Finding{
-		Severity:   Medium,
-		Category:   CatLogin,
-		Title:      "Login accepts repeated failures with no slow-down",
-		Evidence:   fmt.Sprintf("5 wrong POSTs to %s answered %v; no 429, no lockout", cands[0].Endpoint, statuses),
-		Impact:     "Nothing slows a password guess down, so the only cost of another attempt is the request itself.",
-		Fix:        "Rate-limit per account and per address, add an increasing delay after a failure, and lock or challenge the account after a handful. Return the same message for an unknown user.",
-		Location:   Location{URL: cands[0].Endpoint},
-		Confidence: "likely",
-		CWE:        "CWE-307",
 	})
 }
 

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -104,11 +105,23 @@ func pageTitle(body []byte) string {
 
 // visibleText is the body text with tags and scripts removed: the words a
 // reader sees, which differ between a 404 and a page inside the same layout.
+//
+// RE2 has no backreferences, so a script and a style block are stripped by two
+// explicit patterns. They are compiled once, at package level: compiling a regex
+// inside a function that runs per response is both wasteful and, as this line
+// proved the first time it ran in parallel, a panic waiting to happen.
 func visibleText(body []byte) string {
-	b := regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</\1>`).ReplaceAll(body, nil)
-	b = regexp.MustCompile(`(?s)<[^>]*>`).ReplaceAll(b, []byte(" "))
+	b := scriptBlockRe.ReplaceAll(body, nil)
+	b = styleBlockRe.ReplaceAll(b, nil)
+	b = tagRe.ReplaceAll(b, []byte(" "))
 	return strings.ToLower(strings.Join(strings.Fields(string(b)), " "))
 }
+
+var (
+	scriptBlockRe = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	styleBlockRe  = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
+	tagRe         = regexp.MustCompile(`(?s)<[^>]*>`)
+)
 
 // bodySkeleton keeps only the tag names of an HTML document, which is what stays
 // the same across two renders of one shell.
@@ -120,34 +133,6 @@ func bodySkeleton(body []byte) string {
 		b.WriteByte(',')
 	}
 	return b.String()
-}
-
-func (s *sim) deep(ctx context.Context) {
-	if s.base == nil {
-		s.note("exploit: no base URL, so the active checks were skipped")
-		return
-	}
-	before := len(s.findings)
-	s.step(AgentExploit, "Starting active exploitation checks",
-		"Forced browsing, object enumeration, SSRF callback, blind SQL, host header, CRLF, JWT, GraphQL, CSRF", 0)
-
-	// One request answers "what does this app do with a path it has never
-	// seen", which is what tells a real page from an SPA or JSON catch-all.
-	s.probeFallback(ctx)
-	s.sampleAPIs(ctx)
-	s.checkForcedBrowsing(ctx)
-	s.checkOpenAPI(ctx)
-	s.checkGraphQL(ctx)
-	s.checkIDOR(ctx)
-	s.checkSSRF(ctx)
-	s.checkBlindSQLi(ctx)
-	s.checkHostHeader(ctx)
-	s.checkCRLF(ctx)
-	s.checkJWT()
-	s.checkCSRF()
-
-	s.step(AgentExploit, "Active checks complete",
-		fmt.Sprintf("%d new finding(s)", len(s.findings)-before), len(s.findings)-before)
 }
 
 // apiRoutes returns up to limit API routes in a stable order.
@@ -256,60 +241,97 @@ func (s *sim) checkForcedBrowsing(ctx context.Context) {
 		{"/staging", "Staging area is publicly reachable", Medium, "CWE-284", true},
 	}
 
+	// Force-browsing is a list of independent probes: the answer to one path does
+	// not depend on any other, so they run with bounded parallelism. A real app
+	// answers in tens of milliseconds; doing this serially made the scan feel
+	// slow for no reason, and "slow" reads as "loading" on a demo screen.
 	found := 0
+	var mu sync.Mutex // guards found, the findings slice, and the maps below
+	work := make(chan deepPath)
+	var wg sync.WaitGroup
+	workers := forceBrowseWorkers
+	if remain := s.max - s.spent(); remain < workers*(len(paths)/4) {
+		// A small remaining budget is spent serially: a burst of workers would
+		// just race to the budget and none of them would learn anything.
+		workers = 1
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range work {
+				if ctx.Err() != nil || s.spent() >= s.max {
+					continue // drain: the producer is not to be blocked
+				}
+				u := s.base.Scheme + "://" + s.base.Host + p.path
+				status, hdr, body, err := s.probeGet(ctx, u, nil)
+				if err != nil {
+					continue
+				}
+				if status == http.StatusUnauthorized || status == http.StatusForbidden {
+					mu.Lock()
+					s.protected[u] = status
+					mu.Unlock()
+					continue
+				}
+				if status != http.StatusOK || len(body) == 0 {
+					continue
+				}
+				// A single-page app answers 200 for every path with the same
+				// shell, and a JSON catch-all answers 200 with an error
+				// envelope. Both are compared against the path nothing serves.
+				if bytes.Equal(body, s.rootBody) || s.isFallback(status, hdr, body) {
+					continue
+				}
+				sensitive := sensitiveKeyRe.Match(body)
+				if !sensitive && !p.adminish {
+					continue
+				}
+				sev := p.severity
+				title := p.title
+				if sensitive {
+					sev = High
+					title = "Data records are readable without a session (" + p.path + ")"
+				}
+				evidence := fmt.Sprintf("GET %s → 200, %d bytes", u, len(body))
+				if sensitive {
+					evidence += "; the body carries fields named in " + firstSensitiveField(body)
+				}
+				mu.Lock()
+				found++
+				s.add(Finding{
+					Severity:   sev,
+					Category:   CatAuthz,
+					Title:      title,
+					Evidence:   evidence,
+					Impact:     "A route the app never links to is reachable by anyone who guesses its name. Force-browsing a few dozen common names is the first minute of a real attack.",
+					Fix:        "Require authentication and an authorisation check on the route itself, not only on the link to it; answer 404 (not 403) to someone who should not know it exists.",
+					Location:   Location{URL: u},
+					Confidence: "confirmed",
+					CWE:        p.cwe,
+				})
+				mu.Unlock()
+			}
+		}()
+	}
 	for _, p := range paths {
-		if ctx.Err() != nil || s.requests >= s.max {
+		if ctx.Err() != nil || s.spent() >= s.max {
 			break
 		}
-		u := s.base.Scheme + "://" + s.base.Host + p.path
-		status, hdr, body, err := s.probeGet(ctx, u, nil)
-		if err != nil {
-			continue
-		}
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			s.protected[u] = status
-			continue
-		}
-		if status != http.StatusOK || len(body) == 0 {
-			continue
-		}
-		// A single-page app answers 200 for every path with the same shell,
-		// and a JSON catch-all answers 200 with an error envelope. Both are
-		// compared against the path nothing serves.
-		if bytes.Equal(body, s.rootBody) || s.isFallback(status, hdr, body) {
-			continue
-		}
-		sensitive := sensitiveKeyRe.Match(body)
-		if !sensitive && !p.adminish {
-			continue
-		}
-		found++
-		sev := p.severity
-		title := p.title
-		if sensitive {
-			sev = High
-			title = "Data records are readable without a session (" + p.path + ")"
-		}
-		evidence := fmt.Sprintf("GET %s → 200, %d bytes", u, len(body))
-		if sensitive {
-			evidence += "; the body carries fields named in " + firstSensitiveField(body)
-		}
-		s.add(Finding{
-			Severity:   sev,
-			Category:   CatAuthz,
-			Title:      title,
-			Evidence:   evidence,
-			Impact:     "A route the app never links to is reachable by anyone who guesses its name. Force-browsing a few dozen common names is the first minute of a real attack.",
-			Fix:        "Require authentication and an authorisation check on the route itself, not only on the link to it; answer 404 (not 403) to someone who should not know it exists.",
-			Location:   Location{URL: u},
-			Confidence: "confirmed",
-			CWE:        p.cwe,
-		})
+		work <- p
 	}
+	close(work)
+	wg.Wait()
 	if found > 0 {
 		s.note(fmt.Sprintf("exploit: %d forced-browsing path(s) answered with content", found))
 	}
 }
+
+// forceBrowseWorkers is how many force-browsing probes run at once. It is small
+// on purpose: this is a simulation against the operator's own app, and a burst of
+// thirty parallel requests is a load test, not a check. Four is enough to make
+// the scan feel instant without ever being the busiest client the app sees.
+const forceBrowseWorkers = 4
 
 // firstSensitiveField names one field for the evidence line, so the report
 // shows what leaked without pasting the record.
@@ -903,80 +925,6 @@ func (s *sim) checkCRLF(ctx context.Context) {
 	}
 }
 
-// checkJWT reads any token the app issued, then tries the handful of signing
-// secrets that show up in real deployments.
-func (s *sim) checkJWT() {
-	seen := map[string]bool{}
-	var tokens []string
-	add := func(t string) {
-		if len(tokens) >= 3 || seen[t] {
-			return
-		}
-		seen[t] = true
-		tokens = append(tokens, t)
-	}
-	for _, v := range s.rootHeader.Values("Set-Cookie") {
-		for _, m := range jwtRe.FindAllString(v, -1) {
-			add(m)
-		}
-	}
-	for _, d := range s.samples {
-		for _, m := range jwtRe.FindAllString(string(d.Body), -1) {
-			add(m)
-		}
-	}
-
-	candidates := []string{"secret", "changeme", "change-me", "password", "jwt", "dev", "development", "supersecret", "sentinel", "test", "123456", "secretkey", "mysecret"}
-	if s.base != nil {
-		candidates = append([]string{s.base.Hostname()}, candidates...)
-	}
-
-	for _, tok := range tokens {
-		parts := strings.Split(tok, ".")
-		if len(parts) != 3 {
-			continue
-		}
-		header, err := base64.RawURLEncoding.DecodeString(parts[0])
-		if err != nil {
-			continue
-		}
-		var h struct {
-			Alg string `json:"alg"`
-		}
-		if json.Unmarshal(header, &h) != nil {
-			continue
-		}
-		switch strings.ToUpper(h.Alg) {
-		case "NONE":
-			s.add(Finding{
-				Severity: Critical, Category: CatJWT, Title: "A token accepts the none algorithm",
-				Evidence: "a JWT in the response declares alg: none", Impact: "A token that needs no signature is a token anyone can mint.",
-				Fix: "Refuse alg none in the verifier and pin the algorithm the app issues.", Location: Location{URL: s.target.URL},
-				Confidence: "confirmed", CWE: "CWE-347",
-			})
-			return
-		case "HS256", "HS384", "HS512":
-			signing := strings.Join(parts[:2], ".")
-			for _, secret := range candidates {
-				if jwtSigns(h.Alg, signing, parts[2], secret) {
-					s.add(Finding{
-						Severity: Critical, Category: CatJWT, Title: "JWT signing secret is guessable",
-						Evidence:   fmt.Sprintf("a token signed %s verifies with the secret %q", h.Alg, secret),
-						Impact:     "Anyone who guesses the secret signs their own token with any role or user id they like.",
-						Fix:        "Rotate to a random 32-byte secret from the environment or a KMS, and reject tokens signed with the old one.",
-						Location:   Location{URL: s.target.URL},
-						Confidence: "confirmed", CWE: "CWE-798",
-					})
-					return
-				}
-			}
-		}
-	}
-	if len(tokens) > 0 {
-		s.note(fmt.Sprintf("exploit: %d JWT(s) read; none used alg none or a common secret", len(tokens)))
-	}
-}
-
 // jwtSigns checks one guessed secret against a token's signature.
 func jwtSigns(alg, signing, sig, secret string) bool {
 	var mac []byte
@@ -1003,8 +951,6 @@ func jwtSigns(alg, signing, sig, secret string) bool {
 	return hmac.Equal(mac, got)
 }
 
-// checkCSRF reads the forms the crawl found: a state-changing form with no
-// token field, on an app that sets cookies, is the classic case.
 func (s *sim) checkCSRF() {
 	cookies := (&http.Response{Header: s.rootHeader}).Cookies()
 	if len(cookies) == 0 {
@@ -1120,4 +1066,115 @@ func diffBodies(a, b []byte, payloads ...string) bool {
 		short, long = long, short
 	}
 	return len(short) > 40 && !strings.Contains(long, short)
+}
+
+// The exploitation leads.
+//
+// deep() was one call in the pipeline and one lead in the queue, which made it
+// two things at once: the setup every exploitation check needs (the catch-all
+// signature, the sampled API documents) and the checks themselves. Split this
+// way, each check owns a lead, a budget line and a result, so the report can say
+// which hypothesis came back empty instead of crediting a batch.
+
+// leadPrepare is the shared setup the exploitation checks read: what the app
+// answers to a path it has never seen, and what its API documents say.
+func (s *sim) leadPrepare(ctx context.Context) {
+	if s.base == nil {
+		return
+	}
+	if s.fallbackBody == nil && len(s.pageBodies) > 0 {
+		s.probeFallback(ctx)
+	}
+	if len(s.samples) == 0 {
+		s.sampleAPIs(ctx)
+	}
+}
+
+func (s *sim) leadForcedBrowsing(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	if s.fallbackBody == nil {
+		s.probeFallback(ctx)
+	}
+	s.checkForcedBrowsing(ctx)
+}
+
+func (s *sim) leadObjectEnumeration(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkIDOR(ctx)
+}
+
+func (s *sim) leadSSRF(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkSSRF(ctx)
+}
+
+func (s *sim) leadBlindSQL(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkBlindSQLi(ctx)
+}
+
+func (s *sim) leadHostHeader(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkHostHeader(ctx)
+}
+
+func (s *sim) leadCRLF(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkCRLF(ctx)
+}
+
+func (s *sim) leadJWT(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	// The suite supersedes checkJWT: it keeps the two cheap observations (none,
+	// a guessed secret) and adds the ones that get exploited in production -
+	// algorithm confusion, claim forgery and a verifier that ignores exp.
+	s.runJWTSuite(ctx)
+}
+
+func (s *sim) leadGraphQL(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkGraphQL(ctx)
+}
+
+func (s *sim) leadCSRF(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	// The submission supersedes the read-only check: a token field can be absent
+	// from the HTML while the app still requires it in a header or an Origin
+	// check, and the only honest answer is to send the request.
+	s.runCSRF(ctx)
+}
+
+func (s *sim) leadOpenAPI(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkOpenAPI(ctx)
 }

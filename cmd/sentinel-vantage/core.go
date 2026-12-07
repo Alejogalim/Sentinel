@@ -33,8 +33,10 @@ import (
 	"github.com/Alejogalim/sentinel/internal/nightscope"
 	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
+	"github.com/Alejogalim/sentinel/internal/posture"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
+	"github.com/Alejogalim/sentinel/internal/vault"
 	"github.com/Alejogalim/sentinel/internal/witness"
 )
 
@@ -124,6 +126,12 @@ func perimeterProxy() http.Handler {
 // temporary store and a discarded event bus.
 func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	mux := http.NewServeMux()
+	// The session vault: a credential the simulation sends when the app is behind
+	// a login. Opened first, because deleting an app has to drop its credential.
+	auth, authErr := newAuthAPI()
+	if authErr != nil {
+		log.Printf("vantage: session vault unavailable: %v (runs will be anonymous)", authErr)
+	}
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version})
 	})
@@ -195,6 +203,13 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		if err := st.DeleteApp(r.Context(), id); err != nil {
 			writeError(w, appErrorStatus(err), err)
 			return
+		}
+		// A credential for a deleted app is a secret with no owner: drop it, and
+		// do not fail the delete if the vault refuses.
+		if auth != nil {
+			if err := auth.vault.DropApp(r.Context(), id); err != nil && !errors.Is(err, vault.ErrNotFound) {
+				log.Printf("vantage: could not drop the session for app %d: %v", id, err)
+			}
 		}
 		// 204: the app and its findings are gone, so there is nothing to return.
 		w.WriteHeader(http.StatusNoContent)
@@ -276,28 +291,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	// licenseStatus reads what the license row says and describes it at now.
 	// Free is the absence of a row, not an error.
 	licenseStatus := func(ctx context.Context, now time.Time) (overclock.Status, error) {
-		token, claims, found, err := st.LoadLicense(ctx)
-		if err != nil {
-			return overclock.Status{}, err
-		}
-		if !found {
-			return overclock.Describe(overclock.Claims{Plan: overclock.PlanFree}, now), nil
-		}
-		// The row is a cache, not the source of truth: describe what the signed
-		// token says. An expired token keeps its stored claims so Describe can
-		// show the date and lock the features; anything else that does not
-		// verify (a hand-edited row, a token from another product) degrades to
-		// Free rather than unlocking gated features.
-		verified, err := overclock.Verify(overclock.PublicKey, token, now)
-		switch {
-		case err == nil:
-			claims = verified
-		case errors.Is(err, overclock.ErrExpired):
-			// keep claims; Describe reports them as expired
-		default:
-			claims = overclock.Claims{Plan: overclock.PlanFree}
-		}
-		return overclock.Describe(claims, now), nil
+		return licenseStatusFor(ctx, st, now)
 	}
 
 	mux.HandleFunc("GET /api/license", func(w http.ResponseWriter, r *http.Request) {
@@ -324,7 +318,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return
 		}
 		now := time.Now()
-		claims, err := overclock.Verify(overclock.PublicKey, token, now)
+		claims, err := overclock.Verify(licenseKey, token, now)
 		if err != nil {
 			// 422: the request is well formed, the licence is not acceptable.
 			// reason is a stable word (expired/signature/malformed/plan) so the
@@ -400,10 +394,22 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		return app, true
 	}
 
+	// ---- Posture ----
+	// One answer from what every feature already recorded: the exposure a Red
+	// Team run proved, the leaks Dragnet found, the defenses that fired. It reads
+	// the store and never probes, so it is safe on page load.
+	posture.Handler{
+		Store:      st,
+		AppByID:    appByID,
+		WriteJSON:  writeJSON,
+		WriteError: writeError,
+	}.Register(mux)
+
 	// ---- Vantage ----
 	// The attack simulation is its own section: it shares the app list, the
 	// store and the AI settings, and none of the routes above.
-	newVantageAPI(st, bus, loadAISettings).register(mux, appByID)
+	auth.register(mux, appByID, nil)
+	newVantageAPI(st, bus, loadAISettings, auth).register(mux, appByID)
 
 	// ---- Witness ----
 	// A snapshot is hashes + a digest + two external proofs. Nothing about the
@@ -1030,7 +1036,11 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		} else {
 			decoys = maze.DraftFromTemplates(target.Name, routes, canaries).Decoys
 		}
-		draft := maze.Build(target.Name, routes, decoys, mazeLicense, time.Now())
+		contact := os.Getenv("SENTINEL_MAZE_CONTACT")
+		if contact == "" {
+			contact = maze.Contact
+		}
+		draft := maze.BuildFor(target.Name, routes, decoys, mazeLicense, contact, time.Now())
 
 		problems := append(draftProblems, maze.Lint(draft)...)
 		mazeMu.Lock()
@@ -1169,8 +1179,9 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		// absorbed count is Perimeter's own: relay /sessions and project the one
 		// field the Maze screen shows. No Perimeter means no counter, never a 0.
 		var snap struct {
-			Absorbed int `json:"absorbed"`
-			Sessions []struct {
+			Absorbed   int     `json:"absorbed"`
+			TarpitSecs float64 `json:"tarpit_seconds"`
+			Sessions   []struct {
 				Risk  float64 `json:"risk"`
 				Level int     `json:"level"`
 			} `json:"sessions"`
@@ -1189,10 +1200,17 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 				agents++
 			}
 		}
+		// agentRequests and humanRequests count sessions, not requests; the names are
+		// kept for compatibility, and agentSessions and humanSessions say what they
+		// count. decoyHits is kept too, and absorbedRequests is the same absorbed count.
 		writeJSON(w, http.StatusOK, map[string]any{
-			"decoyHits":     snap.Absorbed,
-			"agentRequests": agents,
-			"humanRequests": len(snap.Sessions) - agents,
+			"decoyHits":        snap.Absorbed,
+			"agentRequests":    agents,
+			"humanRequests":    len(snap.Sessions) - agents,
+			"agentSessions":    agents,
+			"humanSessions":    len(snap.Sessions) - agents,
+			"absorbedRequests": snap.Absorbed,
+			"tarpitSeconds":    snap.TarpitSecs,
 		})
 	})
 
@@ -1424,6 +1442,12 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	}
 
 	mux.HandleFunc("POST /api/lineup/run", func(w http.ResponseWriter, r *http.Request) {
+		if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
+			if !writeLocked(w, err) {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
 		var body struct {
 			AppID   int64 `json:"appId"`
 			Suspect struct {
@@ -1685,6 +1709,12 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	})
 
 	mux.HandleFunc("POST /api/nightscope/run", func(w http.ResponseWriter, r *http.Request) {
+		if err := entitlementCheck(r.Context(), st, overclock.FeatureNightscope); err != nil {
+			if !writeLocked(w, err) {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 		var body struct {
 			AppID int64 `json:"appId"`

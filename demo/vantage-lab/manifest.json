@@ -1,0 +1,151 @@
+{
+  "name": "Vantage Lab",
+  "target": "http://127.0.0.1:8091",
+  "source": "demo/vantage-lab",
+  "entries": [
+    {
+      "id": "cookie-flags",
+      "category": "cookies",
+      "titleMatch": "missing HttpOnly",
+      "mode": "standard",
+      "note": "the session cookie is readable by script and travels over plain HTTP",
+      "cwe": "CWE-1004"
+    },
+    {
+      "id": "headers",
+      "category": "headers",
+      "titleMatch": "Missing response hardening headers",
+      "mode": "standard",
+      "note": "no CSP, nosniff, frame protection or referrer policy",
+      "cwe": "CWE-693"
+    },
+    {
+      "id": "banner",
+      "category": "disclosure",
+      "titleMatch": "Server banner",
+      "mode": "standard",
+      "note": "the exact software version is volunteered to every caller",
+      "cwe": "CWE-200"
+    },
+    {
+      "id": "rate-limit",
+      "category": "rate_limit",
+      "titleMatch": "Login accepts repeated failures",
+      "mode": "standard",
+      "note": "the credential route answers repeated wrong passwords with no slow-down or lockout",
+      "cwe": "CWE-770"
+    },
+    {
+      "id": "endpoint-map",
+      "category": "endpoint_map",
+      "titleMatch": "API map exposed",
+      "mode": "standard",
+      "note": "the admin and data routes are named in the shipped source",
+      "cwe": "CWE-200"
+    },
+    {
+      "id": "admin-page",
+      "category": "authz",
+      "titleMatch": "Administrative page is publicly reachable",
+      "mode": "deep",
+      "note": "an admin console with no session check",
+      "cwe": "CWE-284"
+    },
+    {
+      "id": "idor",
+      "category": "authz",
+      "titleMatch": "Object records are readable by id",
+      "mode": "deep",
+      "note": "any record is readable by whoever guesses the id",
+      "cwe": "CWE-639"
+    },
+    {
+      "id": "open-api-users",
+      "category": "authz",
+      "titleMatch": "Data records are readable without a session",
+      "mode": "deep",
+      "note": "the user table is served to an anonymous caller",
+      "cwe": "CWE-284"
+    },
+    {
+      "id": "ssrf",
+      "category": "ssrf",
+      "titleMatch": "follows a user-supplied URL",
+      "mode": "deep",
+      "note": "the server opens whatever address the caller names",
+      "cwe": "CWE-918"
+    },
+    {
+      "id": "blind-sqli",
+      "category": "injection",
+      "titleMatch": "Boolean-based SQL injection",
+      "mode": "deep",
+      "note": "the answer changes with the truth of a condition the caller wrote",
+      "cwe": "CWE-89"
+    },
+    {
+      "id": "host-header",
+      "category": "host_header",
+      "titleMatch": "trusts the Host header",
+      "mode": "deep",
+      "note": "the page reflects a caller-supplied host",
+      "cwe": "CWE-644"
+    },
+    {
+      "id": "graphql",
+      "category": "graphql",
+      "titleMatch": "GraphQL introspection",
+      "mode": "deep",
+      "note": "the schema is served to an anonymous caller",
+      "cwe": "CWE-200"
+    },
+    {
+      "id": "jwt-secret",
+      "category": "jwt",
+      "titleMatch": "signing secret is guessable",
+      "mode": "deep",
+      "note": "a token signed with a wordlist secret can be forged",
+      "cwe": "CWE-798"
+    },
+    {
+      "id": "csrf",
+      "category": "csrf",
+      "titleMatch": "accepts a request from another site",
+      "mode": "intrusive",
+      "note": "the create form accepts a tokenless cross-origin post, which needs one real write to prove",
+      "cwe": "CWE-352"
+    },
+    {
+      "id": "mass-assignment",
+      "category": "mass_assignment",
+      "titleMatch": "Privileged fields",
+      "mode": "intrusive",
+      "note": "role and isAdmin are taken from the request body",
+      "cwe": "CWE-915"
+    },
+    {
+      "id": "stored-xss",
+      "category": "stored_xss",
+      "titleMatch": "served back as markup",
+      "mode": "intrusive",
+      "note": "a stored note runs as markup for the next reader",
+      "cwe": "CWE-79"
+    },
+    {
+      "id": "cross-account",
+      "category": "authz",
+      "titleMatch": "One user can read another user's record",
+      "mode": "deep",
+      "note": "/api/mine/<id> serves a record owned by another subject: the token is checked, the owner is not",
+      "cwe": "CWE-639"
+    },
+    {
+      "id": "identity-from-token",
+      "category": "jwt",
+      "titleMatch": "claims can be rewritten",
+      "mode": "deep",
+      "note": "/api/me reads role out of the claims, so a re-signed token is served with role=admin",
+      "cwe": "CWE-345"
+    }
+  ]
+}

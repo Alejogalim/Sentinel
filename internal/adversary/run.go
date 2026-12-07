@@ -46,21 +46,52 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	}
 
 	if strings.TrimSpace(t.URL) != "" {
+		// Recon and the browser are discovery, not hypotheses: they decide what
+		// the queue can test, so they run before it opens.
 		s.recon(ctx)
-		s.surface(ctx)
-		s.probe(ctx)
-		if opts.Deep || opts.Intrusive {
-			s.deep(ctx)
+		if opts.Browser {
+			s.browser(ctx)
 		}
+
+		if opts.Deep || opts.Intrusive {
+			s.depth = 1
+		}
+		if opts.Intrusive {
+			s.depth = 2
+		}
+
 		if opts.Intrusive {
 			s.breach(ctx)
 		}
+
+		// Everything else is dispatched from the queue: priority order, one owner
+		// per lead, and every lead closes.
+		s.queueRun(ctx, nil)
 	} else {
 		s.step("recon", "Source-only target",
 			"No URL was given, so there is no live surface to probe; the static agent reads the folder instead.", 0)
 	}
 
+	// The static stage reads the folder, which every mode does: a deep run's
+	// stage depth must not follow it there, or a standard rescan could never
+	// retire a source finding.
+	s.depth = 0
 	s.static(ctx)
+
+	// The route inventory reads the app's own router. It is what lets a folder
+	// target be attacked as thoroughly as a URL target: the crawl cannot see a
+	// route behind a role check, and the source names it.
+	if facts := s.routeInventory(ctx); len(facts) > 0 {
+		s.inventory = facts
+		s.step("inventory", "Read the app's router", routeInventorySummary(facts), len(facts))
+		for f := range facts {
+			fact := facts[f]
+			s.coverage = append(s.coverage, CoverageItem{
+				Kind: "route", State: "declared",
+				Detail: fact.Method + " " + fact.Path,
+			})
+		}
+	}
 
 	// Collapse repeats before numbering and before the plan: the summary must
 	// count the rows the screen shows, not the probes that fired.
@@ -70,6 +101,41 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	// cite finding ids, and an id assigned afterwards would be missing from both.
 	number(s.findings)
 
+	// After dedupe and numbering: the fingerprint identity is the deduped row,
+	// so a folded repeat does not become a second identity that then looks
+	// fixed on the next run.
+	AssignFingerprints(s.findings)
+
+	// Evidence collected before the fingerprints existed is attached now, so the
+	// Verifier has something to replay for every finding that claimed a
+	// differential.
+	bySeq := make(map[int]*Finding, len(s.findings))
+	for i := range s.findings {
+		bySeq[s.findings[i].Seq] = &s.findings[i]
+	}
+	for _, pe := range s.pendingEvidence {
+		f, ok := bySeq[pe.seq]
+		if !ok || f.Fingerprint == "" {
+			continue
+		}
+		if _, taken := s.evidence[f.Fingerprint]; taken {
+			continue
+		}
+		s.evidence[f.Fingerprint] = pe.ev
+	}
+
+	// The Verifier replays what the team proved, then the tiers are final.
+	s.verifyResults = s.verify(ctx)
+
+	// Attach the proof to the finding it belongs to, after the tiers are final so
+	// the panel shows the verdict the row carries.
+	for i := range s.findings {
+		if ev, ok := s.evidence[s.findings[i].Fingerprint]; ok {
+			evCopy := ev
+			s.findings[i].Proof = &evCopy
+		}
+	}
+
 	s.judge(ctx)
 
 	// Empty, never nil: the contract's arrays are arrays, and the screen maps
@@ -78,8 +144,27 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	rep.Steps = append([]Step{}, s.steps...)
 	rep.Notes = append([]string{}, s.notes...)
 	rep.Score = score(s.findings)
+	rep.Leads = s.leadRows
+	if len(s.inventory) > 0 {
+		rep.Routes = inventoryAsJSON(s.inventory)
+		rep.RouteCount = len(s.inventory)
+	}
+	for _, c := range s.coverage {
+		rep.Coverage = append(rep.Coverage, CoverageRow{Kind: c.Kind, State: c.State, Detail: c.Detail})
+	}
+	if s.ledger != nil {
+		rows, _ := s.ledger.Report()
+		for _, lr := range rows {
+			rep.Ledger = append(rep.Ledger, LedgerRow{Operator: lr.Operator, Spent: lr.Spent, Cap: lr.Cap, Share: lr.Share})
+		}
+	}
 	rep.Summary = s.summary
+	rep.Plan = fixPlanJSON(s.fixPlan)
+	rep.Team = buildTelemetry(s.leadRows, rep.Ledger)
+	rep.Roster = append([]TeamMember{}, Team...)
 	rep.Model = s.model
+	rep.Session = opts.Auth.Describe()
+	rep.SessionRejected = s.sessionRejected
 	rep.Requests = s.requests
 	rep.Finished = time.Now().UTC()
 	rep.Duration = rep.Finished.Sub(rep.Started)

@@ -9,7 +9,11 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,7 +42,8 @@ func fixtureBundle(t *testing.T) Bundle {
 // TestStampAndVerifyLive is the one test that needs the internet. It stamps a
 // fresh bundle and checks the whole path an operator sees.
 func TestStampAndVerifyLive(t *testing.T) {
-	requireNetwork(t, "freetsa.org:443")
+	// FreeTSA was down on 2026-12-07; Witness now falls back to DigiCert then Sectigo.
+	requireNetwork(t, "freetsa.org:443", "timestamp.digicert.com:80", "timestamp.sectigo.com:80")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -47,9 +52,10 @@ func TestStampAndVerifyLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stamp: %v", err)
 	}
-	if stamped.URL != TSAURL {
-		t.Errorf("tsa url = %q, want %q", stamped.URL, TSAURL)
+	if !slices.Contains(TSAURLs, stamped.URL) {
+		t.Errorf("tsa url = %q, want one of %v", stamped.URL, TSAURLs)
 	}
+	t.Logf("MEASURE: live stamp granted by %s", stamped.URL)
 	b.TSA = &stamped
 
 	ok, problems := VerifyTSA(b)
@@ -158,15 +164,95 @@ func TestEmbeddedFreeTSACerts(t *testing.T) {
 	}
 }
 
+// TestStampFallsBackInOrder breaks the first three authorities in the ways real
+// ones break (a 500, a 200 with no token, a 503) and checks that Stamp asks each
+// one exactly once, in order, and reports every failure by URL.
+func TestStampFallsBackInOrder(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	server := func(name string, status int, body string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			order = append(order, name)
+			mu.Unlock()
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	first := server("first", http.StatusInternalServerError, "boom")
+	second := server("second", http.StatusOK, "not a timestamp reply")
+	third := server("third", http.StatusServiceUnavailable, "busy")
+	t.Setenv("SENTINEL_TSA_URLS", first+","+second+","+third)
+
+	_, err := Stamp(context.Background(), fixtureBundle(t))
+	if err == nil {
+		t.Fatal("Stamp succeeded although no authority granted a token")
+	}
+	for _, u := range []string{first, second, third} {
+		if !strings.Contains(err.Error(), u) {
+			t.Errorf("error %q does not name %s", err, u)
+		}
+	}
+	if want := []string{"first", "second", "third"}; !slices.Equal(order, want) {
+		t.Errorf("authorities were asked in order %v, want %v", order, want)
+	}
+}
+
+// publicFixtureDigest is the bundle digest the DigiCert fixture was stamped over.
+// The fixture is a public timestamp token over this fixed test string, not a
+// secret. Its message imprint is SHA-256 of the ASCII digest, which `printf '%s'
+// <digest> | sha256sum` reproduces, and `openssl ts -verify` can check the token.
+const publicFixtureDigest = "fixture-digest-for-public-tsa"
+
+// TestVerifyPublicTSAFixture verifies a real DigiCert RFC 3161 reply, captured
+// for publicFixtureDigest, with networking off. It needs DigiCert's root in the
+// operating system's trust store, so a machine without it fails here loudly.
+func TestVerifyPublicTSAFixture(t *testing.T) {
+	der, err := os.ReadFile("testdata/digicert-tsr.der")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	b := Bundle{
+		V:      1,
+		Digest: publicFixtureDigest,
+		TSA:    &TSA{URL: "http://timestamp.digicert.com", Token: base64.StdEncoding.EncodeToString(der)},
+	}
+
+	restore := withoutNetwork(t)
+	defer restore()
+
+	if ok, problems := VerifyTSA(b); !ok {
+		t.Fatalf("VerifyTSA on the DigiCert fixture: %v", problems)
+	}
+
+	b.Digest = flipDigest(t, b.Digest)
+	ok, problems := VerifyTSA(b)
+	if ok {
+		t.Fatal("VerifyTSA accepted a DigiCert token over an edited digest")
+	}
+	if !hasProblem(problems, "different digest") {
+		t.Fatalf("problems = %v, want one naming the digest mismatch", problems)
+	}
+}
+
 // --- helpers ---
 
-func requireNetwork(t *testing.T, addr string) {
+// requireNetwork skips the test unless at least one of addrs accepts a TCP
+// connection. A live test needs one reachable authority, not a specific one.
+func requireNetwork(t *testing.T, addrs ...string) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
-	if err != nil {
-		t.Skipf("skipping live FreeTSA test: no network to %s (%v)", addr, err)
+	var last error
+	for _, addr := range addrs {
+		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		last = err
 	}
-	_ = conn.Close()
+	t.Skipf("skipping live TSA test: no network to any of %v (%v)", addrs, last)
 }
 
 // noNetworkTransport fails every request, so a test can prove the code under it

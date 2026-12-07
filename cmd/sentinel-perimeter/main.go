@@ -62,11 +62,22 @@ func runServe(args []string) {
 		}
 	}
 
-	bundle := perimeter.StubBundle()
-	if cfg.MazeBundle != "" {
+	var bundle perimeter.Bundle
+	switch {
+	case cfg.MazeBundle != "":
 		bundle, err = perimeter.LoadBundle(cfg.MazeBundle)
 		if err != nil {
 			log.Fatalf("perimeter: %v", err)
+		}
+		log.Printf("perimeter: maze bundle %s", cfg.MazeBundle)
+	default:
+		b, p, derr := perimeter.DiscoverBundle(perimeter.DefaultMazeDir(), os.Getenv("PERIMETER_APP"))
+		if derr == nil {
+			bundle = b
+			log.Printf("perimeter: maze bundle %s (discovered)", p)
+		} else {
+			bundle = perimeter.HonestOnlyBundle(os.Getenv("PERIMETER_APP"), os.Getenv("SENTINEL_MAZE_CONTACT"))
+			log.Printf("perimeter: no approved maze bundle; serving honest notices only (approve one in Vantage)")
 		}
 	}
 

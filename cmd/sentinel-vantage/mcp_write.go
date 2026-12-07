@@ -1,0 +1,1049 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Alejogalim/sentinel/internal/dragnet"
+	"github.com/Alejogalim/sentinel/internal/fixplan"
+	"github.com/Alejogalim/sentinel/internal/mcp"
+	"github.com/Alejogalim/sentinel/internal/perimeter"
+	"github.com/Alejogalim/sentinel/internal/store"
+	"github.com/Alejogalim/sentinel/internal/tripwire"
+)
+
+// Item states, as get_fix_plan and apply_fix report them.
+const (
+	stateOpen       = "open"
+	stateApplied    = "applied"
+	stateVerified   = "verified"
+	stateNeedsHuman = "needs_human"
+)
+
+// Audit file modes: the directory is private to the user, and so is the file.
+const (
+	auditDirMode  = 0o700
+	auditFileMode = 0o600
+)
+
+// writeTools are the tools that change code or what Sentinel believes about it.
+// apply_fix is the only one that writes a file, and it writes only when the
+// call says dryRun:false, into a folder under a --write root.
+func (e *mcpEnv) writeTools() []mcp.Tool {
+	return []mcp.Tool{
+		{
+			Name:        "preview_fix",
+			Description: "Preview the fix for one item (D-... Dragnet, H-build, T-canaries or P-perimeter): its unified diff, the diffHash apply_fix needs, and a self-check on a scratch copy of the folder that says whether the fix closes the finding. A move_to_server fix (logic in client code) skips the scratch check: it answers selfCheck {partial, followups} and followups, the call sites to switch by hand before verify_fix. P-perimeter needs upstream. Changes nothing.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
+			Call:        e.toolPreviewFix,
+		},
+		{
+			Name:        "apply_fix",
+			Write:       true,
+			Description: "Apply a previewed fix. dryRun defaults to true and only answers what would change. With dryRun:false it writes the fix on a new git branch (branch:false writes in place). The folder must be under a --write root, and diffHash must match the current diff from preview_fix.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1},"diffHash":{"type":"string","minLength":1},"dryRun":{"type":"boolean"},"branch":{"type":"boolean"}}`, []string{"appId", "itemId", "diffHash"}),
+			Call:        e.toolApplyFix,
+		},
+		{
+			Name:        "verify_fix",
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, a search of the folder for the marks for T-canaries, and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). Records the verdict. An item still open after two checks is needs_human.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
+			Call:        e.toolVerifyFix,
+		},
+		{
+			Name:        "harden_build",
+			Description: "Preview the hardened production build for a folder with a Vite config at its root (item H-build): source maps off and console and debugger dropped from the bundle. Answers the same shape as preview_fix, with a self-check on a scratch copy. Changes no file.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
+			Call:        e.toolHardenBuild,
+		},
+		{
+			// Write is set because the call stores the app's canary set when it has none.
+			Name:        "plant_canaries",
+			Write:       true,
+			Description: "Preview planting Tripwire canaries in the app's source (item T-canaries). Keeps the app's canary set if it has one, else makes one, then answers the diff, the diffHash and a self-check that finds every mark on a scratch copy. Changes no file: apply_fix with the diffHash writes it.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
+			Call:        e.toolPlantCanaries,
+		},
+	}
+}
+
+// allTools is every tool the server offers: the read tools, then the fix tools,
+// then the setup and measure tools.
+func (e *mcpEnv) allTools() []mcp.Tool {
+	out := append(e.tools(), e.writeTools()...)
+	return append(out, e.setupTools()...)
+}
+
+// toolProtect is protect: the P-perimeter preview, with the command that starts
+// the gateway. It changes nothing; apply_fix with the diffHash writes the file.
+func (e *mcpEnv) toolProtect(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		AppID    int64  `json:"appId"`
+		Upstream string `json:"upstream"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	hash := ""
+	defer func() { e.audit("protect", a.AppID, itemPerimeter, hash, true, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	res, hash, err := e.preview(ctx, app, itemPerimeter, a.Upstream)
+	if err != nil {
+		return nil, err
+	}
+	res["run"] = perimeterRun
+	return res, nil
+}
+
+// fixArgs is what the fix tools take. apply_fix adds its own fields. Upstream is
+// only read for P-perimeter, the one item whose content depends on a value the
+// caller names.
+type fixArgs struct {
+	AppID    int64  `json:"appId"`
+	ItemID   string `json:"itemId"`
+	Upstream string `json:"upstream"`
+}
+
+func (e *mcpEnv) toolPreviewFix(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a fixArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	hash := ""
+	defer func() { e.audit("preview_fix", a.AppID, a.ItemID, hash, true, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	out, hash, err = e.preview(ctx, app, a.ItemID, a.Upstream)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// preview answers the shape preview_fix, harden_build and plant_canaries share:
+// the item's diff, the hash apply_fix must echo, and the self-check result.
+func (e *mcpEnv) preview(ctx context.Context, app store.App, itemID, upstream string) (map[string]any, string, error) {
+	item, err := e.resolveItem(ctx, app, itemID, upstream)
+	if err != nil {
+		return nil, "", err
+	}
+	hash := tripwire.DiffHash(item.Diff)
+
+	var check any
+	if res, cerr := item.SelfCheck(ctx); cerr != nil {
+		check = map[string]string{"error": cerr.Error()}
+	} else {
+		check = res
+	}
+	out := map[string]any{
+		"itemId":    itemID,
+		"kind":      item.Kind,
+		"diff":      item.Diff,
+		"files":     item.Files,
+		"diffHash":  hash,
+		"selfCheck": check,
+	}
+	if item.Kind == dragnet.KindMoveLogic {
+		out["followups"] = item.Followups
+	}
+	return out, hash, nil
+}
+
+func (e *mcpEnv) toolHardenBuild(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		AppID int64 `json:"appId"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	hash := ""
+	defer func() { e.audit("harden_build", a.AppID, itemHardenBuild, hash, true, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	out, hash, err = e.preview(ctx, app, itemHardenBuild, "")
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// toolPlantCanaries stores the app's canary set if it has none, then previews
+// planting it. The stored marks are never written to the audit file.
+func (e *mcpEnv) toolPlantCanaries(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		AppID int64 `json:"appId"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	hash := ""
+	defer func() { e.audit("plant_canaries", a.AppID, itemCanaries, hash, true, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(app.Root) == "" {
+		return nil, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to plant canaries in"}
+	}
+	if err := e.call(ctx, http.MethodPost, "/api/tripwire/generate", map[string]any{"appId": app.ID}, nil); err != nil {
+		return nil, err
+	}
+	out, hash, err = e.preview(ctx, app, itemCanaries, "")
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (e *mcpEnv) toolApplyFix(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		fixArgs
+		DiffHash string `json:"diffHash"`
+		DryRun   *bool  `json:"dryRun"`
+		Branch   *bool  `json:"branch"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	dryRun := a.DryRun == nil || *a.DryRun
+	onBranch := a.Branch == nil || *a.Branch
+	hash := a.DiffHash
+	defer func() { e.audit("apply_fix", a.AppID, a.ItemID, hash, dryRun, err == nil, errCodeOf(err)) }()
+
+	// The refusals, in this order. Each one is cheaper than the next and
+	// none of them writes anything.
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(app.Root) == "" {
+		return nil, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is nothing to patch"}
+	}
+	if !e.writable(app.Root) {
+		return nil, &mcp.ToolError{Code: "read_only", Message: "this folder is not under a --write root; restart the server with --write <folder> to let apply_fix change it"}
+	}
+	st, err := e.state(ctx, app.ID, a.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	if st == stateNeedsHuman {
+		return nil, &mcp.ToolError{Code: "needs_human", Message: "this item failed verification twice; a person has to decide what happens next"}
+	}
+	item, err := e.resolveItem(ctx, app, a.ItemID, a.Upstream)
+	if err != nil {
+		return nil, err
+	}
+	// The hash is recomputed here, from the tree as it is now. A caller cannot
+	// apply a diff nobody previewed by echoing back a hash.
+	hash = tripwire.DiffHash(item.Diff)
+	if hash != a.DiffHash {
+		return nil, &mcp.ToolError{Code: "stale_diff", Message: "the fix now produces a different diff; run preview_fix again and review the new one"}
+	}
+	rows, err := e.st.LedgerFor(ctx, app.ID, a.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if r.DiffHash == hash {
+			return nil, &mcp.ToolError{Code: "already_applied", Message: "this diff is already applied to this item; call verify_fix"}
+		}
+	}
+
+	if dryRun {
+		return map[string]any{"applied": false, "dryRun": true, "diffHash": hash, "files": item.Files}, nil
+	}
+
+	res := map[string]any{"applied": true, "files": item.Files, "next": "verify_fix"}
+	branch := ""
+	if onBranch {
+		b, from, err := item.Apply(ctx, true)
+		if err != nil {
+			return nil, applyError(err)
+		}
+		branch = b
+		res["branch"] = b
+		res["from"] = from
+		res["next"] = "git switch " + b + " (or merge it), then verify_fix"
+		res["note"] = "the fix is committed on " + b + " and the folder is still on " + from + "; check the branch out or merge it, then verify_fix"
+	} else if _, _, err := item.Apply(ctx, false); err != nil {
+		return nil, applyError(err)
+	}
+	if err := e.st.RecordApply(ctx, app.ID, a.ItemID, hash, branch); err != nil {
+		if errors.Is(err, store.ErrAlreadyApplied) {
+			return nil, &mcp.ToolError{Code: "already_applied", Message: "this diff is already applied to this item; call verify_fix"}
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
+// applyError keeps the code a route or a patch gave a refused write. Anything
+// else is a conflict: the write was refused, not the request.
+func applyError(err error) error {
+	var te *mcp.ToolError
+	if errors.As(err, &te) {
+		return te
+	}
+	return &mcp.ToolError{Code: "conflict", Message: err.Error()}
+}
+
+func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a fixArgs
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	defer func() { e.audit("verify_fix", a.AppID, a.ItemID, "", false, err == nil, errCodeOf(err)) }()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	// A fix committed on its own branch is not in the folder yet. Scanning the
+	// unchanged tree would record a false still_open, so wait for the branch.
+	rows, err := e.st.LedgerFor(ctx, app.ID, a.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	if n := len(rows); n > 0 && rows[n-1].Branch != "" && strings.TrimSpace(app.Root) != "" {
+		if contained, ok := branchInHead(ctx, app.Root, rows[n-1].Branch); ok && !contained {
+			b := rows[n-1].Branch
+			return map[string]any{
+				"verdict": "pending_checkout",
+				"branch":  b,
+				"detail":  "The fix is committed on " + b + ", which is not checked out or merged here. Check it out (git switch " + b + ") or merge it, then call verify_fix again.",
+				"status":  itemState(rows),
+			}, nil
+		}
+	}
+
+	var verdict, detail string
+	switch {
+	case strings.HasPrefix(a.ItemID, "D-"):
+		verdict, detail, err = e.verifyDragnet(ctx, app, a.ItemID)
+	case strings.HasPrefix(a.ItemID, "R-"):
+		verdict, detail, err = e.verifyRedTeam(ctx, app, a.ItemID)
+	case a.ItemID == itemHardenBuild:
+		verdict, detail, err = e.verifyHarden(ctx, app)
+	case a.ItemID == itemCanaries:
+		verdict, detail, err = e.verifyCanaries(ctx, app)
+	case a.ItemID == itemPerimeter:
+		verdict, detail, err = verifyPerimeter(app, a.Upstream)
+	default:
+		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team), or are H-build, T-canaries or P-perimeter"}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if verdict == "cannot_verify" {
+		// Nothing was checked, so no verdict is recorded and the count stays.
+		count := 0
+		if n := len(rows); n > 0 {
+			count = rows[n-1].VerifyCount
+		}
+		return map[string]any{
+			"itemId":      a.ItemID,
+			"verdict":     verdict,
+			"detail":      detail,
+			"verifyCount": count,
+			"status":      itemState(rows),
+		}, nil
+	}
+	row, err := e.st.RecordVerdict(ctx, app.ID, a.ItemID, verdict)
+	if err != nil {
+		return nil, err
+	}
+	status, err := e.state(ctx, app.ID, a.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"itemId":      a.ItemID,
+		"verdict":     verdict,
+		"detail":      detail,
+		"verifyCount": row.VerifyCount,
+		"status":      status,
+	}, nil
+}
+
+// branchInHead reports whether the commit at the tip of branch is contained in
+// the folder's HEAD. ok is false when git cannot answer (not a repo, branch
+// deleted); the caller then falls through to the normal scan.
+func branchInHead(ctx context.Context, root, branch string) (contained, ok bool) {
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "merge-base", "--is-ancestor", branch, "HEAD")
+	err := cmd.Run()
+	if err == nil {
+		return true, true
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, true // a valid answer: branch is not an ancestor of HEAD
+	}
+	return false, false
+}
+
+// verifyDragnet re-scans the folder and asks whether the finding is still there.
+// An item that was never in a scan and never applied is refused: a missing
+// finding is only "closed" when there was one to close. A logic finding is not
+// re-scanned: its module is checked by reachability and the built bundle.
+func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string) (string, string, error) {
+	known := false
+	logicFile := ""
+	if prior, ok, err := e.st.LoadReport(ctx, app.ID); err != nil {
+		return "", "", err
+	} else if ok {
+		for _, f := range prior.Findings {
+			if fixplan.DragnetItemID(f) == itemID {
+				known = true
+				if f.Category == dragnet.CatLogic && f.Location.File != "" && strings.TrimSpace(app.Root) != "" {
+					logicFile = f.Location.File
+				}
+			}
+		}
+	}
+	if !known {
+		rows, err := e.st.LedgerFor(ctx, app.ID, itemID)
+		if err != nil {
+			return "", "", err
+		}
+		known = len(rows) > 0
+	}
+	if !known {
+		return "", "", &mcp.ToolError{Code: "not_found", Message: "no finding or applied fix has that item id on this app"}
+	}
+	if logicFile != "" {
+		return verifyLogic(app.Root, logicFile)
+	}
+
+	var rep dragnet.Report
+	if err := e.call(ctx, http.MethodPost, "/api/dragnet/scan", map[string]any{
+		"appId": app.ID, "ai": false, "consent": false,
+	}, &rep); err != nil {
+		return "", "", err
+	}
+	for _, f := range rep.Findings {
+		if fixplan.DragnetItemID(f) == itemID {
+			return "still_open", "a fresh scan still finds it", nil
+		}
+	}
+	return "closed", "a fresh scan no longer finds it", nil
+}
+
+// verifyLogic asks the code whether a client module is still shipped: reached
+// from a client entry, or still carrying its numeric constants in dist/. With no
+// client entry nothing can be proven, so the answer is cannot_verify, not closed.
+func verifyLogic(root, rel string) (string, string, error) {
+	lc, err := dragnet.LogicShipped(root, rel)
+	if err != nil {
+		return "", "", err
+	}
+	if lc.Entries == 0 {
+		return "cannot_verify", "no client entry (index.html with a module script) was found, so reachability cannot be proven; Sentinel will not call this closed", nil
+	}
+	verdict := "still_open"
+	if lc.Closed {
+		verdict = "closed"
+	}
+	var detail string
+	switch {
+	case lc.Reachable:
+		detail = "reachable: " + strings.Join(lc.Chain, " → ")
+	case !lc.DistChecked:
+		detail = "not reachable from the client entry; no dist/ to check"
+	default:
+		detail = fmt.Sprintf("not reachable from the client entry; %d/%d constants in dist", lc.InDist, lc.Constants)
+	}
+	return verdict, detail, nil
+}
+
+// verifyRedTeam runs the live check behind one Red Team finding and takes its verdict.
+func (e *mcpEnv) verifyRedTeam(ctx context.Context, app store.App, itemID string) (string, string, error) {
+	if strings.TrimSpace(app.URL) == "" {
+		return "", "", &mcp.ToolError{Code: "no_url", Message: "verifying a Red Team item needs the app's live address; a folder proves nothing until it is served"}
+	}
+	rows, err := e.st.ListVantageFindings(ctx, app.ID, "")
+	if err != nil {
+		return "", "", err
+	}
+	fp := ""
+	for _, f := range rows {
+		if fixplan.RedTeamItemID(f.Fingerprint) == itemID {
+			fp = f.Fingerprint
+			break
+		}
+	}
+	if fp == "" {
+		return "", "", &mcp.ToolError{Code: "not_found", Message: "no Red Team finding has that item id on this app"}
+	}
+
+	var out struct {
+		Verdicts []struct {
+			Fingerprint string `json:"fingerprint"`
+			Verdict     string `json:"verdict"`
+			Detail      string `json:"detail"`
+		} `json:"verdicts"`
+	}
+	if err := e.call(ctx, http.MethodPost, "/api/vantage/verify", map[string]any{
+		"appId": app.ID, "fingerprints": []string{fp},
+	}, &out); err != nil {
+		return "", "", err
+	}
+	for _, v := range out.Verdicts {
+		if v.Fingerprint == fp {
+			return v.Verdict, v.Detail, nil
+		}
+	}
+	return "", "", &mcp.ToolError{Code: "internal", Message: "the verification gave no verdict for the finding"}
+}
+
+// dragnetFix finds the stored Dragnet finding an item names, and the fix Suggest
+// builds for it from the tree as it is now. Only D- items have a fix here; a
+// Red Team item is fixed by the agent and proven with verify_fix.
+func (e *mcpEnv) dragnetFix(ctx context.Context, app store.App, itemID string) (dragnet.Finding, dragnet.Fix, error) {
+	if !strings.HasPrefix(itemID, "D-") {
+		return dragnet.Finding{}, dragnet.Fix{}, &mcp.ToolError{Code: "no_autofix", Message: "only Dragnet items (D-) have an automatic fix; a Red Team item is fixed by hand and checked with verify_fix"}
+	}
+	if strings.TrimSpace(app.Root) == "" {
+		return dragnet.Finding{}, dragnet.Fix{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is nothing to patch"}
+	}
+	rep, ok, err := e.st.LoadReport(ctx, app.ID)
+	if err != nil {
+		return dragnet.Finding{}, dragnet.Fix{}, err
+	}
+	if !ok {
+		return dragnet.Finding{}, dragnet.Fix{}, &mcp.ToolError{Code: "not_found", Message: "no Dragnet scan is stored for this app; run scan first"}
+	}
+	var found *dragnet.Finding
+	for i := range rep.Findings {
+		if fixplan.DragnetItemID(rep.Findings[i]) == itemID {
+			found = &rep.Findings[i]
+			break
+		}
+	}
+	if found == nil {
+		return dragnet.Finding{}, dragnet.Fix{}, &mcp.ToolError{Code: "not_found", Message: "the last scan has no finding with that item id"}
+	}
+	fixes, err := dragnet.Suggest(app.Root, rep)
+	if err != nil {
+		return dragnet.Finding{}, dragnet.Fix{}, fmt.Errorf("suggesting fixes: %w", err)
+	}
+	for _, fx := range fixes {
+		if fx.FindingID == found.ID {
+			return *found, fx, nil
+		}
+	}
+	return dragnet.Finding{}, dragnet.Fix{}, &mcp.ToolError{Code: "no_autofix", Message: "Dragnet has no automatic fix for this finding; the fix text in get_fix_plan says what to change"}
+}
+
+// Item ids that are not a finding's fingerprint: the two fixes Sentinel plans for
+// a folder as a whole.
+const (
+	itemHardenBuild = "H-build"
+	itemCanaries    = "T-canaries"
+	itemPerimeter   = "P-perimeter"
+)
+
+// resolvedItem is one fix the fix tools can preview, check and apply, whatever
+// kind of item it is. Diff and Files are what a reviewer reads; SelfCheck proves
+// the fix on a scratch copy; Apply writes it, on a branch when branch is true.
+// Followups are the call sites a move_to_server fix leaves for the agent.
+type resolvedItem struct {
+	Kind      string
+	Diff      string
+	Files     []string
+	Followups []string
+	SelfCheck func(ctx context.Context) (any, error)
+	Apply     func(ctx context.Context, branch bool) (branchName, from string, err error)
+}
+
+// resolveItem finds the fix an item names, from the tree as it is now. Every
+// prefix keeps the refusals in the order the fix tools document: no_folder
+// first, then whatever the item itself refuses.
+func (e *mcpEnv) resolveItem(ctx context.Context, app store.App, itemID, upstream string) (resolvedItem, error) {
+	switch {
+	case strings.HasPrefix(itemID, "D-"):
+		return e.resolveDragnet(ctx, app, itemID)
+	case itemID == itemHardenBuild:
+		return e.resolveHarden(ctx, app)
+	case itemID == itemCanaries:
+		return e.resolveCanaries(ctx, app)
+	case itemID == itemPerimeter:
+		return e.resolvePerimeter(ctx, app, upstream)
+	}
+	return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "only Dragnet items (D-), H-build and T-canaries have an automatic fix; a Red Team item is fixed by hand and checked with verify_fix"}
+}
+
+// resolveDragnet is the D- item: the stored finding and the fix Suggest builds for it.
+func (e *mcpEnv) resolveDragnet(ctx context.Context, app store.App, itemID string) (resolvedItem, error) {
+	finding, fx, err := e.dragnetFix(ctx, app, itemID)
+	if err != nil {
+		return resolvedItem{}, err
+	}
+	followups := fx.Followups
+	if followups == nil {
+		followups = []string{}
+	}
+	return resolvedItem{
+		Kind:      fx.Kind,
+		Diff:      fx.Diff,
+		Files:     fx.Files,
+		Followups: followups,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			if fx.Kind == dragnet.KindMoveLogic {
+				// A scratch copy with the new server file proves nothing about the
+				// imports; the move is proven by verify_fix once they are switched.
+				return map[string]any{"partial": true, "followups": len(followups)}, nil
+			}
+			return dragnet.SelfCheck(ctx, app.Root, fx, finding)
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			if branch {
+				return dragnet.ApplyOnBranch(app.Root, fx)
+			}
+			return "", "", dragnet.Apply(app.Root, fx)
+		},
+	}, nil
+}
+
+// resolveHarden is H-build: the Vite config at the root, hardened. Its self-check
+// applies the fix to a copy and asks whether there is still anything to harden.
+func (e *mcpEnv) resolveHarden(ctx context.Context, app store.App) (resolvedItem, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is nothing to patch"}
+	}
+	fx, err := dragnet.HardenBuild(app.Root)
+	if dragnet.IsNoFix(err) {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "there is nothing to harden: the root has no Vite config, or the build is already hardened"}
+	}
+	if err != nil {
+		return resolvedItem{}, err
+	}
+	return resolvedItem{
+		Kind:  fx.Kind,
+		Diff:  fx.Diff,
+		Files: fx.Files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			dir, cleanup, err := dragnet.CopyTree(app.Root)
+			if err != nil {
+				return nil, err
+			}
+			defer cleanup()
+			if err := dragnet.Apply(dir, fx); err != nil {
+				return nil, err
+			}
+			_, err = dragnet.HardenBuild(dir)
+			return map[string]any{"closed": dragnet.IsNoFix(err)}, nil
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			if branch {
+				return dragnet.ApplyOnBranch(app.Root, fx)
+			}
+			return "", "", dragnet.Apply(app.Root, fx)
+		},
+	}, nil
+}
+
+// resolveCanaries is T-canaries: Tripwire's patch, asked of the core so the
+// diff and the write are the ones the Vantage screen shows. The core applies
+// only the diff whose hash is sent, so Apply passes diffHash through.
+func (e *mcpEnv) resolveCanaries(ctx context.Context, app store.App) (resolvedItem, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to plant canaries in"}
+	}
+	var prev struct {
+		Diff  string   `json:"diff"`
+		Files []string `json:"files"`
+	}
+	if err := e.call(ctx, http.MethodPost, "/api/tripwire/patch/preview", map[string]any{"appId": app.ID}, &prev); err != nil {
+		return resolvedItem{}, err
+	}
+	if strings.TrimSpace(prev.Diff) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "the canaries are already planted in this app"}
+	}
+	hash := tripwire.DiffHash(prev.Diff)
+	return resolvedItem{
+		Kind:  "tripwire",
+		Diff:  prev.Diff,
+		Files: prev.Files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			cans, err := tripwire.List(ctx, e.st, app.ID)
+			if err != nil {
+				return nil, err
+			}
+			values := tripwire.Values(cans)
+			dir, cleanup, err := dragnet.CopyTree(app.Root)
+			if err != nil {
+				return nil, err
+			}
+			defer cleanup()
+			scratch := app
+			scratch.Root = dir
+			if _, err := tripwire.Apply(scratch, cans); err != nil {
+				return nil, err
+			}
+			dec, err := tripwire.DecodePath(dir, values, "")
+			if err != nil {
+				return nil, err
+			}
+			hits := distinctHits(dec.Hits, values)
+			return map[string]any{
+				"closed":       len(values) > 0 && hits == len(values),
+				"marksDecoded": hits,
+				"marks":        len(values),
+			}, nil
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			var out struct {
+				Branch string `json:"branch"`
+				From   string `json:"from"`
+			}
+			err := e.call(ctx, http.MethodPost, "/api/tripwire/patch/apply", map[string]any{
+				"appId": app.ID, "branch": branch, "diffHash": hash,
+			}, &out)
+			return out.Branch, out.From, err
+		},
+	}, nil
+}
+
+// distinctHits counts how many of the planted values a decode found, each once.
+func distinctHits(hits []tripwire.Hit, values []string) int {
+	want := map[string]bool{}
+	for _, v := range values {
+		want[v] = true
+	}
+	seen := map[string]bool{}
+	for _, h := range hits {
+		if want[h.Canary] {
+			seen[h.Canary] = true
+		}
+	}
+	return len(seen)
+}
+
+// perimeterRel is where protect writes the gateway config, root-relative.
+const perimeterRel = "sentinel/perimeter.yaml"
+
+// perimeterRun is the command the agent runs to start the gateway. Sentinel does
+// not start processes; the caller does.
+const perimeterRun = "sentinel-perimeter serve -config sentinel/perimeter.yaml"
+
+// resolvePerimeter is P-perimeter: sentinel/perimeter.yaml that fronts upstream
+// with the app's approved Maze bundle and the Vouch key when they exist. A file
+// already there with other content is refused, never overwritten. The
+// self-check loads the generated bytes with the gateway's own loader.
+func (e *mcpEnv) resolvePerimeter(ctx context.Context, app store.App, upstream string) (resolvedItem, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is nothing to write a gateway config into"}
+	}
+	upstream = strings.TrimSpace(upstream)
+	if upstream == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "bad_request", Message: "upstream is required: the http:// or https:// address the gateway fronts, for example http://127.0.0.1:8080"}
+	}
+	gen := perimeter.GenOpts{Upstream: upstream}
+	if mazeFile := filepath.Join(perimeter.DefaultMazeDir(), bundleFileName(app.Name, app.ID)+".bundle.json"); fileExists(mazeFile) {
+		gen.MazeBundle = mazeFile
+	}
+	if key := perimeter.DefaultVouchPub(); key != "" && fileExists(key) {
+		gen.VouchPub = key
+	}
+	body, err := perimeter.GenerateConfig(gen)
+	if err != nil {
+		return resolvedItem{}, &mcp.ToolError{Code: "bad_request", Message: err.Error()}
+	}
+
+	existing, err := os.ReadFile(filepath.Join(app.Root, perimeterRel))
+	switch {
+	case err == nil && string(existing) == string(body):
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: perimeterRel + " already matches this upstream: nothing to apply, run verify_fix"}
+	case err == nil:
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: perimeterRel + " exists with other content and is not overwritten; edit it by hand or remove it, then protect again"}
+	case !errors.Is(err, os.ErrNotExist):
+		return resolvedItem{}, err
+	}
+
+	diff, files := dragnet.BuildPatch([]dragnet.Edit{{Path: perimeterRel, After: string(body), Create: true}})
+	fx := dragnet.Fix{
+		FindingID: "PROTECT",
+		Title:     "Front the app with the Perimeter gateway",
+		Kind:      "wire_gateway",
+		Path:      perimeterRel,
+		Diff:      diff,
+		Files:     files,
+	}
+	return resolvedItem{
+		Kind:  fx.Kind,
+		Diff:  diff,
+		Files: files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			return selfCheckPerimeter(body, upstream)
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			if branch {
+				return dragnet.ApplyOnBranch(app.Root, fx)
+			}
+			return "", "", dragnet.Apply(app.Root, fx)
+		},
+	}, nil
+}
+
+// selfCheckPerimeter writes the generated bytes to a temp file and loads them with
+// LoadConfig, the same loader sentinel-perimeter serve uses. The answer says what
+// the loader resolved; it holds no paths.
+func selfCheckPerimeter(body []byte, upstream string) (any, error) {
+	f, err := os.CreateTemp("", "perimeter-check-*.yaml")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(body); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	cfg, err := perimeter.LoadConfig(f.Name())
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Upstream != upstream {
+		return nil, fmt.Errorf("the generated config fronts %s, not %s", cfg.Upstream, upstream)
+	}
+	return map[string]any{
+		"loads":      true,
+		"upstream":   cfg.Upstream,
+		"mazePinned": cfg.MazeBundle != "",
+		"vouchGate":  cfg.VouchPub != "",
+	}, nil
+}
+
+// verifyPerimeter is closed when sentinel/perimeter.yaml loads and fronts the
+// upstream the caller names. Anything else is still_open.
+func verifyPerimeter(app store.App, upstream string) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is no gateway config to check"}
+	}
+	upstream = strings.TrimSpace(upstream)
+	if upstream == "" {
+		return "", "", &mcp.ToolError{Code: "bad_request", Message: "upstream is required to verify P-perimeter: the address the gateway should front"}
+	}
+	path := filepath.Join(app.Root, perimeterRel)
+	if !fileExists(path) {
+		return "still_open", perimeterRel + " is not in the folder", nil
+	}
+	cfg, err := perimeter.LoadConfig(path)
+	if err != nil {
+		return "still_open", perimeterRel + " does not load: " + err.Error(), nil
+	}
+	if cfg.Upstream != upstream {
+		return "still_open", fmt.Sprintf("%s fronts %s, not %s", perimeterRel, cfg.Upstream, upstream), nil
+	}
+	return "closed", perimeterRel + " loads and fronts " + upstream, nil
+}
+
+// fileExists reports whether p names an existing regular file.
+func fileExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// verifyHarden asks the build config again. Nothing left to harden is closed.
+func (e *mcpEnv) verifyHarden(ctx context.Context, app store.App) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is no build config to check"}
+	}
+	_, err := dragnet.HardenBuild(app.Root)
+	switch {
+	case dragnet.IsNoFix(err):
+		return "closed", "the root's Vite config has no source maps and drops console and debugger", nil
+	case err != nil:
+		return "", "", err
+	}
+	return "still_open", "the root's Vite config still ships source maps or keeps console and debugger", nil
+}
+
+// verifyCanaries searches the folder for every planted mark. A folder where the
+// marks are not all found is still_open; with no marks at all nothing is planted.
+func (e *mcpEnv) verifyCanaries(ctx context.Context, app store.App) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to search"}
+	}
+	cans, err := tripwire.List(ctx, e.st, app.ID)
+	if err != nil {
+		return "", "", err
+	}
+	values := tripwire.Values(cans)
+	if len(values) == 0 {
+		return "still_open", "no canaries are planted: run plant_canaries first", nil
+	}
+	dec, err := tripwire.DecodePath(app.Root, values, "")
+	if err != nil {
+		return "", "", err
+	}
+	hits := distinctHits(dec.Hits, values)
+	if hits == len(values) {
+		return "closed", fmt.Sprintf("the folder holds all %d planted marks", len(values)), nil
+	}
+	return "still_open", fmt.Sprintf("the folder holds %d of %d planted marks", hits, len(values)), nil
+}
+
+// state says where one item stands, from its ledger rows: needs_human when it
+// failed verification twice or was applied in two different ways; verified when
+// the newest verdict is closed; applied when a diff was written; else open.
+func (e *mcpEnv) state(ctx context.Context, appID int64, itemID string) (string, error) {
+	rows, err := e.st.LedgerFor(ctx, appID, itemID)
+	if err != nil {
+		return "", err
+	}
+	return itemState(rows), nil
+}
+
+func itemState(rows []store.LedgerRow) string {
+	if len(rows) == 0 {
+		return stateOpen
+	}
+	newest := rows[len(rows)-1]
+	hashes := map[string]bool{}
+	for _, r := range rows {
+		if r.DiffHash != "" {
+			hashes[r.DiffHash] = true
+		}
+	}
+	switch {
+	case (newest.Verdict == "still_open" && newest.VerifyCount >= 2) || len(hashes) >= 2:
+		return stateNeedsHuman
+	case newest.Verdict == "closed":
+		return stateVerified
+	case len(hashes) > 0:
+		return stateApplied
+	}
+	return stateOpen
+}
+
+// writable reports whether root is inside one of the --write folders. Both sides
+// are resolved through symlinks, so a link cannot point out of a write root, and
+// a root with no write folders at all is read-only.
+func (e *mcpEnv) writable(root string) bool {
+	target, err := resolveDir(root)
+	if err != nil {
+		return false
+	}
+	for _, w := range e.writeRoots {
+		if strings.TrimSpace(w) == "" {
+			continue // "" would resolve to the working directory
+		}
+		base, err := resolveDir(w)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(base, target)
+		if err != nil {
+			continue
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func resolveDir(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
+// auditLine is one call in the audit file. It holds ids, a hash and an outcome,
+// never a diff, a file body or a value.
+type auditLine struct {
+	TS       string `json:"ts"`
+	Tool     string `json:"tool"`
+	AppID    int64  `json:"appId"`
+	ItemID   string `json:"itemId"`
+	DiffHash string `json:"diffHash"`
+	DryRun   bool   `json:"dryRun"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error"`
+}
+
+var (
+	auditItemRe = regexp.MustCompile(`^(?:[DR]-[0-9a-f]{12}|H-build|T-canaries|P-perimeter)$`)
+	auditHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// audit appends one line for a tool call. An id or hash that is not in the shape
+// Sentinel issues is not written, so a mistyped value cannot leak into the file.
+// A failed write is reported on stderr: stdout carries the protocol only.
+func (e *mcpEnv) audit(tool string, appID int64, itemID, diffHash string, dryRun, ok bool, errCode string) {
+	if !auditItemRe.MatchString(itemID) {
+		itemID = ""
+	}
+	if !auditHashRe.MatchString(diffHash) {
+		diffHash = ""
+	}
+	line, err := json.Marshal(auditLine{
+		TS: time.Now().UTC().Format(time.RFC3339), Tool: tool, AppID: appID,
+		ItemID: itemID, DiffHash: diffHash, DryRun: dryRun, OK: ok, Error: errCode,
+	})
+	if err != nil {
+		return
+	}
+	p := auditPath()
+	if p == "" {
+		fmt.Fprintln(os.Stderr, "mcp: no audit path; a call was not recorded")
+		return
+	}
+	if err := appendAuditLine(p, line); err != nil {
+		fmt.Fprintln(os.Stderr, "mcp: audit:", err)
+	}
+}
+
+func appendAuditLine(path string, line []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), auditDirMode); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, auditFileMode)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(line, '\n'))
+	return err
+}
+
+// errCodeOf is the error code a failed call reports in the audit file.
+func errCodeOf(err error) string {
+	if err == nil {
+		return ""
+	}
+	var te *mcp.ToolError
+	if errors.As(err, &te) {
+		return te.Code
+	}
+	return "internal"
+}

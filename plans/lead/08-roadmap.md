@@ -229,6 +229,50 @@ without a session.
 Items 10 (domain ownership) then 7 (benchmark) — in that order, because the benchmark is the first
 run against code we do not own.
 
+## 12b. Status, 2026-12-06 end of day
+
+Landed on `lead/vantage-f1` (pushed):
+
+| Item | State | Evidence |
+|---|---|---|
+| F1 fingerprints + finding state | **done** | `internal/adversary/fingerprint.go`, migration 0012, `store.ReconcileFindings`, two routes, a findings card with Open/Fixed/Set aside/All, `SINCE THE LAST RUN` line and per-row badges. Live: recon→recon = 0 new; recon→exploit→recon = 0 fixed; a hand-fixed row comes back as "back again" with its resolved time. |
+| Red Team rename | **done (display only)** | screen title, modes, six agent names, nav label, `WORKFLOW.md` mapping note. Wire untouched. |
+| CI mode | **done** | `vantage_ci.go`: `--fail-on`, `--baseline`, `--write-baseline`, `--sarif`, exit 0/1/2. Live: lab fails at `--fail-on high`, passes baselined, a new medium fails at `--fail-on medium` and passes at `high`. |
+
+Two defects the live runs caught, both fixed with tests:
+
+1. **A standard rescan closed a deep SQLi.** Depth was inferred from the category, and the
+   boolean-SQL probe reports `CatInjection`, which a standard run can also emit. Depth is now
+   stamped by the producing stage.
+2. **A reopened row lost its history.** The reconciliation cleared `resolved`, so the screen
+   could not say when the fix had been made. It is kept, and the row reads "was fixed …, back
+   since".
+
+Not started (they are tomorrow onward, per §5–6): vault + session (F2), verify-after-fix,
+browser discovery, benchmark, domain ownership.
+
+## 12c. Status, 2026-12-07
+
+Landed on `lead/vantage-f1`, each with tests and a live check:
+
+| Item | State |
+|---|---|
+| F1 fingerprints + finding state | done (12/06) |
+| Red Team rename (display only) | done |
+| CI mode: fail-on, baseline, SARIF, exit 0/1/2 | done |
+| `internal/vault` + session (keyring, 0600 fallback) | done |
+| Verify after fix (`POST /api/vantage/verify`) | done |
+| Benchmark against a hand-written manifest | done — 17/17, precision 100%, and 94% with one entry removed |
+| Parallel force-browsing + exact budget under concurrency | done (also fixed an RE2 panic) |
+| Self-contained HTML report | done |
+| Domain ownership (well-known file or DNS TXT) | done |
+| Browser discovery (opt-in, bounded) | done — found 3 endpoints an HTML crawl could not |
+| Unified posture + timeline | done |
+
+Still open from §6: scheduled runs (needs Nucleus), Nitro/Express and FastAPI autofix, new vuln
+classes (time-based SQLi, dependency CVEs), fleet view, desktop binary pass. Those are cut in the
+order §7 names.
+
 ## 13. How this shows up in the submission
 
 Three of these items are worth more than code in the write-up, because they are checkable:

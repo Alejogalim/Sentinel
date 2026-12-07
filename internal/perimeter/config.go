@@ -3,6 +3,8 @@ package perimeter
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -16,9 +18,12 @@ type Config struct {
 	Ladder     Ladder       `yaml:"ladder" json:"ladder"`
 	Shield     ShieldConfig `yaml:"shield" json:"shield"`           // attack signatures and abuse limits
 	Budget     Budget       `yaml:"budget" json:"budget"`           // anti-copy budgets
-	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = built-in stub
+	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = newest verifying bundle in the Maze dir, else honest notices
 	VouchPub   string       `yaml:"vouch_pub" json:"vouch_pub"`     // Ed25519 key for the verified-client tier; "" = gate off
-	Tripwire   Tripwire     `yaml:"tripwire" json:"tripwire"`       // canary/watermark ledger
+	// VouchExportsPerToken is how many times one verified token session may export per
+	// 15 minutes before the export answers 429. Zero or less means 2.
+	VouchExportsPerToken int      `yaml:"vouch_exports_per_token" json:"vouch_exports_per_token"`
+	Tripwire             Tripwire `yaml:"tripwire" json:"tripwire"` // canary/watermark ledger
 	// TrustedProxies lists the CIDR ranges of proxies whose X-Forwarded-For may be trusted.
 	// When the direct peer is in one of them, the client address (the key every per-IP
 	// budget uses) is the rightmost X-Forwarded-For hop that is not itself trusted. Empty
@@ -48,6 +53,15 @@ type Budget struct {
 	// address is pinned at level 3 for data responses (signal "ip_budget"). It bounds what
 	// rotating session cookies buys a copier: the address still sees the catalog once.
 	RecordsPerIPDay int `yaml:"records_per_ip_day" json:"records_per_ip_day"`
+	// HeavyReaderRecords is the number of distinct data records a session must have received
+	// before it counts as a heavy reader for the coverage budget. Zero or less means 50.
+	HeavyReaderRecords int `yaml:"heavy_reader_records" json:"heavy_reader_records"`
+	// CoveragePerHour is how many distinct records all heavy readers together may receive in
+	// a rolling hour before a response that would hand a heavy reader a record not already
+	// served in that hour is withheld (signal "coverage"). It bounds what rotating addresses
+	// buys a copier: each address stays under its own budgets, the catalogue does not. Zero
+	// (the default) turns it off; light readers and verified exports are never touched.
+	CoveragePerHour int `yaml:"coverage_per_hour" json:"coverage_per_hour"`
 }
 
 // DefaultBudget is 30 cookie-less requests and 5 cookie-less data requests per IP per ten
@@ -84,10 +98,13 @@ func DefaultConfig() Config {
 		Budget:     DefaultBudget(),
 		VouchPub:   DefaultVouchPub(),
 		Tripwire:   Tripwire{Ledger: DefaultTripwireLedger()},
+
+		VouchExportsPerToken: 2,
 	}
 }
 
 // LoadConfig reads path (YAML) over DefaultConfig; path "" → defaults. Env overrides afterwards: PERIMETER_LISTEN, PERIMETER_UPSTREAM, PERIMETER_ADMIN, PERIMETER_MAZE, PERIMETER_VOUCH_PUB, PERIMETER_TRIPWIRE_LEDGER.
+// Last, a leading "~/" in maze_bundle, vouch_pub and tripwire.ledger expands to the home directory.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	if path != "" {
@@ -117,5 +134,22 @@ func LoadConfig(path string) (Config, error) {
 	if v := os.Getenv("PERIMETER_TRIPWIRE_LEDGER"); v != "" {
 		cfg.Tripwire.Ledger = v
 	}
+	cfg.MazeBundle = expandHome(cfg.MazeBundle)
+	cfg.VouchPub = expandHome(cfg.VouchPub)
+	cfg.Tripwire.Ledger = expandHome(cfg.Tripwire.Ledger)
 	return cfg, nil
+}
+
+// expandHome replaces a leading "~/" with the home directory. Any other value, "~" alone and
+// "~user/..." included, is returned unchanged, as is every value when the home directory
+// cannot be found.
+func expandHome(p string) string {
+	if !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	return filepath.Join(home, p[len("~/"):])
 }

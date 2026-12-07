@@ -11,6 +11,7 @@
 package adversary
 
 import (
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -67,6 +68,38 @@ const (
 	CatDebug     Category = "debug_artifact"
 )
 
+// CategoryDepth is the shallowest mode that can observe a category when no
+// stage recorded one: 0 standard, 1 deep, 2 intrusive. A run can only retire a
+// finding it was capable of seeing, so this is what keeps a standard scan from
+// calling a deep finding "fixed".
+//
+// Category is a coarse proxy: the boolean-SQL probe is deep but reports itself
+// as CatInjection, which a standard run can also produce. Every finding
+// therefore carries the depth of the stage that produced it (see sim.depth), and
+// this mapping is the fallback for a finding built outside a stage.
+func CategoryDepth(c Category) int {
+	switch c {
+	case CatAuthz, CatCSRF, CatSSRF, CatJWT, CatHost, CatGraphQL:
+		return 1
+	case CatMassAssign, CatStoredXSS, CatLogin:
+		return 2
+	default:
+		return 0
+	}
+}
+
+// ModeDepth is how deep a mode looks, named the way Options names it.
+func ModeDepth(mode string) int {
+	switch mode {
+	case "intrusive":
+		return 2
+	case "deep":
+		return 1
+	default:
+		return 0
+	}
+}
+
 // Location says where a finding was seen. URL and File are mutually exclusive;
 // Param names the input the probe exercised, when there is one.
 type Location struct {
@@ -94,12 +127,45 @@ type Finding struct {
 	// OriginID is Dragnet's finding id for bridged static findings, so the
 	// patch Dragnet suggests can be traced back to this row.
 	OriginID string `json:"originId,omitempty"`
+	// Fingerprint identifies this weakness across runs: the same category,
+	// title and surface hash to the same string every time. Assigned by
+	// AssignFingerprints; see fingerprint.go for what it normalizes away.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// Status is this finding's life across runs, filled from the store after
+	// reconciliation: "new", "open", "fixed" or "reopened". A report read
+	// straight from one run leaves it empty.
+	Status string `json:"status,omitempty"`
+	// Inferred marks a finding that rests on an inference across two exchanges
+	// rather than on what one response plainly showed. "This response carried no
+	// Content-Security-Policy" is an observation: reading it once is the whole
+	// proof, and re-reading it can only make the report doubt itself. "Adding a
+	// quote changed the SQL answer" is an inference, and the Verifier has to
+	// reproduce it. Only a check that records a differential sets this.
+	Inferred bool `json:"inferred,omitempty"`
+	// Seq is this finding's position in the run's emission order. It exists so
+	// evidence recorded before dedupe can find its finding again afterwards: a
+	// pointer into the findings slice goes stale the moment that slice grows and
+	// Go reallocates it, which is how proofs silently detached from their rows.
+	Seq int `json:"-"`
+	// Proof is the differential the check recorded and the Verifier's answer to
+	// it. It travels with the finding because a reader who has to open another
+	// document to see the two exchanges has been given a verdict, not evidence.
+	Proof *Evidence `json:"proof,omitempty"`
+	// Depth is the shallowest run mode that can observe this finding, recorded
+	// by the stage that produced it: 0 standard, 1 deep, 2 intrusive. It is set
+	// at emit time because a category can be reached by more than one mode.
+	Depth int `json:"depth,omitempty"`
 }
 
 // Step is one agent's contribution to the run, streamed to the screen and kept
 // in the report so a completed run still reads as a transcript.
 type Step struct {
-	Agent    string    `json:"agent"`
+	// Agent is the operator handle: what the queue, the ledger and the wire use.
+	Agent string `json:"agent"`
+	// Name is the operator's name, and Role is the one job it does, so the
+	// transcript reads like a team and the UI has a strip to colour.
+	Name     string    `json:"name,omitempty"`
+	Role     string    `json:"role,omitempty"`
 	Title    string    `json:"title"`
 	Detail   string    `json:"detail"`
 	At       time.Time `json:"at"`
@@ -118,6 +184,13 @@ type Report struct {
 	Findings []Finding     `json:"findings"`
 	// Mode is "standard" or "deep": how hard the run attacked.
 	Mode string `json:"mode"`
+	// Session names the header a credential was sent in ("Cookie",
+	// "Authorization"), or is empty when the run was anonymous. The value is
+	// never in the report.
+	Session string `json:"session,omitempty"`
+	// SessionRejected is true when the app answered 401/403 to the supplied
+	// credential, so the report tells the operator it tested the logged-out app.
+	SessionRejected bool `json:"sessionRejected,omitempty"`
 	// Score is 100 for a run that proved nothing, lower as findings accumulate.
 	Score int `json:"score"`
 	// Summary is the judge agent's prioritized plan. Rules-only runs get a
@@ -125,6 +198,115 @@ type Report struct {
 	Summary string   `json:"summary"`
 	Model   string   `json:"model,omitempty"`
 	Notes   []string `json:"notes,omitempty"`
+	// Leads is every hypothesis the run filed, with its owner, its terminal
+	// state and the reason it closed. A report that says only "we tested
+	// authorization" hides that half the queue ran out of budget; this says
+	// which half.
+	Leads []LeadRow `json:"leads,omitempty"`
+	// Coverage is what the run reached, exercised and skipped, so a clean report
+	// can be told apart from a run that never got inside.
+	Coverage []CoverageRow `json:"coverage,omitempty"`
+	// Ledger is what each operator spent, against the reserve the Verifier kept.
+	Ledger []LedgerRow `json:"ledger,omitempty"`
+	// Routes is the inventory the source declared, when the target was a folder.
+	// It is JSON text rather than a struct because it is a list the screen shows
+	// and the fix plan cites, not something the engine reasons about afterwards.
+	Routes string `json:"routes,omitempty"`
+	// RouteCount is how many routes that inventory holds, for a one-line summary.
+	RouteCount int `json:"routeCount,omitempty"`
+	// Plan is the ordered remediation plan as JSON: what a coding agent executes.
+	// The prose Summary is for the person; this is for the tool.
+	Plan string `json:"plan,omitempty"`
+	// Team is one row per operator with the work it did, for the team strip.
+	Team []Telemetry `json:"team,omitempty"`
+	// Roster is who each operator is: the name and the one job it does.
+	Roster []TeamMember `json:"roster,omitempty"`
+}
+
+// LeadRow is one lead as the report and the screen read it.
+type LeadRow struct {
+	ID       int64  `json:"id"`
+	Operator string `json:"operator"`
+	Class    string `json:"class"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// CoverageRow is one line of the coverage ledger.
+type CoverageRow struct {
+	Kind   string `json:"kind"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// LedgerRow is one operator's spend.
+type LedgerRow struct {
+	Operator string  `json:"operator"`
+	Spent    int     `json:"spent"`
+	Cap      int     `json:"cap"`
+	Share    float64 `json:"share"`
+}
+
+// LeadRowOf turns a dispatched lead into its report row.
+func LeadRowOf(l QueuedLead, status, reason string) LeadRow {
+	return LeadRow{ID: l.ID, Operator: l.Operator, Class: l.Class, Title: l.Title, Status: status, Reason: reason}
+}
+
+// Auth is the credential a run sends, when the app behind a login has to be
+// tested. It is a value the operator supplied for their own app; the engine
+// sends it and never writes it into a report, a step or a note.
+//
+// The zero value sends nothing, which is what every run before this did.
+type Auth struct {
+	// Header is the request header the value goes in: "Cookie" or
+	// "Authorization". Empty means "Cookie".
+	Header string
+	// Value is the credential itself.
+	Value string
+}
+
+// Apply sets the header on a request. A blank auth does nothing.
+func (a Auth) Apply(req *http.Request) {
+	if strings.TrimSpace(a.Value) == "" {
+		return
+	}
+	name := strings.TrimSpace(a.Header)
+	if name == "" {
+		name = "Cookie"
+	}
+	req.Header.Set(name, a.Value)
+}
+
+// applyIfAbsent sets the header only when the request does not already carry it.
+// It is for requests built outside send() — the static scan shares the run's
+// client, and a page the operator authenticated should be read authenticated
+// too, without overwriting a header that check set on purpose.
+func (a Auth) applyIfAbsent(req *http.Request) {
+	if strings.TrimSpace(a.Value) == "" {
+		return
+	}
+	name := strings.TrimSpace(a.Header)
+	if name == "" {
+		name = "Cookie"
+	}
+	if req.Header.Get(name) != "" {
+		return
+	}
+	req.Header.Set(name, a.Value)
+}
+
+// Describe is what a report may say about the credential: which header carried
+// it, never its value. A run that sends no credential says nothing at all.
+func (a Auth) Describe() string {
+	if strings.TrimSpace(a.Value) == "" {
+		return ""
+	}
+	name := strings.TrimSpace(a.Header)
+	if name == "" {
+		name = "Cookie"
+	}
+	return name
 }
 
 // Target is what a run points at.
@@ -153,6 +335,18 @@ type Options struct {
 	// callback, blind SQL injection, host-header injection, JWT analysis,
 	// GraphQL introspection and form CSRF. Still read-only, but active.
 	Deep bool
+	// Browser turns on JavaScript discovery: the target is loaded in headless
+	// Chromium and the endpoints its own code calls are added to the surface the
+	// other agents test. Off by default, because it needs a browser binary and is
+	// slower; a failure is a note, never a failed run.
+	Browser bool
+	// BrowserPath is the browser to use, when Browser is set. Empty asks for the
+	// usual candidates on this machine.
+	BrowserPath string
+	// Auth is sent on every request of this run, so an app behind a login is
+	// tested past the login page. The engine records which header carried it and
+	// never the value.
+	Auth Auth
 	// Intrusive turns on the checks that write: mass assignment, stored XSS and
 	// a login rate-limit probe. Every record it creates carries a marker and is
 	// deleted again; a write is only attempted where a DELETE route exists.

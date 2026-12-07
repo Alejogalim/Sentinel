@@ -714,10 +714,99 @@ export type PerimeterSnapshot = {
 /** One agent's line in the attack transcript: who acted, and what it proved. */
 export type VantageStep = {
   agent: string
+  /** The operator's name, so the transcript reads like a team. */
+  name?: string
+  /** The one job that operator does. */
+  role?: string
   title: string
   detail: string
   at: string
   findings: number
+}
+
+/** One operator's identity: the handle on the wire, the name a person reads. */
+export type VantageTeamMember = {
+  handle: string
+  name: string
+  role: string
+  does: string
+  voice: string
+  order: number
+  lead: string
+}
+
+/** What one operator did in a run. */
+export type VantageTelemetry = {
+  handle: string
+  name: string
+  role: string
+  order: number
+  filed: number
+  closed: number
+  proven: number
+  spent: number
+  budget: number
+  outcome: 'worked' | 'idle' | 'blocked'
+}
+
+/** One row of the coverage ledger: what the run reached, exercised or skipped. */
+export type VantageCoverageRow = {
+  kind: string
+  state: string
+  detail?: string
+}
+
+/** One operator's spend against the reserve the Verifier kept. */
+export type VantageLedgerRow = {
+  operator: string
+  spent: number
+  cap: number
+  share: number
+}
+
+/** One lead the run filed, with the reason it closed. */
+export type VantageLeadRow = {
+  id: number
+  operator: string
+  class: string
+  title: string
+  status: string
+  reason?: string
+}
+
+/** The differential that proved a finding, and the Verifier's answer to it. */
+export type VantageEvidence = {
+  baseline?: string
+  payload?: string
+  delta?: string
+  replay?: string
+  replayed?: boolean
+  verdict?: string
+  verifierNote?: string
+}
+
+/** One ordered remediation step a coding agent can execute. */
+export type VantagePlanStep = {
+  rank: number
+  title: string
+  closes: string[]
+  severity: VantageSeverity
+  tier: string
+  action: string
+  verify: string
+  mechanical: boolean
+  where?: string
+}
+
+/** The machine-readable half of the report. */
+export type VantageFixPlan = {
+  steps: VantagePlanStep[]
+  confirmed: number
+  likely: number
+  tentative: number
+  mechanical: number
+  notPlanned: number
+  why?: string
 }
 
 export type VantageSeverity = 'critical' | 'high' | 'medium' | 'low'
@@ -767,6 +856,12 @@ export type VantageFinding = {
   autofix: boolean
   /** Dragnet's id for a static finding the simulation borrowed. */
   originId?: string
+  /** The proof: two exchanges and the difference between them. */
+  proof?: VantageEvidence
+  /** Stable identity across runs: the same weakness keeps the same string. */
+  fingerprint?: string
+  /** This row's life, as the run that produced it saw it. */
+  status?: VantageFindingStatus
 }
 
 export type VantageReport = {
@@ -785,6 +880,29 @@ export type VantageReport = {
   summary: string
   model?: string
   notes?: string[]
+  /** The header a credential was sent in ("Cookie", "Authorization"); absent when anonymous. */
+  session?: string
+  /** True when the app refused the credential: the run saw the logged-out app. */
+  sessionRejected?: boolean
+  /**
+   * Every hypothesis the run filed, with its owner and the reason it closed. A
+   * report that says only "we tested authorization" hides that half the queue ran
+   * out of budget; this says which half.
+   */
+  leads?: VantageLeadRow[]
+  /** What the run reached, exercised and skipped. */
+  coverage?: VantageCoverageRow[]
+  /** What each operator spent, against the reserve. */
+  ledger?: VantageLedgerRow[]
+  /** The routes the source declared, as JSON text. */
+  routes?: string
+  routeCount?: number
+  /** The ordered plan, as JSON text: what a coding agent executes. */
+  plan?: string
+  /** One row per operator with the work it did. */
+  team?: VantageTelemetry[]
+  /** Who each operator is. */
+  roster?: VantageTeamMember[]
 }
 
 /** The polling answer: steps stream while running, report appears at the end. */
@@ -798,6 +916,118 @@ export type VantageStatus = {
   /** Set when the run finished but its report could not be stored. */
   warning?: string
   storedId?: number
+  /** What this run changed in the app's finding set. Absent while running. */
+  diff?: { new: number; open: number; fixed: number; reopened: number }
+  /** True when the app had a stored session when this run started. */
+  hasAuth?: boolean
+}
+
+/** A finding's life across runs. "new" and "reopened" are what this run saw. */
+export type VantageFindingStatus =
+  | 'new'
+  | 'open'
+  | 'reopened'
+  | 'acknowledged'
+  | 'fixed'
+  | 'false_positive'
+
+/** One weakness on the app's lifetime list, not one row of one report. */
+export type VantageFindingRow = {
+  id: number
+  appId: number
+  fingerprint: string
+  severity: VantageSeverity
+  category: VantageCategory
+  title: string
+  evidence: string
+  location: string
+  surface?: 'url' | 'file'
+  confidence?: string
+  autofix: boolean
+  status: Exclude<VantageFindingStatus, 'new' | 'reopened'>
+  firstSeen: string
+  lastSeen: string
+  firstRun?: number
+  lastRun?: number
+  resolved?: string
+  reopened?: boolean
+  /** The last verification's answer: did the fix hold? */
+  verdict?: 'closed' | 'still_open' | 'error'
+  verifiedAt?: string
+}
+
+/** One app's posture. A nil score means "not measured", not "perfect". */
+export type PostureSnapshot = {
+  appId: number
+  appName: string
+  exposure: number | null
+  defense: number | null
+  inputs: PostureInputs
+  pressure?: string
+  taken: string
+}
+
+export type PostureInputs = {
+  attack?: { runId: number; score: number; mode: string; findings: number; at: string }
+  openFindings: PostureCounts
+  leaks: PostureCounts
+  canaries: number
+  canariesSeen: number
+  clones: number
+  gatewayEvents: number
+  gatewayBlocked: number
+  witnessed: boolean
+  lastRun?: string
+  lastLeak?: string
+}
+
+export type PostureCounts = {
+  critical: number
+  high: number
+  medium: number
+  low: number
+  total: number
+}
+
+/** One thing that happened to the app, from any feature. */
+export type PostureTimelineEntry = {
+  at: string
+  kind: 'attack' | 'leak' | 'clone' | 'canary' | 'gateway' | 'witness'
+  detail: string
+  bad?: boolean
+  good?: boolean
+}
+
+/** How a public target proves the operator may test it. */
+export type VantageOwnership = {
+  appId: number
+  token?: string
+  filePath: string
+  fileBody?: string
+  dnsName?: string
+  dnsValue?: string
+  verified: boolean
+  reason?: string
+  needsProof: boolean
+}
+
+/** One verification's answer for one finding. */
+export type VantageVerifyVerdict = {
+  fingerprint: string
+  title: string
+  verdict: 'closed' | 'still_open' | 'error'
+  detail?: string
+}
+
+/** The result of a verification run. */
+export type VantageVerifyResult = {
+  runId: string
+  target: string
+  mode: string
+  requests: number
+  duration: number
+  verdicts: VantageVerifyVerdict[]
+  summary: string
 }
 
 export type VantageRunSummary = {
@@ -808,6 +1038,15 @@ export type VantageRunSummary = {
   created: string
   score: number
   findings: number
+}
+
+/** What a stored credential looks like from outside: metadata, never the value. */
+export type VantageAuthMeta = {
+  appId: number
+  slot: 'cookie' | 'bearer'
+  header?: string
+  created: string
+  updatedAt: string
 }
 
 /** One patch the core built for a finding, before anything is written. */
@@ -833,9 +1072,12 @@ export type VantageFixResult = {
 
 export class CoreError extends Error {
   status: number
-  constructor(status: number, message: string, path: string) {
+  /** The response body, when the caller needs the verdict (e.g. Maze's 422). */
+  body: unknown
+  constructor(status: number, message: string, path: string, body?: unknown) {
     super(message || `${path} -> ${status}`)
     this.status = status
+    this.body = body
   }
 }
 
@@ -846,7 +1088,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }))
-    throw new CoreError(res.status, body.error ?? res.statusText, path)
+    throw new CoreError(res.status, body.error ?? res.statusText, path, body)
   }
   if (res.status === 204) return undefined as T
   return (await res.json()) as T
@@ -1049,7 +1291,7 @@ export const api = {
   // Vantage routes are newer than the shell: a core built before them answers
   // 404, and the screen says so inline. A run is asynchronous, so the UI polls
   // its status; steps stream into the transcript as the agents finish.
-  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean }) =>
+  vantageRun: (appId: number, opts?: { ai?: boolean; consent?: boolean; deep?: boolean; intrusive?: boolean; browser?: boolean }) =>
     request<VantageStatus>('/api/vantage/run', {
       method: 'POST',
       body: JSON.stringify({ appId, ...opts }),
@@ -1060,6 +1302,56 @@ export const api = {
     request<VantageRunSummary[]>(
       `/api/vantage/runs?appId=${appId}${limit ? `&limit=${limit}` : ''}`,
     ),
+  /** Where credentials live on this machine, and every app that has one. */
+  vantageAuth: () =>
+    request<{ available: boolean; backend: string; entries?: VantageAuthMeta[]; reason?: string }>(
+      '/api/vantage/auth',
+    ),
+  /** Whether one app has a credential, and in which header. Never the value. */
+  vantageAuthFor: (appId: number) =>
+    request<{ hasAuth: boolean; slots: VantageAuthMeta[]; backend?: string }>(
+      `/api/vantage/auth/${appId}`,
+    ),
+  vantageSetAuth: (appId: number, input: { slot: 'cookie' | 'bearer'; value: string; header?: string }) =>
+    request<VantageAuthMeta>(`/api/vantage/auth/${appId}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  vantageClearAuth: (appId: number, slot?: 'cookie' | 'bearer') =>
+    request<void>(`/api/vantage/auth/${appId}${slot ? `?slot=${slot}` : ''}`, { method: 'DELETE' }),
+  /** One app's posture: what it gives away, what defended it, what to do next. */
+  posture: (appId: number) => request<PostureSnapshot>(`/api/posture/${appId}`),
+  postureTimeline: (appId: number, limit?: number) =>
+    request<PostureTimelineEntry[]>(
+      `/api/posture/${appId}/timeline${limit ? `?limit=${limit}` : ''}`,
+    ),
+  /** The token an app publishes, and whether its proof was found. */
+  vantageOwnership: (appId: number) =>
+    request<VantageOwnership>(`/api/vantage/ownership/${appId}`),
+  /** Mint the token if there is none, and answer the instructions. */
+  vantageMintOwnership: (appId: number) =>
+    request<VantageOwnership>(`/api/vantage/ownership/${appId}`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  /** The download URL for a run's self-contained HTML report. */
+  vantageReportUrl: (appId: number, runId: string) =>
+    `${CORE}/api/vantage/report?appId=${appId}&runId=${encodeURIComponent(runId)}`,
+  /** Re-run the checks behind open findings and answer whether each fix holds. */
+  vantageVerify: (appId: number, fingerprints?: string[], consent?: boolean) =>
+    request<VantageVerifyResult>('/api/vantage/verify', {
+      method: 'POST',
+      body: JSON.stringify({ appId, fingerprints, consent }),
+    }),
+  vantageFindings: (appId: number, status?: string) =>
+    request<VantageFindingRow[]>(
+      `/api/vantage/findings?appId=${appId}${status ? `&status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  vantageSetFindingStatus: (appId: number, id: number, status: VantageFindingRow['status'] | 'open') =>
+    request<VantageFindingRow>(`/api/vantage/findings/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ appId, status }),
+    }),
   vantageFixPreview: (appId: number, runId: string) =>
     request<{ fixes: VantageFix[] }>('/api/vantage/fix/preview', {
       method: 'POST',

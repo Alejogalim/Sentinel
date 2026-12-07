@@ -278,7 +278,11 @@ func TestDeepFindsActiveWeaknesses(t *testing.T) {
 		if _, ok := want[f.Category]; ok {
 			want[f.Category] = true
 		}
-		if f.CWE == "CWE-89" && f.Confidence == "likely" {
+		// Confirmed is what the Verifier answers when it re-sent the probe and the
+		// difference came back; likely is the honest answer when the reserve ran
+		// out first. Either is a real boolean SQLi, and both are stronger than the
+		// old "reported on a match" tier.
+		if f.CWE == "CWE-89" && (f.Confidence == "confirmed" || f.Confidence == "likely") {
 			blind = true
 		}
 	}
@@ -453,7 +457,7 @@ func TestIntrusiveWritesAndCleansUp(t *testing.T) {
 	for _, f := range rep.Findings {
 		t.Logf("%s %-8s %-14s %s", f.ID, f.Severity, f.Category, f.Title)
 	}
-	want := map[Category]bool{CatMassAssign: false, CatStoredXSS: false, CatLogin: false}
+	want := map[Category]bool{CatMassAssign: false, CatStoredXSS: false, CatRateLimit: false}
 	for _, f := range rep.Findings {
 		if _, ok := want[f.Category]; ok {
 			want[f.Category] = true

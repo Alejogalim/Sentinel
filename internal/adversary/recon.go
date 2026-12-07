@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,11 @@ const (
 	userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
 		"Chrome/131.0.0.0 Safari/537.36 SentinelVantage/0.1"
 )
+
+// inSendKey marks a request send() already charged, so the shared transport does
+// not charge it twice. It travels on the request, because a parallel scan has
+// several in flight at once.
+type inSendKey struct{}
 
 // roundTripFunc adapts a function to http.RoundTripper.
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -49,6 +55,68 @@ type sim struct {
 	raw    *http.Client // does not: a redirect is an observation
 
 	requests int
+	// reqMu guards requests: a parallel scan charges its requests from several
+	// goroutines, and the budget must still be exact.
+	reqMu sync.Mutex
+
+	// depth is the mode of the stage currently running: 0 standard, 1 deep,
+	// 2 intrusive. add() stamps it on every finding the stage emits.
+	depth int
+
+	// evidence is the proof collected per finding fingerprint: the two exchanges
+	// and the delta between them. The Verifier replays from here.
+	evidence map[string]Evidence
+	// ledger is this run's budget, split by operator with a verifier reserve.
+	ledger *Ledger
+	// currentOp and currentLead say who is spending, so the ledger can charge the
+	// right share and the right per-lead cap.
+	currentOp   string
+	currentLead int64
+	// lastRefusal is why the last charge was refused, so a lead closes with a
+	// reason a person can read.
+	lastRefusal string
+
+	// identities are the sets of credentials this run can act as. One is the
+	// operator's own session or a probe account; two is what makes an authz check
+	// possible at all.
+	identities []Identity
+	// coverage accumulates the ledger in memory; run.go persists it at the end.
+	coverage []CoverageItem
+	// runMarker is this run's short unique tag, used in every record the run
+	// creates so it can find and clean up its own writes.
+	runMarker string
+	// queue is the lead queue the run drained, when it ran as a team.
+	queue leadQueue
+	// scriptBodies is the text of every JS file recon read. A bundle carries the
+	// route table, the first token and sometimes a credential, and a check that
+	// has to re-fetch it is a check that forgot to look.
+	scriptBodies map[string][]byte
+	// inlineScripts is the page's own inline script text, for the same reason.
+	inlineScripts []string
+	// fixPlan is the ordered, machine-readable remediation plan.
+	fixPlan FixPlan
+	// nextSeq numbers findings as they are emitted, so a recorded proof can find
+	// its finding again after dedupe reorders the slice.
+	nextSeq int
+	// inventory is the routes the source declares, when the target is a folder.
+	inventory []routeFact
+	// leadRows is every lead the run filed, as it closed. The report carries it
+	// so a reader can see which hypotheses were tested and which ran out of room.
+	leadRows []LeadRow
+	// pendingEvidence is proof waiting for its finding's fingerprint, which is
+	// assigned after dedupe. The pointer is why nothing has to be looked up by
+	// title, which would break the moment two titles are similar.
+	pendingEvidence []pendingEvidence
+	// verifyResults is the Verifier's answer per finding, kept for the report.
+	verifyResults []VerifyResult
+	// startedAt is when the run began, so a session verified early can be checked
+	// for staleness later.
+	startedAt time.Time
+
+	// sessionRejected records that the app refused the supplied credential, so
+	// the report can say the run saw the logged-out app instead of implying it
+	// tested the authenticated one.
+	sessionRejected bool
 
 	rootStatus int
 	rootHeader http.Header
@@ -65,9 +133,6 @@ type sim struct {
 	protected  map[string]int     // route -> 401/403 status seen while sampling
 
 	openapiPOST []string // documented create collections that also document a delete
-
-	// inSend marks the requests send() itself is issuing, which it counts.
-	inSend bool
 
 	// followRequests counts requests the run's shared client made outside
 	// send() (the static agent's), so the budget covers them too.
@@ -97,13 +162,17 @@ func newSim(t Target, opts Options) *sim {
 		}
 	}
 	s := &sim{
-		target:     t,
-		opts:       opts,
-		max:        max,
-		endpoints:  map[string]map[string]bool{},
-		pageBodies: map[string][]byte{},
-		samples:    map[string]jsonDoc{},
-		protected:  map[string]int{},
+		target:       t,
+		opts:         opts,
+		max:          max,
+		endpoints:    map[string]map[string]bool{},
+		pageBodies:   map[string][]byte{},
+		samples:      map[string]jsonDoc{},
+		protected:    map[string]int{},
+		evidence:     map[string]Evidence{},
+		scriptBodies: map[string][]byte{},
+		ledger:       NewLedger(max),
+		startedAt:    time.Now(),
 	}
 	if strings.TrimSpace(t.URL) != "" {
 		if u, err := url.Parse(t.URL); err == nil {
@@ -114,15 +183,18 @@ func newSim(t Target, opts Options) *sim {
 	// A round-tripper that charges every request to the budget, so a client
 	// handed to another package (Dragnet) cannot spend past it.
 	s.follow.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if s.requests >= s.max {
-			return nil, errBudget
-		}
 		// send() counts its own requests before calling Do; anything else on
-		// this client (Dragnet's scanner) is charged here.
-		if !s.inSend {
-			s.requests++
-			s.followRequests++
+		// this client (Dragnet's scanner) is charged here, through the same
+		// counter, so a parallel scan cannot overspend.
+		if req.Context().Value(inSendKey{}) == nil {
+			if !s.charge() {
+				return nil, errBudget
+			}
 		}
+		// Dragnet builds its own requests, so the session is applied here for
+		// anything that did not come through send(). A request that already set
+		// the header keeps it.
+		s.opts.Auth.applyIfAbsent(req)
 		return http.DefaultTransport.RoundTrip(req)
 	})
 	s.follow.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -149,7 +221,13 @@ func newSim(t Target, opts Options) *sim {
 
 // step records one agent's result and hands it to the live transcript.
 func (s *sim) step(agent, title, detail string, findings int) {
-	st := Step{Agent: agent, Title: title, Detail: detail, At: time.Now().UTC(), Findings: findings}
+	// The name and role ride along on every step: a report with five anonymous
+	// handles is a scanner with extra steps, and the UI colours a strip by them.
+	m := Member(agent)
+	st := Step{
+		Agent: agent, Name: m.Name, Role: m.Role,
+		Title: title, Detail: detail, At: time.Now().UTC(), Findings: findings,
+	}
 	s.steps = append(s.steps, st)
 	if s.opts.OnStep != nil {
 		s.opts.OnStep(st)
@@ -160,7 +238,19 @@ func (s *sim) step(agent, title, detail string, findings int) {
 func (s *sim) note(n string) { s.notes = append(s.notes, n) }
 
 // add appends a finding and returns it so a caller can adjust one field.
-func (s *sim) add(f Finding) { s.findings = append(s.findings, f) }
+func (s *sim) add(f Finding) {
+	// Stamp the stage's depth before the finding leaves the stage: it is how the
+	// store knows a later, shallower run could not have looked for it.
+	if f.Depth == 0 && s.depth > 0 {
+		f.Depth = s.depth
+	}
+	// A stable sequence number, because evidence recorded now must find this
+	// finding after dedupe. A pointer into the slice would go stale on the next
+	// append, and a proof that silently detaches from its row is worse than none.
+	f.Seq = s.nextSeq
+	s.nextSeq++
+	s.findings = append(s.findings, f)
+}
 
 // fetch performs one bounded GET with the given client. Every request the
 // simulation makes goes through send, so the budget is exact.
@@ -168,13 +258,58 @@ func (s *sim) fetch(ctx context.Context, c *http.Client, method, target string, 
 	return s.send(ctx, c, method, target, "", nil, hdr)
 }
 
+// charge takes one request from the budget, against the operator that is
+// working. It answers false when that operator's share, the per-lead cap or the
+// whole run is spent, and it records why in lastRefusal so a lead can close with
+// a reason instead of failing silently.
+func (s *sim) charge() bool {
+	s.reqMu.Lock()
+	defer s.reqMu.Unlock()
+	if s.requests >= s.max {
+		s.lastRefusal = "the run's request cap is reached"
+		return false
+	}
+	// The ledger is the team's accounting; the soft cap above is the backstop if a
+	// request escapes it (a transport retry, a redirect chain).
+	if s.ledger != nil {
+		if ok, reason := s.ledger.Charge(s.currentOp, s.currentLead); !ok {
+			s.lastRefusal = reason
+			return false
+		}
+	}
+	s.requests++
+	return true
+}
+
+// spent reports the count so far, for the report and for a stop decision.
+func (s *sim) spent() int {
+	s.reqMu.Lock()
+	defer s.reqMu.Unlock()
+	return s.requests
+}
+
+// runAs sets the operator a stage works as, so every request it makes is charged
+// to that share. It returns a function that restores the previous operator, which
+// is how a stage nested inside another (the static read inside a run) does not
+// steal its parent's budget.
+func (s *sim) runAs(op string, leadID int64) (restore func()) {
+	s.reqMu.Lock()
+	prevOp, prevLead := s.currentOp, s.currentLead
+	s.currentOp, s.currentLead = op, leadID
+	s.reqMu.Unlock()
+	return func() {
+		s.reqMu.Lock()
+		s.currentOp, s.currentLead = prevOp, prevLead
+		s.reqMu.Unlock()
+	}
+}
+
 // send is the one place a request is built: it applies the budget, the UA, an
 // optional Host override (deep mode's host-header check) and a body.
 func (s *sim) send(ctx context.Context, c *http.Client, method, target, host string, body io.Reader, hdr map[string]string) (int, http.Header, []byte, error) {
-	if s.requests >= s.max {
+	if !s.charge() {
 		return 0, nil, nil, errBudget
 	}
-	s.requests++
 
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
@@ -182,6 +317,10 @@ func (s *sim) send(ctx context.Context, c *http.Client, method, target, host str
 	}
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+	// The session goes on before the caller's headers, so a check that sets its
+	// own Cookie (the CSRF probe does) replaces it deliberately rather than by
+	// accident.
+	s.opts.Auth.Apply(req)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
@@ -189,11 +328,12 @@ func (s *sim) send(ctx context.Context, c *http.Client, method, target, host str
 		req.Host = host
 	}
 	// The transport charges anything it does not recognise as send()'s own
-	// request; this flag is that recognition, and it is only read on this
-	// goroutine.
-	s.inSend = c == s.follow
+	// request; this context value is that recognition. It is per-request rather
+	// than a field, because a parallel scan runs several requests at once.
+	if c == s.follow {
+		req = req.WithContext(context.WithValue(req.Context(), inSendKey{}, true))
+	}
 	res, err := c.Do(req)
-	s.inSend = false
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -224,14 +364,18 @@ func (s *sim) postJSON(ctx context.Context, target string, payload []byte) (int,
 // --- URL helpers -----------------------------------------------------------
 
 var (
-	linkRe     = regexp.MustCompile(`(?is)href\s*=\s*["']([^"'>]+)`)
-	scriptRe   = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc\s*=\s*["']([^"'>]+)`)
-	formRe     = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
-	actionRe   = regexp.MustCompile(`(?is)\baction\s*=\s*["']([^"']*)`)
-	methodRe   = regexp.MustCompile(`(?is)\bmethod\s*=\s*["']([^"']*)`)
-	inputRe    = regexp.MustCompile(`(?is)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']([^"']+)`)
-	quotedPath = regexp.MustCompile("[\"'`](/[A-Za-z0-9._~!$&'()*+,;=:@%/?{}-]{1,160})[\"'`]")
-	assetExt   = regexp.MustCompile(`(?i)\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm|pdf|zip|map)$`)
+	linkRe   = regexp.MustCompile(`(?is)href\s*=\s*["']([^"'>]+)`)
+	scriptRe = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc\s*=\s*["']([^"'>]+)`)
+	// inlineScriptRe captures a page's own script text: a framework bootstrap
+	// puts the first token and the route table there, and a scanner that only
+	// reads .js files never sees them.
+	inlineScriptRe = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
+	formRe         = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
+	actionRe       = regexp.MustCompile(`(?is)\baction\s*=\s*["']([^"']*)`)
+	methodRe       = regexp.MustCompile(`(?is)\bmethod\s*=\s*["']([^"']*)`)
+	inputRe        = regexp.MustCompile(`(?is)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']([^"']+)`)
+	quotedPath     = regexp.MustCompile("[\"'`](/[A-Za-z0-9._~!$&'()*+,;=:@%/?{}-]{1,160})[\"'`]")
+	assetExt       = regexp.MustCompile(`(?i)\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm|pdf|zip|map)$`)
 )
 
 // resolve turns a reference into an absolute same-origin URL, dropping the
@@ -342,6 +486,21 @@ func (s *sim) recon(ctx context.Context) {
 	s.step("recon", "Reached the target",
 		fmt.Sprintf("GET %s → %d, %d bytes", s.target.URL, status, len(body)), 0)
 
+	// A session that the app does not accept is worse than no session: every
+	// later check would report the login page as if it were the app. Say so once,
+	// loudly, and keep going — the public surface is still worth testing.
+	if name := s.opts.Auth.Describe(); name != "" {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			s.sessionRejected = true
+			s.note(fmt.Sprintf("session: the app answered %d on %s with the %s you supplied. "+
+				"The checks below see the logged-out app: an expired session, a wrong slot, or a "+
+				"route that refuses every credential.", status, s.target.URL, name))
+			s.step("recon", "Session refused", fmt.Sprintf("GET %s → %d with a %s", s.target.URL, status, name), 0)
+		} else {
+			s.step("recon", "Session sent", fmt.Sprintf("every request carries the %s you supplied", name), 0)
+		}
+	}
+
 	s.endpoint(s.target.URL, nil)
 
 	seenPage := map[string]bool{canonicalPath(s.target.URL): true}
@@ -360,6 +519,7 @@ func (s *sim) recon(ctx context.Context) {
 	}
 
 	seenScript := map[string]bool{}
+	seenInline := map[string]bool{}
 	var scripts []string
 	scanPage := func(pageURL string, pageBody []byte) {
 		for _, m := range linkRe.FindAllStringSubmatch(string(pageBody), -1) {
@@ -398,6 +558,31 @@ func (s *sim) recon(ctx context.Context) {
 					// Recorded for the transcript, never submitted: a POST could
 					// change data, and the simulation does not write.
 					s.endpoint(abs, nil)
+				}
+			}
+		}
+		for _, m := range inlineScriptRe.FindAllStringSubmatch(string(pageBody), -1) {
+			// m[1] is the attributes, m[2] the body. A tag with src has not loaded
+			// its text yet, and it is already queued as a file.
+			if strings.Contains(strings.ToLower(m[1]), "src") {
+				continue
+			}
+			text := strings.TrimSpace(m[2])
+			if len(text) < 24 {
+				continue
+			}
+			if !seenInline[pageURL] {
+				seenInline[pageURL] = true
+				s.inlineScripts = append(s.inlineScripts, text)
+			}
+			// The bootstrap's own literals are routes too. An SPA that loads its
+			// data with fetch("/api/keys") has named that route, and a scanner
+			// that only mines .js files never hears it.
+			for _, lit := range quotedPath.FindAllStringSubmatch(text, -1) {
+				clean := strings.ReplaceAll(lit[1], "${", "")
+				clean = strings.ReplaceAll(clean, "}", "")
+				if looksLikeEndpoint(clean) {
+					s.endpointFromLiteral(clean)
 				}
 			}
 		}
@@ -475,6 +660,7 @@ func (s *sim) recon(ctx context.Context) {
 		if err != nil || status != 200 {
 			continue
 		}
+		s.scriptBodies[u] = body
 		before := s.endpointCount()
 		for _, m := range quotedPath.FindAllStringSubmatch(string(body), -1) {
 			lit := strings.ReplaceAll(m[1], "${", "")
@@ -494,6 +680,20 @@ func (s *sim) recon(ctx context.Context) {
 			pages+1, len(scripts), s.endpointCount(), len(s.robots)), 0)
 	if found > 0 {
 		s.note(fmt.Sprintf("recon: scripts named %d additional API route(s)", found))
+	}
+	// Every route discovery recorded is coverage: the report has to be able to
+	// say the run knew about six routes, not just that it found two findings.
+	for route, params := range s.endpoints {
+		detail := route
+		if len(params) > 0 {
+			names := make([]string, 0, len(params))
+			for p := range params {
+				names = append(names, p)
+			}
+			sort.Strings(names)
+			detail = route + " ?" + strings.Join(names, "&")
+		}
+		s.coverage = append(s.coverage, CoverageItem{Kind: "route", State: "reached", Detail: detail})
 	}
 }
 

@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Sentinel Vantage",
+          "version": "0.1.0",
+          "informationUri": "https://github.com/Alejogalim/sentinel",
+          "rules": [
+            {
+              "id": "cookies",
+              "shortDescription": {
+                "text": "Cookie lab_session is missing HttpOnly, Secure, SameSite"
+              },
+              "fullDescription": {
+                "text": "A cookie without HttpOnly is readable by any script on the page, so one XSS steals it. Without Secure it travels over plain HTTP. Without SameSite it rides along on cross-site requests."
+              },
+              "help": {
+                "text": "Set HttpOnly, Secure and SameSite=Lax (or Strict) on lab_session. In Go: http.SetCookie(w, \u0026http.Cookie{Name: …, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})."
+              },
+              "properties": {
+                "cwe": "CWE-1004",
+                "tags": [
+                  "security",
+                  "CWE-1004"
+                ]
+              }
+            },
+            {
+              "id": "disclosure",
+              "shortDescription": {
+                "text": "Server banner discloses software versions"
+              },
+              "fullDescription": {
+                "text": "A copier or scanner reads the exact version and looks up its known bugs before touching anything else."
+              },
+              "help": {
+                "text": "Drop or genericize version-bearing headers at the proxy (Server, X-Powered-By)."
+              },
+              "properties": {
+                "cwe": "CWE-200",
+                "tags": [
+                  "security",
+                  "CWE-200"
+                ]
+              }
+            },
+            {
+              "id": "endpoint_map",
+              "shortDescription": {
+                "text": "API map exposed"
+              },
+              "fullDescription": {
+                "text": "The bundle hands a copier the route map: what exists and what to call."
+              },
+              "help": {
+                "text": "Serve data through coarse, authenticated endpoints and keep admin routes off the client."
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "endpoint_map"
+                ]
+              }
+            },
+            {
+              "id": "headers",
+              "shortDescription": {
+                "text": "Missing response hardening headers"
+              },
+              "fullDescription": {
+                "text": "Without these headers a browser will render injected markup, frame the page for clickjacking, and sniff a response as a type it is not. The server tells the browser it has no policy at all."
+              },
+              "help": {
+                "text": "Set a Content-Security-Policy that limits script, style and frame sources. Set X-Content-Type-Options: nosniff. Set Referrer-Policy: strict-origin-when-cross-origin. Set Permissions-Policy to switch off geolocation, camera and microphone. Set X-Frame-Options: DENY, or frame-ancestors in the CSP."
+              },
+              "properties": {
+                "cwe": "CWE-693",
+                "tags": [
+                  "security",
+                  "CWE-693"
+                ]
+              }
+            },
+            {
+              "id": "rate_limit",
+              "shortDescription": {
+                "text": "No rate limit observed on a public route"
+              },
+              "fullDescription": {
+                "text": "A script can enumerate this route as fast as the network allows. Nothing here slowed it down."
+              },
+              "help": {
+                "text": "Put a per-address and per-session budget in front of the route (Perimeter does this) and answer 429 past it."
+              },
+              "properties": {
+                "cwe": "CWE-770",
+                "tags": [
+                  "security",
+                  "CWE-770"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "cookies",
+          "level": "error",
+          "message": {
+            "text": "Cookie lab_session is missing HttpOnly, Secure, SameSite — Set-Cookie: lab_session=… missing HttpOnly, Secure, SameSite"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "http://127.0.0.1:8091"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "vantageFingerprint": "f6663cf70b54cc48eda742b757fd6c10492d106aeb95b9cbc48514fae66e9da6"
+          },
+          "properties": {
+            "autofixable": false,
+            "confidence": "confirmed",
+            "cwe": "CWE-1004",
+            "evidence": "Set-Cookie: lab_session=… missing HttpOnly, Secure, SameSite",
+            "severity": "high"
+          }
+        },
+        {
+          "ruleId": "endpoint_map",
+          "level": "warning",
+          "message": {
+            "text": "API map exposed — /api/fetch?url=, /api/login, /api/notes, /api/notes/1, /api/notes/2, /api/notes/3, /api/users, /api/users/2 (and 1 more like it)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "lab_test.go"
+                },
+                "region": {
+                  "startLine": 174
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "vantageFingerprint": "7538773da82d1b5a48e475b0902a50a01775a00bcedc453dcf5716ac155accde"
+          },
+          "properties": {
+            "autofixable": false,
+            "confidence": "confirmed",
+            "evidence": "/api/fetch?url=, /api/login, /api/notes, /api/notes/1, /api/notes/2, /api/notes/3, /api/users, /api/users/2 (and 1 more like it)",
+            "severity": "medium"
+          }
+        },
+        {
+          "ruleId": "headers",
+          "level": "warning",
+          "message": {
+            "text": "Missing response hardening headers — GET http://127.0.0.1:8091 → missing: Content-Security-Policy, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, X-Frame-Options (or CSP frame-ancestors)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "http://127.0.0.1:8091"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "vantageFingerprint": "e9a7b0ad262e4468baf51e31aa8677efb7f8ae38aa59462337ac6fa881a52523"
+          },
+          "properties": {
+            "autofixable": true,
+            "confidence": "confirmed",
+            "cwe": "CWE-693",
+            "evidence": "GET http://127.0.0.1:8091 → missing: Content-Security-Policy, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, X-Frame-Options (or CSP frame-ancestors)",
+            "severity": "medium"
+          }
+        },
+        {
+          "ruleId": "disclosure",
+          "level": "note",
+          "message": {
+            "text": "Server banner discloses software versions — Server: VantageLab/1.0"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "http://127.0.0.1:8091"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "vantageFingerprint": "d15143ca108f4a3f27c08813df76234602a3a1d5d4104d966433d67cd5ab806c"
+          },
+          "properties": {
+            "autofixable": false,
+            "confidence": "confirmed",
+            "cwe": "CWE-200",
+            "evidence": "Server: VantageLab/1.0",
+            "severity": "low"
+          }
+        },
+        {
+          "ruleId": "rate_limit",
+          "level": "note",
+          "message": {
+            "text": "No rate limit observed on a public route — 6 rapid GET requests to http://127.0.0.1:8091/api/notes, all answered below 400"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "http://127.0.0.1:8091/api/notes"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "vantageFingerprint": "a6be62cbb89540735c9c436ea7add6767c4ca77a0ad3a50acf615b5f21666b98"
+          },
+          "properties": {
+            "autofixable": false,
+            "confidence": "likely",
+            "cwe": "CWE-770",
+            "evidence": "6 rapid GET requests to http://127.0.0.1:8091/api/notes, all answered below 400",
+            "severity": "low"
+          }
+        }
+      ]
+    }
+  ]
+}

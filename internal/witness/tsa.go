@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -20,16 +22,36 @@ import (
 	"github.com/digitorus/timestamp"
 )
 
-// TSAURL is the RFC 3161 authority a witness bundle is stamped by. It is a
-// single exported constant so the whole product can be pointed at another
-// authority (a local server for a demo without internet, an internal one in
-// production) without editing call sites. A bundle records the URL it used, so
-// an old bundle still says who vouched for it.
+// TSAURL is the first RFC 3161 authority Witness tries, kept under its old name
+// for compatibility. A bundle records the URL that granted its token, so an old
+// bundle still says who vouched for it.
 const TSAURL = "https://freetsa.org/tsr"
 
+// TSAURLs are the authorities Stamp tries in order; the first that grants a
+// token wins. DigiCert and Sectigo are public RFC 3161 services whose tokens
+// verify against the operating system's trust store. SENTINEL_TSA_URLS
+// (comma-separated) replaces this list, e.g. with a local server for a demo.
+var TSAURLs = []string{TSAURL, "http://timestamp.digicert.com", "http://timestamp.sectigo.com"}
+
+// tsaURLs is the authority list for this process: SENTINEL_TSA_URLS if it names
+// at least one URL, otherwise TSAURLs.
+func tsaURLs() []string {
+	var out []string
+	for _, u := range strings.Split(os.Getenv("SENTINEL_TSA_URLS"), ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			out = append(out, u)
+		}
+	}
+	if len(out) == 0 {
+		return TSAURLs
+	}
+	return out
+}
+
 const (
-	// tsaTimeout bounds one stamping round trip end to end.
-	tsaTimeout = 30 * time.Second
+	// tsaTimeout bounds one authority's round trip. Each authority gets its own
+	// budget, so a slow first one cannot starve the fallbacks.
+	tsaTimeout = 20 * time.Second
 	// tsaMaxReply is generous for a DER reply (FreeTSA's is ~8 KB) and small
 	// enough that a hostile server cannot stream forever.
 	tsaMaxReply = 256 << 10
@@ -61,6 +83,22 @@ func Stamp(ctx context.Context, b Bundle) (TSA, error) {
 	if b.Digest == "" {
 		return TSA{}, errors.New("stamp: bundle has no digest")
 	}
+	var failures []string
+	for _, endpoint := range tsaURLs() {
+		tsa, err := stampAt(ctx, endpoint, b)
+		if err == nil {
+			return tsa, nil
+		}
+		failures = append(failures, err.Error())
+	}
+	return TSA{}, fmt.Errorf("stamp: no authority granted a timestamp: %s", strings.Join(failures, "; "))
+}
+
+// stampAt asks one authority for a token. It makes a single attempt: moving on
+// to the next authority is the retry, so one outage never spends the others'
+// turns. Every failure names the URL, because the joined error from Stamp is
+// what an operator reads.
+func stampAt(ctx context.Context, endpoint string, b Bundle) (TSA, error) {
 	query, err := timestamp.CreateRequest(strings.NewReader(b.Digest), &timestamp.RequestOptions{
 		Hash: crypto.SHA256,
 		// Ask for the signing certificate in the token: verification then works
@@ -68,68 +106,48 @@ func Stamp(ctx context.Context, b Bundle) (TSA, error) {
 		Certificates: true,
 	})
 	if err != nil {
-		return TSA{}, fmt.Errorf("stamp: build request: %w", err)
+		return TSA{}, fmt.Errorf("%s: build request: %w", endpoint, err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, tsaTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, TSAURL, bytes.NewReader(query))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(query))
 	if err != nil {
-		return TSA{}, fmt.Errorf("stamp: %w", err)
+		return TSA{}, fmt.Errorf("%s: %w", endpoint, err)
 	}
 	req.Header.Set("Content-Type", "application/timestamp-query")
 	req.Header.Set("Accept", "application/timestamp-reply")
-	// FreeTSA returns transient 502s. One attempt used to be enough to persist a
-	// bundle with no token, which can never verify afterwards — the audit found
-	// exactly that. Retry a 5xx or a network error, then give up.
-	var res *http.Response
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return TSA{}, fmt.Errorf("stamp: %w", ctx.Err())
-			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
-			}
-		}
-		res, err = http.DefaultClient.Do(req)
-		if err != nil {
-			continue
-		}
-		if res.StatusCode == http.StatusOK {
-			break
-		}
-		res.Body.Close()
-		if res.StatusCode < 500 {
-			return TSA{}, fmt.Errorf("stamp: %s: %s", TSAURL, res.Status)
-		}
-		res = nil
-	}
-	if res == nil {
-		return TSA{}, fmt.Errorf("stamp: %s: unavailable after 3 attempts", TSAURL)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return TSA{}, fmt.Errorf("%s: %w", endpoint, err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return TSA{}, fmt.Errorf("%s: %s", endpoint, res.Status)
+	}
 	der, err := io.ReadAll(io.LimitReader(res.Body, tsaMaxReply+1))
 	if err != nil {
-		return TSA{}, fmt.Errorf("stamp: read reply: %w", err)
+		return TSA{}, fmt.Errorf("%s: read reply: %w", endpoint, err)
 	}
 	if int64(len(der)) > tsaMaxReply {
-		return TSA{}, fmt.Errorf("stamp: reply is larger than %d bytes", tsaMaxReply)
+		return TSA{}, fmt.Errorf("%s: reply is larger than %d bytes", endpoint, tsaMaxReply)
 	}
 
 	// ParseResponse rejects a non-granted status (anything above 0) and a reply
 	// without a timestamp token, so this also proves the status was granted.
 	ts, err := timestamp.ParseResponse(der)
 	if err != nil {
-		return TSA{}, fmt.Errorf("stamp: %s returned an unusable reply: %w", TSAURL, err)
+		return TSA{}, fmt.Errorf("%s: unusable reply: %w", endpoint, err)
 	}
 	if want := imprint(b.Digest); !bytes.Equal(ts.HashedMessage, want) {
-		return TSA{}, errors.New("stamp: the authority answered for a different digest")
+		return TSA{}, fmt.Errorf("%s: answered for a different digest", endpoint)
 	}
-	return TSA{URL: TSAURL, Token: base64.StdEncoding.EncodeToString(der)}, nil
+	return TSA{URL: endpoint, Token: base64.StdEncoding.EncodeToString(der)}, nil
 }
 
-// VerifyTSA checks a bundle's RFC 3161 token without touching the network: the
-// FreeTSA root that anchors the signature is compiled in. A token whose PKI
+// VerifyTSA checks a bundle's RFC 3161 token without touching the network. A
+// FreeTSA token is anchored by a root compiled in; a token from any other
+// authority is anchored by the operating system's trust store. A token whose PKI
 // status is anything but "granted" is rejected while parsing, before anything
 // else here runs. It reports every problem it finds rather than the first, so
 // the UI can say "the token is fine but the files changed" instead of only one
@@ -162,10 +180,62 @@ func VerifyTSA(b Bundle) (bool, []string) {
 	if want := imprint(b.Digest); !bytes.Equal(ts.HashedMessage, want) {
 		problems = append(problems, "timestamp covers a different digest than this bundle: the bundle was edited after it was stamped")
 	}
-	if err := verifyFreeTSA(ts.RawToken, ts.Time); err != nil {
+	if isFreeTSA(b.TSA.URL) {
+		if err := verifyFreeTSA(ts.RawToken, ts.Time); err != nil {
+			problems = append(problems, err.Error())
+		}
+	} else if err := verifyPublicTSA(ts.RawToken, ts.Time, b.TSA.URL); err != nil {
 		problems = append(problems, err.Error())
 	}
 	return len(problems) == 0, problems
+}
+
+// isFreeTSA reports whether a bundle's recorded authority is FreeTSA. An empty
+// URL is how bundles written before the URL was recorded look, and every one of
+// those was stamped by FreeTSA.
+func isFreeTSA(endpoint string) bool {
+	if endpoint == "" {
+		return true
+	}
+	u, err := url.Parse(endpoint)
+	return err == nil && u.Hostname() == "freetsa.org"
+}
+
+// verifyPublicTSA checks a token from a public authority (DigiCert, Sectigo) the
+// way verifyFreeTSA checks FreeTSA's: the signing chain must reach a root in the
+// operating system's trust store, as of the time the authority stamped. Nothing
+// is fetched, so this runs offline. The cost is that the machine's trust store
+// decides which authorities are believed, which is why a bundle records its URL.
+func verifyPublicTSA(der []byte, at time.Time, endpoint string) error {
+	host := endpoint
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	p7, err := pkcs7.Parse(der)
+	if err != nil {
+		return fmt.Errorf("timestamp token does not parse: %w", err)
+	}
+	if len(p7.Certificates) == 0 {
+		return fmt.Errorf("timestamp token carries no signing certificate (%s was asked to include one)", host)
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return fmt.Errorf("no system certificate store to check a %s timestamp against: %w", host, err)
+	}
+	inter := x509.NewCertPool()
+	for _, c := range p7.Certificates {
+		inter.AddCert(c)
+	}
+	err = p7.VerifyWithOpts(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: inter,
+		CurrentTime:   at,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
+	})
+	if err != nil {
+		return fmt.Errorf("timestamp is not signed by a trusted timestamp authority: %w", err)
+	}
+	return nil
 }
 
 // verifyFreeTSA checks the token's signature and that the signing certificate

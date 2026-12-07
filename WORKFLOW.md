@@ -31,6 +31,11 @@ Start here. This file says **who does what, in which order, and where our work m
 | Carbon | Hardening + measurement | Lead |
 | Nucleus | Server (licenses, Nightscope, hosted Perimeter) | Lead creates it; teammate adds license endpoint |
 
+The attacking agents are the **Red Team**: the Vantage screen reads "Red Team", its modes read
+Recon (standard) / Exploit (deep) / Breach (intrusive), and the agents read Scout, Profiler,
+Prober, Cartographer, Exploiter, Judge. That is display only — every wire value stays
+`standard|deep|intrusive`, `deep:true`, `intrusive:true`, and `agent:"recon|surface|…"`.
+
 The bundle is **Sentinel Vantage**. Its screens are grouped into two features: **Sentinel** defends
 (Dragnet, Perimeter, Tripwire, Maze, Witness, Lineup, Nightscope, Carbon) and **Vantage** attacks
 (one screen, Attack simulation). They share the app list, the store and the AI settings, and no
@@ -152,11 +157,14 @@ POST   /api/witness/snapshot { appId }    -> witness view (hashes, digest, TSA/R
 GET    /api/witness/bundles?appId=        -> [ witness view ]
 GET    /api/witness/bundle?appId=&bundleId= -> <app>.witness.json
 POST   /api/witness/verify { appId, bundleId } -> { ok, digest, tsa, rekor, problems?, changed? }
-POST   /api/maze/draft { appId }          -> { bundle, problems[] }
+POST   /api/maze/draft { appId }          -> { bundle, problems[] } (no Tripwire canaries → no decoys; SENTINEL_MAZE_CONTACT sets the honest-file contact)
 POST   /api/maze/approve { appId }        -> { bundle, problems[], approved } (signs it)
 GET    /api/maze/bundle?appId=            -> signed bundle (404 before approval)
-GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests } (relayed from
-                                             Perimeter's /sessions absorbed; 502 when Perimeter is down)
+GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests, agentSessions,
+                                             humanSessions, absorbedRequests, tarpitSeconds } (relayed from
+                                             Perimeter's /sessions; 502 when Perimeter is down). The first
+                                             three are kept for compatibility: agentRequests and humanRequests
+                                             count sessions; the four added fields are additive
 GET    /api/tripwire/canaries?appId=      -> [ canary ]
 POST   /api/tripwire/generate { appId, regenerate? } -> [ canary ]  (a plain call keeps an app's
                                              existing active set; {regenerate:true} retires it and
@@ -174,6 +182,9 @@ POST   /api/tripwire/decode { appId?, text } -> { hits:[{canary,kind,mark?,where
 GET    /api/license                      -> { plan, email?, expires?, active, unlocked[], locked[] }
 POST   /api/license { token }             -> same; 422 on expired/tampered/malformed
 DELETE /api/license                      -> same, Free
+// Gated: POST /api/lineup/run (lineup), POST /api/nightscope/run (nightscope) → 402 { error,
+// feature, plan } without an unlocking licence; the CLIs exit 3.
+// Nucleus POST /license needs `Authorization: Bearer $NUCLEUS_ADMIN_TOKEN` (503 when unset).
 // app = { id, name, kind:"web|desktop", root?, url?, created }
 // canary = { value, kind:"function|field|endpoint|sku", where, created }
 //   value is shaped like the app's own naming (a function name, a field, a route, a SKU code); where is the
@@ -383,8 +394,192 @@ POST /api/vantage/fix/apply   { appId, runId, branch? } -> vantageFixResult
 // with the URL that remains. A create answer with no id of its own is reported, never
 // guessed at: only an exact "id"/"<singular>Id" on the target's own origin is emptied.
 // At most two records per run. Budget: 320 requests.
+// Finding lifetime (migration 0012). A report is a snapshot; vantage_findings is the
+// lifetime. Fingerprint = SHA-256(category | title | normalized surface), where the
+// surface drops a loopback port, a line number, query values, a trailing slash and
+// host case — so the same weakness keeps one row across runs.
+GET  /api/vantage/findings?appId=&status=     -> [ vantageFinding ]   (400 unknown status;
+                                                 status open = open + acknowledged)
+PATCH /api/vantage/findings/{id} { appId, status } -> vantageFinding  (status one of
+                                                 open|acknowledged|fixed|false_positive;
+                                                 400 bad status, 404 other app or no row)
+// vantageStatus also carries diff? = { new, open, fixed, reopened } once the run ends.
+// Each finding in a report carries fingerprint and status once reconciled.
+// vantageFinding = { id, appId, fingerprint, severity, category, title, evidence, location,
+//   surface:"url|file", depth:0|1|2, confidence, autofix, status, firstSeen, lastSeen,
+//   firstRun, lastRun, resolved?, reopened? }
+// A run only retires what it could have observed: surface must match, and the finding's
+// depth (0 standard, 1 deep, 2 intrusive) must be at or below the run's mode. Depth is
+// stamped by the stage that produced the finding, not by its category (the boolean-SQL
+// probe is deep and reports CatInjection). A false positive is never overturned by a
+// scan; an acknowledged row is retired once a run proves the weakness gone. A reopened
+// row keeps its resolved time.
+// Session (migration-free; values live in the OS keyring, or a 0600 file when
+// this machine has no usable keyring). The vault holds the credential the
+// simulation sends, and NO route ever returns a value: GET answers hasAuth and
+// the header, never the secret.
+GET    /api/vantage/auth                        -> { available, backend:"keyring|file", entries[]? , reason? }
+GET    /api/vantage/auth/{appId}                -> { hasAuth, slots:[{appId,slot,header,created,updatedAt}], backend? }
+PUT    /api/vantage/auth/{appId} { slot:"cookie|bearer", header?, value } -> vantageAuthMeta
+                                                (400: slot/header mismatch, unknown slot, bad id;
+                                                 503: no vault on this machine; empty value = delete)
+DELETE /api/vantage/auth/{appId}[?slot=]        -> 204 (404: nothing stored)
+// Posture — the one answer, built from what the features already recorded. It
+// reads the store and never probes, so it is safe on page load.
+GET /api/posture                    -> [ postSnapshot ]   (every app)
+GET /api/posture/{appId}            -> postSnapshot
+GET /api/posture/{appId}/timeline?limit= -> [ postEvent ]  (limit default 30, max 200)
+// postSnapshot = { appId, appName, exposure, defense, inputs, pressure?, taken }
+//   exposure: the last Red Team run's own score, less the source leaks Dragnet
+//     found (critical 18, high 10, medium 4, low 1). nil when nothing measured:
+//     "not measured" and "perfect" are different answers.
+//   defense: 100 less what a gateway let through unchecked (1 point per 10, capped
+//     at 30). nil when no gateway traffic, canary hit or clone exists yet.
+//   One number would have to weigh exposure against defense, and the weight would
+//   be a guess; two numbers, each citing its inputs, is the answer a person acts on.
+//   inputs is the arithmetic: attack, openFindings, leaks, canaries, canariesSeen,
+//   clones, gatewayEvents, gatewayBlocked.
+// postEvent = { at, kind:"attack|leak|clone|canary|gateway|witness", detail, bad?, good? }
+// Browser discovery (opt-in): POST /api/vantage/run gains browser:true, and the
+// CLI gains --browser. The target is loaded in headless Chromium, the same-origin
+// requests its own code makes are added to the endpoint map the probe and deep
+// stages test, and links only the rendered page shows are recorded. Bounded at
+// 25 s and 40 requests; no browser, or a page that never loads, is a note on the
+// report, never a failed run. SENTINEL_CHROMIUM overrides the binary.
+// Ownership (migration 0013). A public address must prove it is the operator's
+// before a run touches it: SENTINEL_VANTAGE_ALLOW_REMOTE=1 says this install may
+// test remote targets at all, and the token says this operator owns this one.
+// Loopback and private addresses need no proof: reaching them already means
+// being on that machine or network.
+POST /api/vantage/ownership/{appId}          -> ownershipView  (mints the token if none; idempotent)
+GET  /api/vantage/ownership/{appId}          -> ownershipView  (verifies; never mints)
+// ownershipView = { appId, token?, filePath, fileBody?, dnsName?, dnsValue?, verified, reason?, needsProof }
+// The proof is read at GET /.well-known/sentinel-vantage.txt (the token on a line
+// of its own) or a TXT record at _sentinel-vantage.<host>. A redirect or a
+// substring of a longer word is not a proof. A run against a public app with no
+// proof is a 403 that names the token and both places to publish it.
+// The report is a file the operator can send: one self-contained HTML document,
+// no script, no external asset, so it survives a mail attachment and opens on a
+// machine that has never heard of Sentinel. Everything from the target is
+// escaped; the evidence is quoted as it came back.
+GET /api/vantage/report?appId=&runId=  -> text/html (attachment; filename vantage-<app>-<date>.html)
+                                         404: unknown run, or a run still going
+// Verify after fix: one route that re-runs the checks and answers whether a fix
+// holds. It runs as deep as the deepest finding it is checking, is read-only,
+// and needs a live URL (a fixed source folder proves nothing until it is served).
+POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
+                                                (409: no open finding / app has no URL;
+                                                 400: a fingerprint this app never proved, or a
+                                                 public target without consent; 404: unknown app)
+// verifyResult = { runId, target, mode, requests, duration, summary,
+//                  verdicts:[{ fingerprint, title, verdict:"closed|still_open|error", detail? }] }
+// Each verdict is also stored on the finding row (verdict + verifiedAt), so the
+// screen can mark a fix proven and the history keeps when it was proven. A
+// verification of nothing closed says so; it never answers "closed" for a
+// finding the run could not have produced.
+// A run reads the app's stored credential automatically; a refused credential
+// (401/403 on the target root) sets report.sessionRejected and adds a note, so
+// the report never implies it tested an authenticated app it could not enter.
+// Deleting an app drops its credentials. SENTINEL_VAULT_DIR overrides where the
+// vault and its index live (tests use it; the default is next to the database).
 // CLI: sentinel-vantage vantage run --app <id|name> [--ai] [--consent] [--deep] [--intrusive] [--json]
 //      sentinel-vantage vantage run --app <id|name> --fix-all [--branch]
+//      sentinel-vantage vantage run --app <id|name> --fail-on <none|low|medium|high|critical>
+//        [--baseline <file>] [--write-baseline <file>] [--sarif <file|->]
+// Exit codes for the CLI: 0 nothing at or above the threshold, 1 something is, 2 usage or
+// runtime failure. --fail-on none (default) never judges. A baseline is keyed on the
+// fingerprint, so a rerun on another port or after a line moved is still accepted.
+// --write-baseline records the run and exits 0. --sarif writes SARIF 2.1.0 with the
+// fingerprint as a partialFingerprint and "baseline":"accepted" on accepted results.
+```
+
+```jsonc
+// Sentinel MCP (stdio) — `sentinel-vantage mcp`. Register once in Claude Code:
+//   claude mcp add sentinel -- sentinel-vantage mcp
+// JSON-RPC 2.0 over stdin/stdout, one message per line. Stdout carries protocol only;
+// diagnostics go to stderr. Reads use the same store and routes as the screens. scan
+// stores a report exactly as the Dragnet screen does. apply_fix is the only tool that
+// changes a folder: it does so only with "dryRun": false, only under a --write folder.
+// Tools (each answers structuredContent and a JSON text copy, both redacted):
+//   status        { appId? }                  -> { apps[], posture } or { app, posture }
+//   scan          { appId, live? }            -> { dragnet:{score,findings}, redteam?:{runId,status,score,findings} }
+//                 ai is always false: no source leaves the machine. live:true with a URL runs
+//                 a Red Team attack and waits up to 300 s.
+//   list_findings { appId, source?:"all|dragnet|redteam", minSeverity? } -> { appId, findings:[row] }
+//                 row = { key, source, severity, category, title, location, autofix }
+//   get_fix_plan  { appId, maxItems? (default 10, cap 25) } -> sentinel.fixplan/v1 plan
+//                 each item's status is open | applied | verified | needs_human
+//   add_app       { name, root?, url?, kind? } -> { app, created }
+//                 root must be an absolute existing folder. kind defaults to desktop for a folder and
+//                 web for a url (the store's own default). An app already on the same root is returned
+//                 with created:false, not duplicated. Stores the app only; changes no file.
+//   protect       { appId, upstream } -> { itemId:"P-perimeter", kind:"wire_gateway", diff, files, diffHash, selfCheck, run }
+//                 a preview of sentinel/perimeter.yaml that fronts upstream (http or https with a host).
+//                 selfCheck = { loads, upstream, mazePinned, vouchGate } from LoadConfig on the generated
+//                 bytes. run = "sentinel-perimeter serve -config sentinel/perimeter.yaml" (the agent runs it).
+//                 Changes nothing. An existing sentinel/perimeter.yaml with other content is no_autofix.
+//                 protect writes coverage_per_hour: 600 (bare installs stay 0).
+//   measure       { appId } -> { numbers:[{name,value,unit?,source,at}], missing:[string] }
+//                 only stored or live-read values: dragnet.score and dragnet.findings (last scan, at =
+//                 its time), redteam.score and redteam.findings (last run), tripwire.canaries, fixes.applied,
+//                 fixes.verified, fixes.needs_human (the ledger), and perimeter.* from the gateway's
+//                 /sessions (one gateway for all apps, live). A source with nothing stored is named in
+//                 missing (for example "dragnet: never scanned", "perimeter: not running"), never a number.
+//   preview_fix   { appId, itemId, upstream? }  -> { itemId, kind, diff, files, diffHash, selfCheck, followups? }
+//                 upstream is required for P-perimeter (bad_request without it).
+//                 selfCheck = { closed, findingsBefore, findingsAfter } from a scan of a scratch
+//                 copy of the folder, or { error }. D-, H-build and T-canaries items. Changes nothing.
+//                 A move_to_server fix (logic in client code) skips the scratch scan: selfCheck is
+//                 { partial:true, followups:n } and followups[] lists the call sites to switch by hand.
+//   harden_build  { appId }  -> { itemId:"H-build", kind, diff, files, diffHash, selfCheck }
+//                 the Vite config at the root: sourcemap off, console and debugger dropped from the
+//                 production bundle. selfCheck = { closed } from a scratch copy. Changes nothing.
+//   plant_canaries { appId } -> { itemId:"T-canaries", kind, diff, files, diffHash, selfCheck }
+//                 stores the app's Tripwire canary set if it has none (an existing set is kept), then
+//                 previews planting it. selfCheck = { closed, marksDecoded, marks } from a copy.
+//                 apply_fix with the diffHash writes it; the marks never reach the audit file.
+//   apply_fix     { appId, itemId, diffHash, upstream? (P-perimeter), dryRun?=true, branch?=true }  (write)
+//                 dry run -> { applied:false, dryRun:true, diffHash, files }
+//                 applied -> { applied:true, branch?, from?, files, next, note? }  next is "verify_fix",
+//                 or "git switch <branch> (or merge it), then verify_fix" when branch:true
+//                 branch:true commits on sentinel/fix-<finding id> and leaves the folder on its
+//                 branch: check it out or merge it before verify_fix. branch:false writes in place.
+//                 Refusals, in this order: not_found, no_folder, read_only (no --write root),
+//                 needs_human, no_autofix, stale_diff (hash recomputed here), already_applied,
+//                 conflict (git or patch refused the write).
+//   verify_fix    { appId, itemId, upstream? (P-perimeter) } -> { itemId, verdict: closed|still_open, detail, verifyCount, status }
+//                 P-perimeter: closed when sentinel/perimeter.yaml loads and fronts that upstream; else still_open.
+//                 D-: a fresh Dragnet scan. R-: the live verification (app needs a URL: no_url).
+//                 A D- item that was never in a scan and never applied is not_found.
+//                 verdict pending_checkout { branch, detail, status }: the fix branch is not in HEAD yet; no verdict recorded.
+//                 verdict cannot_verify { detail, verifyCount, status }: a logic item whose root has no client entry (index.html with a module script), so reachability cannot be proven; never closed, no verdict recorded.
+// Ledger: migration 0015 table mcp_fix_ledger, UNIQUE (app_id, item_id, diff_hash). One diff is
+// applied to one item once. Verdicts are counted on the newest row. needs_human is two
+// still_open verdicts in a row, or two different diffs applied to one item.
+// Audit: every call appends one JSON line {ts,tool,appId,itemId,diffHash,dryRun,ok,error} to
+// $SENTINEL_MCP_AUDIT or ~/.local/share/sentinel/mcp-audit.jsonl (directory 0700, file 0600).
+// No diffs, file bodies or values are written.
+// Resources: sentinel://apps (JSON list of apps), sentinel://audit (last 50 lines of
+// $SENTINEL_MCP_AUDIT or ~/.local/share/sentinel/mcp-audit.jsonl; "" when absent).
+// Errors: a tool failure is a result with isError:true and structuredContent
+//   { error: not_found|invalid_input|conflict|unreachable|internal|budget_spent|no_folder|
+//     read_only|needs_human|stale_diff|already_applied|no_autofix|no_url, message }.
+//   bad_request (protect, add_app, P-perimeter without a valid upstream or root) is also returned.
+//   Protocol errors: -32700 parse, -32601 unknown method, -32602 bad params or unknown tool.
+// Budget per session: 200 tool calls, 20 real writes (a call with "dryRun": false).
+// Item ids are stable across scans of the same tree:
+//   D-<12 hex>  Dragnet item: SHA-256 of category|file+url|evidence, first 12 hex chars.
+//   R-<12 hex>  Red Team item: the first 12 hex chars of the finding's fingerprint.
+//   H-build     the hardened Vite build (harden_build); T-canaries the Tripwire plant (plant_canaries);
+//   P-perimeter the Perimeter gateway config (protect, which needs upstream on every call that names it).
+// fixplan/v1 is extended additively. Patch.shape gains (for Dragnet categories):
+//   move_secret_server_side (secret), disable_sourcemaps (sourcemap), strip_debug
+//   (debug_artifact), move_logic_server_side (logic_in_client, prompt_leak),
+//   wire_gateway (endpoint_map). Red Team shapes: config_change (headers|cookies|cors|
+//   tls|methods), add_authz_check (authz), parameterize_query (injection),
+//   encode_output (stored_xss), refactor (anything else).
+// Risk is always { level:"unknown", breakingChange:false }: the change risk is not
+// measured. Verification is always { tool:"verify_fix", expected:"closed" }.
 ```
 
 ```go
@@ -426,13 +621,24 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
   "location": { "url": "...", "file": "...", "line": 42 },
   "evidence": "short excerpt (redacted)", "why": "what a copier gets",
   "fix": "concrete step", "autofix": true }
+// fix.kind: sourcemap|secret_env|secret_proxy|debug_strip|move_to_server|build_harden. build_harden
+// is HardenBuild (harden_build), not Suggest. secret_proxy moves a client-side provider key
+// behind server/sentinel-proxy-<provider>.mjs; anything it refuses falls back to secret_env.
+// move_to_server moves a client module's exported functions behind server/sentinel-logic-<slug>.mjs
+// (127.0.0.1, allowlisted names, 64 KiB body) and writes a typed <base>.remote shim beside it.
+// Helpers with no business rules stay in the browser: they are copied verbatim into the shim, synchronous.
+// move_to_server is never offered for a module that uses browser-only APIs (localStorage, window, document, ...).
+// A fix may carry followups[] ("<file>:<line> imports {...} from '<spec>' ..."): the call sites the
+// caller must switch to the shim by hand; Sentinel never rewrites them. verify_fix on a logic finding
+// is proven by the code, not a re-scan: closed when no non-type import chain from a client entry
+// reaches the module and its numeric constants are gone from dist/.
 ```
 
 ```jsonc
 // Perimeter admin API — :7701, loopback only (Vantage reaches it via the core proxy above)
 GET  /healthz                    -> 200 "ok"
 GET  /events                     -> SSE (see Perimeter event below)
-GET  /sessions                   -> { absorbed, blocked, sessions:[ session ] }
+GET  /sessions                   -> { absorbed, blocked, tarpit_seconds, sessions:[ session ] }
 POST /sessions/{id}/reset[?scope=ip] -> 204 (404: unknown/expired session; 400: unknown scope);
 //   clears level, signals, records and window. scope=ip also clears the session's address
 //   state (its record set, cookie-less counters and record pin). Without a scope the session
@@ -443,10 +649,12 @@ GET  /config                     -> config
 PUT  /config { thresholds?, ladder? } -> config
 // session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
 //             history, features,
-//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"] }
+//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"|"coverage"] }
 // records = distinct data records received (canonical JSON hashes); "budget" = session record
-//           budget crossed, "ip_budget" = the address's daily record budget is spent
+//           budget crossed, "ip_budget" = the address's daily record budget is spent,
+//           "coverage" = a heavy reader's page was withheld by the rolling-hour coverage budget
 // absorbed = requests absorbed by Maze/tarpit; blocked = shield refusals since start (cumulative)
+// tarpit_seconds = total time tarpitted requests were actually held (to 0.1 s; a cancelled hold counts once)
 
 // Perimeter beacon — served by Perimeter itself, never proxied, never scored
 GET  /__snt/b.js                 -> JS: POST /__snt/b { webdriver, headlessUA, outerZero, cdp, n }
@@ -468,6 +676,8 @@ POST /__snt/b   { webdriver, headlessUA, outerZero, cdp, n } -> 204
 
 ```yaml
 # perimeter.yaml — the shield and budget blocks (both optional; defaults apply)
+# maze_bundle: "" → newest verifying bundle in ~/.local/share/sentinel/maze (PERIMETER_APP picks the app), else honest notices only; never the stub.
+# a leading ~/ in maze_bundle, vouch_pub, tripwire.ledger expands to the home dir
 trusted_proxies: []              # CIDRs of proxies whose X-Forwarded-For is believed; when the
                                  #   peer is trusted, the client is the rightmost untrusted hop
 shield:
@@ -475,11 +685,12 @@ shield:
   limits: [{ path: "/api/materials", param: "pageSize", max: 24 }]  # per-param numeric cap (UI never asks more)
   max_body_bytes: 65536          # 64 KiB; larger bodies are refused (413)
   writes_per_minute: 20          # POST/PUT/PATCH/DELETE per session (3x that per address)
-# The verified-client tier (T6). A token is "vch1.<payload>.<sig>", Ed25519 over the
-# payload with an "exp" claim; it is set as the snt_vouch cookie. Only the export
+# The verified-client tier (T6). A token is "vch1.<payload>.<sig>", Ed25519 over "vch1.<payload>"
+# only, with an "exp" claim; it is set as the snt_vouch cookie. Only the export
 # endpoint below requires it — every other path, the rest of /api included, is untouched.
 # An absent public key disables the gate (logged) rather than locking users out.
 vouch_pub: ~/.local/share/sentinel/vouch.pub.pem   # PERIMETER_VOUCH_PUB overrides it
+vouch_exports_per_token: 2       # exports one verified token session may make per 15 min; then 429
 
 budget:
   cookieless_per_10m: 30         # cookie-less page/API requests one IP may make per 10 min
@@ -489,6 +700,9 @@ budget:
   records_per_ip_day: 800        # distinct records across an IP's sessions per rolling 24 h;
                                  #   the page that would cross it is withheld and the address is
                                  #   pinned L3 for data ("ip_budget") until the window clears
+  heavy_reader_records: 50       # distinct records a session needs before it is a heavy reader (0 = 50)
+  coverage_per_hour: 0           # 0 = off. Records all heavy readers together may receive per rolling
+                                 #   hour; past it a heavy reader's page with a new record is withheld ("coverage")
 
 # Tripwire's watermark ledger. Every session's JSON record key order (record objects of >= 6
 # keys only), and every decoy row's 8-character [A-Z2-7] mark, is appended to this JSONL file
@@ -523,8 +737,11 @@ tripwire:
 { "v": 1, "subject": { "kind": "folder|url", "name": "tradequote",
     "files": [{ "path": "...", "sha256": "..." }], "screenshots": [{ "name": "...", "sha256": "..." }] },
   "canaries": ["<function canary>", "<sku canary>"],
-  "created": "...", "digest": "sha256 of RFC 8785 canonical subject+canaries",
+  "created": "...", "digest": "sha256 of canonical (sorted keys, Go JSON; not RFC 8785) subject+canaries",
   "tsa": { "url": "https://freetsa.org/tsr", "token": "base64" },
+  // tsa.url is FreeTSA, DigiCert (http://timestamp.digicert.com) or Sectigo (http://timestamp.sectigo.com):
+  // the first authority that grants a token is recorded; SENTINEL_TSA_URLS overrides the list.
+  // A FreeTSA token verifies against the embedded root; any other against the OS trust store. Both offline.
   "rekor": { "uuid": "...", "logIndex": 0, "inclusionProof": {} } }
 ```
 

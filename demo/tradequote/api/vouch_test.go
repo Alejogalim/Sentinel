@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/Alejogalim/sentinel/internal/vouch"
 )
@@ -242,6 +245,7 @@ func TestVouchStatusNeverTrustsCookieText(t *testing.T) {
 }
 
 func TestRegisterBeginValidation(t *testing.T) {
+	t.Setenv("TRADEQUOTE_VOUCH_INVITES", "ada")
 	s := newTestServer(t)
 	h := newMux(s)
 
@@ -273,6 +277,7 @@ func TestRegisterBeginValidation(t *testing.T) {
 }
 
 func TestRegisterBeginReturnsBrowserOptions(t *testing.T) {
+	t.Setenv("TRADEQUOTE_VOUCH_INVITES", "ada")
 	s := newTestServer(t)
 	h := newMux(s)
 
@@ -325,6 +330,68 @@ func TestRegisterBeginReturnsBrowserOptions(t *testing.T) {
 	}
 	if out2.SessionID == out.SessionID {
 		t.Fatal("two registration ceremonies share a sessionId")
+	}
+}
+
+// Enrolment is invite-only: TRADEQUOTE_VOUCH_INVITES names who may enrol, and an
+// unset or empty list admits nobody.
+func TestRegisterNeedsInvite(t *testing.T) {
+	s := newTestServer(t)
+	h := newMux(s)
+
+	t.Setenv("TRADEQUOTE_VOUCH_INVITES", "")
+	if err := os.Unsetenv("TRADEQUOTE_VOUCH_INVITES"); err != nil {
+		t.Fatal(err)
+	}
+	w := do(t, h, http.MethodPost, "/api/vouch/register/begin", map[string]any{"name": "alice"})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("no invite list: register/begin = %d, want 403: %s", w.Code, w.Body.String())
+	}
+	if msg := decodeError(t, w); msg != "enrolment is by invitation" {
+		t.Fatalf("error %q, want the invitation sentence", msg)
+	}
+
+	t.Setenv("TRADEQUOTE_VOUCH_INVITES", "alice")
+	if w := do(t, h, http.MethodPost, "/api/vouch/register/begin", map[string]any{"name": "alice"}); w.Code != http.StatusOK {
+		t.Fatalf("invited alice: register/begin = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if w := do(t, h, http.MethodPost, "/api/vouch/register/begin", map[string]any{"name": "bob"}); w.Code != http.StatusForbidden {
+		t.Fatalf("uninvited bob: register/begin = %d, want 403", w.Code)
+	}
+}
+
+// A name that already has a passkey belongs to its holder: a stranger cannot
+// re-enrol it, while a valid cookie for that same name may.
+func TestRegisterRefusesEnrolledName(t *testing.T) {
+	t.Setenv("TRADEQUOTE_VOUCH_INVITES", "alice")
+	s := newTestServer(t)
+	h := newMux(s)
+
+	s.vouch.mu.Lock()
+	s.vouch.users["alice"] = &vouchUser{
+		name:  "alice",
+		id:    []byte("handle-alice-0001"),
+		creds: []webauthn.Credential{{ID: []byte("cred-alice-0001")}},
+	}
+	s.vouch.mu.Unlock()
+
+	body := map[string]any{"name": "alice"}
+	w := do(t, h, http.MethodPost, "/api/vouch/register/begin", body)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("enrolled name without cookie = %d, want 409: %s", w.Code, w.Body.String())
+	}
+	if msg := decodeError(t, w); msg != "this name already has a passkey" {
+		t.Fatalf("error %q, want the existing-passkey sentence", msg)
+	}
+
+	bob := &http.Cookie{Name: vouchCookieName, Value: signVouchToken(t, "bob", time.Now().Add(10*time.Minute))}
+	if w := do(t, h, http.MethodPost, "/api/vouch/register/begin", body, bob); w.Code != http.StatusConflict {
+		t.Fatalf("enrolled name with another user's cookie = %d, want 409", w.Code)
+	}
+
+	alice := &http.Cookie{Name: vouchCookieName, Value: signVouchToken(t, "alice", time.Now().Add(10*time.Minute))}
+	if w := do(t, h, http.MethodPost, "/api/vouch/register/begin", body, alice); w.Code != http.StatusOK {
+		t.Fatalf("enrolled name with its own cookie = %d, want 200: %s", w.Code, w.Body.String())
 	}
 }
 
