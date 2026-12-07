@@ -74,9 +74,9 @@ Salen solo de las líneas `MEASURE:` de los tests y de la corrida real del demo.
 2. **05:** `verify_fix` responde `pending_checkout` y no registra veredicto mientras la rama del fix no esté en HEAD. Sin esto, un agente bien portado caía en `needs_human`.
 3. **06:** se mantiene el proxy primero para las claves de JS en el cliente. Se actualizaron 2 tests viejos de StudyForge de `secret_env` a `secret_proxy`. `secret_env` sigue para Go y para código de servidor.
 4. **07:** las reglas de negocio van al servidor y los helpers se quedan en el navegador. `TestFixNoFixForHumanFindings` ahora espera exactamente un `move_to_server`. Si no hay entrada de cliente, la respuesta es `cannot_verify`, nunca `closed`.
+5. **08:** se partió en A (Perimeter y medición) y B (MCP). Se añadió `add_app`, porque sin él un agente no puede registrar el repo donde trabaja. También se añadieron el demo, `docs/mcp.md`, el rechazo de credenciales en el upstream y la expansión de `~/`.
 6. **10 (extra):** `move_to_server` nunca se ofrece para un módulo que usa APIs del navegador (`localStorage`, `document`, `window`, ...), porque un servidor no puede ejecutarlo. El hallazgo sigue en el informe para que lo vea una persona.
 7. **Fusión de `lead/red-team`:** sin conflictos. Su commit `14b8a0e` borró `cmd/sentinel-vantage/frontend/dist/.gitkeep`, así que **una copia limpia de `lead/red-team` ya no compila** (`pattern all:frontend/dist: no matching files found`). En esta rama conservé el `.gitkeep`. Conviene restaurarlo también en `lead/red-team`.
-5. **08:** se partió en A (Perimeter y medición) y B (MCP). Se añadió `add_app`, porque sin él un agente no puede registrar el repo donde trabaja. También se añadieron el demo, `docs/mcp.md`, el rechazo de credenciales en el upstream y la expansión de `~/`.
 
 ## Fallas conocidas (no son de este trabajo)
 
