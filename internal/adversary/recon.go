@@ -85,6 +85,11 @@ type sim struct {
 	// runMarker is this run's short unique tag, used in every record the run
 	// creates so it can find and clean up its own writes.
 	runMarker string
+	// queue is the lead queue the run drained, when it ran as a team.
+	queue leadQueue
+	// leadRows is every lead the run filed, as it closed. The report carries it
+	// so a reader can see which hypotheses were tested and which ran out of room.
+	leadRows []LeadRow
 	// pendingEvidence is proof waiting for its finding's fingerprint, which is
 	// assigned after dedupe. The pointer is why nothing has to be looked up by
 	// title, which would break the moment two titles are similar.
@@ -619,6 +624,20 @@ func (s *sim) recon(ctx context.Context) {
 			pages+1, len(scripts), s.endpointCount(), len(s.robots)), 0)
 	if found > 0 {
 		s.note(fmt.Sprintf("recon: scripts named %d additional API route(s)", found))
+	}
+	// Every route discovery recorded is coverage: the report has to be able to
+	// say the run knew about six routes, not just that it found two findings.
+	for route, params := range s.endpoints {
+		detail := route
+		if len(params) > 0 {
+			names := make([]string, 0, len(params))
+			for p := range params {
+				names = append(names, p)
+			}
+			sort.Strings(names)
+			detail = route + " ?" + strings.Join(names, "&")
+		}
+		s.coverage = append(s.coverage, CoverageItem{Kind: "route", State: "reached", Detail: detail})
 	}
 }
 

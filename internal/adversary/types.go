@@ -184,6 +184,46 @@ type Report struct {
 	Summary string   `json:"summary"`
 	Model   string   `json:"model,omitempty"`
 	Notes   []string `json:"notes,omitempty"`
+	// Leads is every hypothesis the run filed, with its owner, its terminal
+	// state and the reason it closed. A report that says only "we tested
+	// authorization" hides that half the queue ran out of budget; this says
+	// which half.
+	Leads []LeadRow `json:"leads,omitempty"`
+	// Coverage is what the run reached, exercised and skipped, so a clean report
+	// can be told apart from a run that never got inside.
+	Coverage []CoverageRow `json:"coverage,omitempty"`
+	// Ledger is what each operator spent, against the reserve the Verifier kept.
+	Ledger []LedgerRow `json:"ledger,omitempty"`
+}
+
+// LeadRow is one lead as the report and the screen read it.
+type LeadRow struct {
+	ID       int64  `json:"id"`
+	Operator string `json:"operator"`
+	Class    string `json:"class"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// CoverageRow is one line of the coverage ledger.
+type CoverageRow struct {
+	Kind   string `json:"kind"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// LedgerRow is one operator's spend.
+type LedgerRow struct {
+	Operator string  `json:"operator"`
+	Spent    int     `json:"spent"`
+	Cap      int     `json:"cap"`
+	Share    float64 `json:"share"`
+}
+
+// LeadRowOf turns a dispatched lead into its report row.
+func LeadRowOf(l QueuedLead, status, reason string) LeadRow {
+	return LeadRow{ID: l.ID, Operator: l.Operator, Class: l.Class, Title: l.Title, Status: status, Reason: reason}
 }
 
 // Auth is the credential a run sends, when the app behind a login has to be

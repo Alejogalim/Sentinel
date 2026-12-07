@@ -1171,3 +1171,108 @@ func diffBodies(a, b []byte, payloads ...string) bool {
 	}
 	return len(short) > 40 && !strings.Contains(long, short)
 }
+
+// The exploitation leads.
+//
+// deep() was one call in the pipeline and one lead in the queue, which made it
+// two things at once: the setup every exploitation check needs (the catch-all
+// signature, the sampled API documents) and the checks themselves. Split this
+// way, each check owns a lead, a budget line and a result, so the report can say
+// which hypothesis came back empty instead of crediting a batch.
+
+// leadPrepare is the shared setup the exploitation checks read: what the app
+// answers to a path it has never seen, and what its API documents say.
+func (s *sim) leadPrepare(ctx context.Context) {
+	if s.base == nil {
+		return
+	}
+	if s.fallbackBody == nil && len(s.pageBodies) > 0 {
+		s.probeFallback(ctx)
+	}
+	if len(s.samples) == 0 {
+		s.sampleAPIs(ctx)
+	}
+}
+
+func (s *sim) leadForcedBrowsing(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	if s.fallbackBody == nil {
+		s.probeFallback(ctx)
+	}
+	s.checkForcedBrowsing(ctx)
+}
+
+func (s *sim) leadObjectEnumeration(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkIDOR(ctx)
+}
+
+func (s *sim) leadSSRF(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkSSRF(ctx)
+}
+
+func (s *sim) leadBlindSQL(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkBlindSQLi(ctx)
+}
+
+func (s *sim) leadHostHeader(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkHostHeader(ctx)
+}
+
+func (s *sim) leadCRLF(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkCRLF(ctx)
+}
+
+func (s *sim) leadJWT(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkJWT()
+}
+
+func (s *sim) leadGraphQL(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkGraphQL(ctx)
+}
+
+func (s *sim) leadCSRF(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkCSRF()
+}
+
+func (s *sim) leadOpenAPI(ctx context.Context) {
+	s.leadPrepare(ctx)
+	if s.base == nil {
+		return
+	}
+	s.checkOpenAPI(ctx)
+}

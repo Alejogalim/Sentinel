@@ -46,25 +46,32 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	}
 
 	if strings.TrimSpace(t.URL) != "" {
+		// Recon and the browser are discovery, not hypotheses: they decide what
+		// the queue can test, so they run before it opens.
 		s.recon(ctx)
 		if opts.Browser {
 			s.browser(ctx)
 		}
-		s.surface(ctx)
-		s.probe(ctx)
-		// The authenticated half: identities first, then the matrix that needs
-		// them. Both are bounded and both close their own budget line.
-		s.flow(ctx)
-		s.cartographer(ctx)
 
 		if opts.Deep || opts.Intrusive {
 			s.depth = 1
-			s.deep(ctx)
 		}
 		if opts.Intrusive {
 			s.depth = 2
+		}
+
+		// Identities before the queue, because whether one exists is what makes
+		// the authz lead worth filing at all. The check still runs inside the
+		// queue's loop, so it owns a lead, a budget line and a terminal state.
+		s.flow(ctx)
+
+		if opts.Intrusive {
 			s.breach(ctx)
 		}
+
+		// Everything else is dispatched from the queue: priority order, one owner
+		// per lead, and every lead closes.
+		s.queueRun(ctx, nil)
 	} else {
 		s.step("recon", "Source-only target",
 			"No URL was given, so there is no live surface to probe; the static agent reads the folder instead.", 0)
@@ -113,6 +120,16 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	rep.Steps = append([]Step{}, s.steps...)
 	rep.Notes = append([]string{}, s.notes...)
 	rep.Score = score(s.findings)
+	rep.Leads = s.leadRows
+	for _, c := range s.coverage {
+		rep.Coverage = append(rep.Coverage, CoverageRow{Kind: c.Kind, State: c.State, Detail: c.Detail})
+	}
+	if s.ledger != nil {
+		rows, _ := s.ledger.Report()
+		for _, lr := range rows {
+			rep.Ledger = append(rep.Ledger, LedgerRow{Operator: lr.Operator, Spent: lr.Spent, Cap: lr.Cap, Share: lr.Share})
+		}
+	}
 	rep.Summary = s.summary
 	rep.Model = s.model
 	rep.Session = opts.Auth.Describe()

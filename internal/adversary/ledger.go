@@ -154,6 +154,11 @@ func (l *Ledger) Charge(op string, leadID int64) (bool, string) {
 		l.countLead(leadID)
 		return true, ""
 	}
+	// The share is a ceiling on the operator's whole run, and the per-lead cap is
+	// the separate bound that keeps one check from spending it all. Testing the
+	// share per lead instead starved the second check an operator owned: the
+	// first would spend the share, and the deep checks behind it would never run,
+	// which reads in the report exactly like "the app is clean".
 	if l.byOp[op] >= cap {
 		return false, fmt.Sprintf("%s has spent its share of the budget (%d)", op, cap)
 	}
@@ -195,6 +200,25 @@ func (l *Ledger) Spent() int {
 }
 
 // SpentBy is one operator's usage.
+// CapFor is an operator's own share, for a caller deciding whether a lead has
+// budget left to be worth dispatching.
+func (l *Ledger) CapFor(op string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.opCaps[op]
+}
+
+// RemainingFor is how much of an operator's share is unspent.
+func (l *Ledger) RemainingFor(op string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.opCaps[op] - l.byOp[op]
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
 func (l *Ledger) SpentBy(op string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -235,6 +259,12 @@ func (l *Ledger) Report() ([]LedgerReport, LedgerReport) {
 		if op == OpVerifier || op == OpJudge {
 			continue
 		}
+		if op == "" {
+			// Discovery runs before the queue opens and belongs to no operator.
+			// Its requests are real and must be counted somewhere, or the rows do
+			// not add up to the run's total.
+			continue
+		}
 		r := LedgerReport{Operator: op, Spent: l.byOp[op], Cap: l.opCaps[op], Share: Shares[op]}
 		r.Exhausted = r.Cap > 0 && r.Spent >= r.Cap
 		out = append(out, r)
@@ -242,8 +272,10 @@ func (l *Ledger) Report() ([]LedgerReport, LedgerReport) {
 	sort.Slice(out, func(i, j int) bool { return out[i].Operator < out[j].Operator })
 
 	reserve := LedgerReport{
-		Operator:  OpVerifier,
-		Spent:     l.byOp[OpVerifier] + l.byOp[OpJudge],
+		Operator: OpVerifier,
+		// The coordinator's discovery spend is drawn from the run's unowned room,
+		// which is the reserve's pool.
+		Spent:     l.byOp[OpVerifier] + l.byOp[OpJudge] + l.byOp[""],
 		Cap:       l.originalReserve(),
 		Share:     reserveShare,
 		Exhausted: l.balance == 0,
