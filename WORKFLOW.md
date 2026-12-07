@@ -738,6 +738,9 @@ tripwire:
   "canaries": ["<function canary>", "<sku canary>"],
   "created": "...", "digest": "sha256 of canonical (sorted keys, Go JSON; not RFC 8785) subject+canaries",
   "tsa": { "url": "https://freetsa.org/tsr", "token": "base64" },
+  // tsa.url is FreeTSA, DigiCert (http://timestamp.digicert.com) or Sectigo (http://timestamp.sectigo.com):
+  // the first authority that grants a token is recorded; SENTINEL_TSA_URLS overrides the list.
+  // A FreeTSA token verifies against the embedded root; any other against the OS trust store. Both offline.
   "rekor": { "uuid": "...", "logIndex": 0, "inclusionProof": {} } }
 ```
 
