@@ -2,7 +2,7 @@
 
 Rama: `overnight/base` (worktree `../Sentinel-overnight`), cortada de `lead/red-team` en `1d9571c`.
 No se hizo push, no se tocó `main` ni `lead/red-team`, y el trabajo del agente de Vantage no se interrumpió.
-Los 9 slices del plan y un slice 10 extra están fusionados. También fusioné `lead/red-team` (hasta `3635693`) en esta rama. Cada uno tuvo un constructor Haiku (3 como máximo por feature), una sola review con Sonnet y como máximo un pase de fix por cada bloqueante.
+Los 9 slices del plan y 3 slices extra (10, 11 y 12) están fusionados. También fusioné `lead/red-team` (hasta `3635693`) en esta rama. Cada uno tuvo un constructor Haiku (3 como máximo por feature), una sola review con Sonnet y como máximo un pase de fix por cada bloqueante.
 
 ## Resultado por slice
 
@@ -18,9 +18,11 @@ Los 9 slices del plan y un slice 10 extra están fusionados. También fusioné `
 | 08 | protect-measure (opcional) | FUSIONADO | 3 | 0 |
 | 09 | perimeter-rotation-budget (opcional) | FUSIONADO | 2 | 0 |
 | 10 | browser-only-logic (extra) | FUSIONADO | 1 | 0 |
+| 11 | witness-tsa-fallback (extra) | FUSIONADO | 1 | 0 |
+| 12 | protect-coverage (extra) | FUSIONADO | 1 | 0 |
 
 Verificación de integración final sobre `overnight/base`, ya con `lead/red-team` fusionado: `go build`, `go vet` y `go test ./...` en verde.
-Solo falla `TestStampAndVerifyLive`, porque FreeTSA está caído (ver "Fallas conocidas").
+Son **24 paquetes ok y 0 fallas, sin tolerar ninguna** (`.plans/run-logs/base-final3.log`).
 
 ## Lo que cambió, en una frase cada uno
 
@@ -46,7 +48,8 @@ Solo falla `TestStampAndVerifyLive`, porque FreeTSA está caído (ver "Fallas co
   - Segundos de tarpit medidos.
   - `GenerateConfig` sin rutas personales y sin credenciales.
   - `~/` se expande en la config.
-- **Witness:** el texto ya no dice "RFC 8785". El algoritmo no cambió.
+- **Witness:** el texto ya no dice "RFC 8785" y el algoritmo no cambió. Además, ya no depende de un solo servicio gratuito: si FreeTSA falla, prueba con DigiCert y luego con Sectigo. Un token que no sea de FreeTSA se verifica sin red contra el almacén de certificados del sistema, y los bundles viejos se verifican igual que antes.
+- **`protect`:** la config que genera activa el presupuesto de cobertura (600/h). Una instalación sin config sigue con el presupuesto apagado.
 - **`docs/mcp.md` y `scripts/mcp-demo.sh`:** demo de punta a punta, sin red, sobre copias temporales de StudyForge y Tradequote.
 
 ## Números medidos esta noche
@@ -66,6 +69,8 @@ Salen solo de las líneas `MEASURE:` de los tests y de la corrida real del demo.
 - **`protect`:** el self-check carga la config y `verify` dio `closed`.
 - **Tarpit:** 0.1 s después de 2 peticiones retenidas.
 - **Demo MCP sobre una copia de StudyForge** (`.plans/run-logs/mcp-demo-final.txt`): el puntaje de Dragnet pasó de 17 con 7 hallazgos a 52 con 4. Los 5 ítems con autofix quedaron `closed` y ninguno en `needs_human`. También se aplicó y verificó `protect`.
+- **Witness en vivo:** FreeTSA rechazó todas las peticiones esta noche. Con el respaldo, el timestamp en vivo lo concedió `http://timestamp.digicert.com`.
+- **Config generada por `protect`:** una rotación por 10 direcciones obtuvo 1080 de 2000 registros.
 - **Protección contra APIs del navegador (slice 10):** StudyForge pasó de 1 oferta de `move_to_server` (para `lib/db.ts`) a 0.
 
 ## Decisiones del planificador durante la noche
@@ -78,10 +83,9 @@ Salen solo de las líneas `MEASURE:` de los tests y de la corrida real del demo.
 6. **10 (extra):** `move_to_server` nunca se ofrece para un módulo que usa APIs del navegador (`localStorage`, `document`, `window`, ...), porque un servidor no puede ejecutarlo. El hallazgo sigue en el informe para que lo vea una persona.
 7. **Fusión de `lead/red-team`:** sin conflictos. Su commit `14b8a0e` borró `cmd/sentinel-vantage/frontend/dist/.gitkeep`, así que **una copia limpia de `lead/red-team` ya no compila** (`pattern all:frontend/dist: no matching files found`). En esta rama conservé el `.gitkeep`. Conviene restaurarlo también en `lead/red-team`.
 
-## Fallas conocidas (no son de este trabajo)
+## Fallas conocidas
 
-- **`TestVerifyClosesWhatTheFixRemoved`:** ya está resuelto. Fallaba en la base `1d9571c`, y el otro agente lo arregló en `lead/red-team`. Al fusionar esa rama, pasa.
-- **`TestStampAndVerifyLive` (`internal/witness`):** FreeTSA respondía "Error during serial number generation", así que es una caída externa. Hay que reintentarlo de día.
+Ninguna. `TestVerifyClosesWhatTheFixRemoved` se arregló con los commits nuevos de `lead/red-team`, que fusioné en esta rama. `TestStampAndVerifyLive` pasa gracias al respaldo de timestamps (slice 11), aunque FreeTSA sigue caído.
 
 ## Contratos cambiados
 
@@ -100,15 +104,25 @@ Todos son aditivos, salvo dos rechazos nuevos. Los de Vouch, Overclock y Maze so
 - **Store:** migración `0015_mcp_ledger.sql`.
 - **MCP:** sección nueva en `WORKFLOW.md`.
 
-## Lo que tienes que decidir tú
+## Lo que queda en tus manos (a propósito)
 
-1. **¿Fusiono `overnight/base` en `lead/red-team`?** El runner no lo hizo. El otro agente sigue commiteando ahí (3 commits nuevos esta noche), así que conviene hacerlo cuando pare.
-2. **Licencia en la demo:** Lineup y Nightscope ahora necesitan Overclock. Activa una licencia antes de grabar, o define `NUCLEUS_ADMIN_TOKEN` para emitirla.
-3. **Valores por defecto:**
-   - `coverage_per_hour`: lo dejé en 0 (apagado). Con 600 corta la rotación a 1080 de 2000.
-   - `vouch_exports_per_token`: 2.
-4. **Restaurar `frontend/dist/.gitkeep` en `lead/red-team`**, porque sin él una copia limpia no compila.
-5. **Avisar al compañero** de los contratos de Vouch, Overclock y Maze listados arriba.
+Me pediste no interrumpir al agente de Vantage, que sigue commiteando en `lead/red-team`. Por eso no toqué esa rama, y estos dos pasos quedan para cuando pare:
+
+1. **Fusionar `overnight/base` en `lead/red-team`:**
+   ```
+   git checkout lead/red-team && git merge --no-ff overnight/base
+   ```
+   Ya contiene todo `lead/red-team` hasta `3635693`, así que solo traerá los slices.
+2. **Restaurar `cmd/sentinel-vantage/frontend/dist/.gitkeep` en `lead/red-team`:** su commit `14b8a0e` lo borró y una copia limpia no compila. Al fusionar el paso 1 vuelve solo.
+
+Antes de grabar la demo:
+
+3. **Activar una licencia Overclock.** Lineup y Nightscope ahora la exigen de verdad (402 sin ella). Para emitirla con Nucleus, define `NUCLEUS_ADMIN_TOKEN`.
+4. **Avisar al compañero** de los contratos de Vouch, Overclock y Maze listados arriba.
+
+Valores por defecto (ya decididos):
+- `protect` activa `coverage_per_hour: 600`, y una instalación sin config lo deja apagado.
+- `vouch_exports_per_token` queda en 2.
 
 ## Cómo probarlo en 1 minuto
 
