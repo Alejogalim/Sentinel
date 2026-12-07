@@ -3,6 +3,8 @@ package perimeter
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -76,7 +78,17 @@ const (
 	signalNoJS            = "no_js"
 	signalDecoy           = "decoy"
 	signalShieldPrefix    = "shield:"
+	signalVouchQuota      = "vouch_quota"
 )
+
+// vouchWindow is how long one verified token session's export count lasts.
+const vouchWindow = 15 * time.Minute
+
+// vouchUse is a verified token session's export count since first.
+type vouchUse struct {
+	n     int
+	first time.Time
+}
 
 // beaconJS is the script injected into every proxied HTML response. It reports four cheap
 // automation facts a plain header cannot carry:
@@ -232,12 +244,13 @@ type Gateway struct {
 
 	trusted []*net.IPNet // trusted_proxies: peers whose X-Forwarded-For is believed
 
-	mu        sync.Mutex
-	sessions  map[string]*session
-	ipWindows map[string]*ipWindow
-	absorbed  int
-	blocked   int
-	lastSweep time.Time
+	mu           sync.Mutex
+	sessions     map[string]*session
+	ipWindows    map[string]*ipWindow
+	vouchExports map[string]vouchUse // verified token session -> exports in its window
+	absorbed     int
+	blocked      int
+	lastSweep    time.Time
 
 	sem         chan struct{} // global tarpit slots
 	tarpitDelay time.Duration
@@ -259,21 +272,22 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		return nil, err
 	}
 	g := &Gateway{
-		cfg:         cfg,
-		model:       model,
-		keyer:       keyer,
-		bus:         bus,
-		bundle:      bundle,
-		rec:         rec,
-		ledger:      newMarkLedger(cfg.Tripwire.Ledger),
-		shield:      NewShield(cfg.Shield),
-		target:      target,
-		trusted:     trusted,
-		sessions:    make(map[string]*session),
-		ipWindows:   make(map[string]*ipWindow),
-		sem:         make(chan struct{}, maxTarpits),
-		tarpitDelay: defaultTarpitDelay,
-		aiSem:       make(chan struct{}, maxAIReasons),
+		cfg:          cfg,
+		model:        model,
+		keyer:        keyer,
+		bus:          bus,
+		bundle:       bundle,
+		rec:          rec,
+		ledger:       newMarkLedger(cfg.Tripwire.Ledger),
+		shield:       NewShield(cfg.Shield),
+		target:       target,
+		trusted:      trusted,
+		sessions:     make(map[string]*session),
+		ipWindows:    make(map[string]*ipWindow),
+		vouchExports: make(map[string]vouchUse),
+		sem:          make(chan struct{}, maxTarpits),
+		tarpitDelay:  defaultTarpitDelay,
+		aiSem:        make(chan struct{}, maxAIReasons),
 	}
 	if cfg.VouchPub != "" {
 		g.vouch = newVouchGate(cfg.VouchPub, VouchPath)
@@ -321,6 +335,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verified := g.vouch != nil && g.vouch.guards(r.URL.Path) && g.vouch.verified(r)
+	if verified && r.Method == http.MethodGet && g.vouchExhausted(w, r, id, time.Now()) {
+		return
+	}
 
 	// Honest files reach everyone at every level, unscored.
 	if r.Method == http.MethodGet {
@@ -1739,6 +1756,52 @@ func (g *Gateway) setReason(id string, level int, reason string) bool {
 		return false
 	}
 	s.Reason = reason
+	return true
+}
+
+// vouchExhausted counts one export by the verified token on r against that token
+// session's quota. When the quota is spent it records the signal, publishes an
+// attack event, answers 429 without touching the upstream, and returns true.
+func (g *Gateway) vouchExhausted(w http.ResponseWriter, r *http.Request, id string, now time.Time) bool {
+	key := g.vouch.session(r)
+	if key == "" {
+		// The token has no session claim: key on the token itself.
+		c, err := r.Cookie(VouchCookie)
+		if err != nil {
+			return false
+		}
+		sum := sha256.Sum256([]byte(c.Value))
+		key = hex.EncodeToString(sum[:])
+	}
+	limit := g.config().VouchExportsPerToken
+	if limit <= 0 {
+		limit = 2
+	}
+
+	g.mu.Lock()
+	for k, u := range g.vouchExports {
+		if now.Sub(u.first) > vouchWindow {
+			delete(g.vouchExports, k)
+		}
+	}
+	u := g.vouchExports[key]
+	spent := u.n >= limit
+	if !spent {
+		if u.n == 0 {
+			u.first = now
+		}
+		u.n++
+		g.vouchExports[key] = u
+	}
+	g.mu.Unlock()
+	if !spent {
+		return false
+	}
+
+	g.mark(id, func(s *session) { s.addSignal(signalVouchQuota) })
+	reason := signalVouchQuota + ": export quota spent for this verified session"
+	g.publish(events.Event{TS: now, Session: id, Kind: events.KindAttack, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "export quota for this verified session is spent"})
 	return true
 }
 

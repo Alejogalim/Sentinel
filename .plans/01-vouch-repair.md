@@ -95,3 +95,17 @@ No Maze content, no canaries, no network. Tests use httptest only.
 - WORKFLOW.md edits only in the two named blocks.
 
 ## Notes
+- Builder: all 10 steps done. Targeted tests pass, including `TestVouchExportQuota` printing
+  `MEASURE: vouch export quota: 2 allowed, 3rd answered 429`. `go build ./...` and `go vet ./...`
+  are clean. Full `go test ./...` fails only on the known `TestVerifyClosesWhatTheFixRemoved`.
+- The Acceptance grep line is a false positive. `grep 'parts\[1\]), sig)'` also matches the
+  legitimate `[]byte(vouchScheme+"."+parts[1]), sig)` (vouch.go:184), so the `&& exit 1` fires.
+  The bare-payload path is gone. A tighter check, `grep -c 'Verify(pub, \[\]byte(parts\[1\])'`,
+  returns 0.
+- The 429 attack event is published at Level 3 to match the cookie-less flood refusal. The plan
+  did not specify a level.
+- The quota is a fixed 15-minute window that starts at a session's first export. Expired entries
+  are pruned on every verified export, so the map cannot grow without bound.
+- gofmt realigned the neighbouring fields in the `Config` and `Gateway` structs.
+- Tradequote enrolment now refuses every name unless `TRADEQUOTE_VOUCH_INVITES` is set. The Makefile
+  defaults it to `demo`, so a direct `go run` of the API will refuse enrolment until it is set.

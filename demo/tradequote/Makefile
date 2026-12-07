@@ -6,12 +6,12 @@
 
 dev: deps  # API + Vite with live reload
 	@trap 'kill 0' EXIT INT TERM; \
-	go run ./api & \
+	TRADEQUOTE_VOUCH_INVITES=$${TRADEQUOTE_VOUCH_INVITES:-demo} go run ./api & \
 	npm --prefix web run dev & \
 	wait
 
 api: build  # build the UI, then serve everything from :8080 (this is what Perimeter proxies)
-	go run ./api
+	TRADEQUOTE_VOUCH_INVITES=$${TRADEQUOTE_VOUCH_INVITES:-demo} go run ./api
 
 build: deps
 	npm --prefix web run build

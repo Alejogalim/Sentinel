@@ -19,8 +19,7 @@ import (
 
 // Vouch is the verified-client tier. A token is "vch1.<payload>.<sig>": payload
 // is base64url JSON with an "exp" claim (Unix seconds or RFC 3339), sig is
-// Ed25519 over "vch1.<payload>" (JWT-style; the payload segment alone is also
-// accepted so a token minted either way verifies). Only VouchPath requires it —
+// Ed25519 over exactly "vch1.<payload>" (JWT-style). Only VouchPath requires it —
 // every other path, including the rest of /api, is untouched.
 const (
 	VouchCookie = "snt_vouch"
@@ -110,6 +109,19 @@ func (g *vouchGate) verified(r *http.Request) bool {
 	return VerifyVouchToken(pub, c.Value, time.Now()) == nil
 }
 
+// session returns the session claim of r's verified-client token, or "" when r
+// does not carry a valid one.
+func (g *vouchGate) session(r *http.Request) string {
+	if !g.verified(r) {
+		return ""
+	}
+	c, err := r.Cookie(VouchCookie)
+	if err != nil {
+		return ""
+	}
+	return vouchSession(c.Value)
+}
+
 // publicKey returns the Ed25519 key, loading it at most once, with a retry every
 // vouchRetry while it is missing. A successful load is cached for the process.
 func (g *vouchGate) publicKey(now time.Time) ed25519.PublicKey {
@@ -169,8 +181,7 @@ func VerifyVouchToken(pub ed25519.PublicKey, token string, now time.Time) error 
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return errors.New("malformed signature")
 	}
-	if !ed25519.Verify(pub, []byte(vouchScheme+"."+parts[1]), sig) &&
-		!ed25519.Verify(pub, []byte(parts[1]), sig) {
+	if !ed25519.Verify(pub, []byte(vouchScheme+"."+parts[1]), sig) {
 		return errors.New("bad signature")
 	}
 
@@ -198,6 +209,27 @@ func VerifyVouchToken(pub ed25519.PublicKey, token string, now time.Time) error 
 		return errors.New("token expired")
 	}
 	return nil
+}
+
+// vouchSession returns the "session" claim of a token whose signature has already
+// been verified. It returns "" on any decode error, so callers fall back to keying
+// on the token itself.
+func vouchSession(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	body, err := vouchBase64(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Session string `json:"session"`
+	}
+	if err := json.Unmarshal(body, &claims); err != nil {
+		return ""
+	}
+	return claims.Session
 }
 
 // vouchExpiry reads an "exp" claim as Unix seconds or an RFC 3339 string.
