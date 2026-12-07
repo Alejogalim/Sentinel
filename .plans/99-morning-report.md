@@ -117,8 +117,8 @@ Me pediste no interrumpir al agente de Vantage, que sigue commiteando en `lead/r
 
 Antes de grabar la demo:
 
-3. **Activar una licencia Overclock.** Lineup y Nightscope ahora la exigen de verdad (402 sin ella). Para emitirla con Nucleus, define `NUCLEUS_ADMIN_TOKEN`.
-4. **Avisar al compañero** de los contratos de Vouch, Overclock y Maze listados arriba.
+3. **Activar una licencia Overclock.** Lineup y Nightscope ahora la exigen de verdad (402 sin ella). En esta máquina solo existe `~/.config/sentinel/license.key.unused-rotated`, así que la licencia la tiene que emitir quien tenga la clave de firma actual. Automatizarlo aquí exigiría debilitar Overclock.
+4. **Avisar al compañero:** la nota ya está escrita y lista para enviar en `docs/handoff/2026-12-07-lead-to-teammate-overnight.md`.
 
 Valores por defecto (ya decididos):
 - `protect` activa `coverage_per_hour: 600`, y una instalación sin config lo deja apagado.
