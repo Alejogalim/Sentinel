@@ -52,7 +52,7 @@ in a terminal state, or it is named in the report as unfinished.
    ┌─────────┬──────────┬────────┴────────┬──────────┬───────────┐
    │         │          │                 │          │           │
 ┌──▼───┐ ┌───▼────┐ ┌───▼─────┐ ┌─────────▼──┐ ┌─────▼────┐ ┌────▼─────┐
-│Scout │ │Profiler│ │Prober   │ │ Flow       │ │Cartograph│ │Judge     │
+│Scout │ │Profiler│ │Breaker  │ │ Flow       │ │Cartograph│ │Judge     │
 │recon │ │surface │ │injection│ │ auth, two  │ │ authz    │ │report +  │
 │crawl │ │headers │ │SSRF,    │ │ accounts,  │ │ matrix   │ │fix plan  │
 │      │ │cookies │ │traversal│ │ sessions   │ │          │ │          │
@@ -64,21 +64,47 @@ in a terminal state, or it is named in the report as unfinished.
                           └─────────────┘
 ```
 
-The seven names the screen already shows (Scout, Profiler, Prober, Cartographer, Exploiter, Judge)
-stay; **Exploiter splits into Flow and Cartographer**, because stateful auth and the authz matrix are
-two different jobs and running them as one is how they both stay shallow.
+The screen already shows six; the roster below gives each a person. **Exploiter splits into Breaker
+and Flow and Cartographer**, because injection, stateful auth and the authz matrix are three different
+jobs and running them as one is how they all stay shallow. Prober becomes Breaker, so the name says
+what the work is.
 
 | Agent | Owns | Produces leads of class |
 |---|---|---|
 | **Scout** | crawl, JS, browser, tech fingerprint, robots/sitemap, route inventory | `route`, `form`, `script`, `endpoint` |
 | **Profiler** | headers, TLS, cookies, CORS, methods, banner, error verbosity | `config` |
-| **Prober** | parameter fuzzing: reflection, SQL, traversal, SSRF, open redirect, XXE | `inject` |
+| **Breaker** | parameter fuzzing: reflection, SQL, traversal, SSRF, open redirect, XXE | `inject` |
 | **Flow** | login discovery, session, JWT, replay, CSRF, rate limit, default creds | `auth`, `session`, `csrf` |
 | **Cartographer** | the authz matrix: route × identity × object | `idor`, `escalation` |
 | **Judge** | ranks proven findings, writes the narrative and the fix plan | — (consumes) |
 | **Verifier** | replays each finding, then confirms or downgrades it | — (gates) |
 
-### 2.2 Coverage ledger: what "done" means
+### 2.2 Lead classes (the vocabulary every other section uses)
+
+A lead class is both the thing being tested and the unit of ownership: exactly one operator owns each
+class, so a lead can never be orphaned by accident.
+
+| Class | Owner | The hypothesis in one line |
+|---|---|---|
+| `route` | Scout | a page or path exists that nothing links to |
+| `form` | Scout | a form exists and its fields are worth exercising |
+| `script` | Scout | shipped JavaScript names an endpoint |
+| `endpoint` | Scout | a route takes parameters |
+| `config` | Profiler | a header, cookie, TLS setting or method is wrong |
+| `inject` | Breaker | an input reaches a sink unescaped or unsafely |
+| `redirect` | Breaker | an address comes back as a destination |
+| `traversal` | Breaker | a name is joined onto a path without confinement |
+| `auth` | Flow | a login exists and accepts a credential |
+| `session` | Flow | a session token is weak, fixed, or outlives its logout |
+| `jwt` | Flow | a token's signature, claims or lifetime can be abused |
+| `csrf` | Flow | a state change is accepted from another origin |
+| `idor` | Cartographer | identity B reads an object identity A owns |
+| `escalation` | Cartographer | identity A reaches what only a privileged identity may |
+
+Sixteen classes, seven owners, one rule: a lead whose class has no owner is a coordinator bug, and the
+queue refuses to close the run while one exists.
+
+### 2.3 Coverage ledger: what "done" means
 
 No run finishes while a lead is `needs_follow_up`. Every lead has a terminal state:
 
@@ -90,19 +116,19 @@ The report prints the ledger: routes discovered, routes reached, parameters exer
 used, leads open, and the reason for each unfinished one. "Nothing found" becomes a claim you can
 check, which it is not today.
 
-### 2.3 Three budgets, not one
+### 2.4 Three budgets, not one
 
 | Budget | Why |
 |---|---|
 | Global request cap (the existing `s.max`) | The whole run stays bounded. |
-| Per-agent share (Scout 25%, Prober 35%, Flow 20%, Cartographer 15%, reserve 5%) | A parameter fuzzer cannot eat the auth work. |
+| Per-agent share (Scout 25%, Breaker 35%, Flow 20%, Cartographer 15%, reserve 5%) | A parameter fuzzer cannot eat the auth work. |
 | Per-lead cap (default 12 requests) | One lead cannot become an afternoon. |
 | **Reserve, untouched** | The Verifier and Judge always have budget to finish; without this a run can end with findings it cannot replay. |
 
 Spent against a mutex-guarded ledger, exactly like the current `charge()`, so parallel agents stay
 correct.
 
-### 2.4 The evidence contract (this is what makes it a tool)
+### 2.5 The evidence contract (this is what makes it a tool)
 
 ```go
 type Evidence struct {
@@ -142,7 +168,7 @@ Keeps the existing crawl, browser discovery, and static bridge. Adds:
 The current `surface` checks, unchanged in substance, now emitting leads instead of findings so a
 `config` lead can be closed by a later, deeper pass (a header the proxy adds on one route only).
 
-### 3.3 Prober — 35%
+### 3.3 Breaker — 35%
 
 The current `probe`/`deep` parameter checks, converted to differential form:
 
@@ -202,6 +228,127 @@ Ranks only `proven` and `firm` rows, writes the executive summary, and emits the
 model, when configured, may write prose; it may not add, remove, or re-rank a finding. Rules-only
 runs produce the same structure.
 
+### 3.8 The team, by name
+
+A half-dozen agents with roles is a diagram. Seven **operators** with names, handles, specialities, a
+live console and a record is something a person can watch, trust, and pay for. Five of them claim
+leads from the queue; the Verifier and the Judge work only on what the others produced, which is what
+keeps them from exploring. Same engine, one identity layer on top: the names are display, and
+everything underneath — who holds which lead, how many requests, what they proved, what they could not
+— is read from the queue, not invented for the screen.
+
+#### The roster
+
+| Handle | Name | Role | Speciality | What a run sounds like |
+|---|---|---|---|---|
+| `@scout` | **Vera Lindqvist** | Scout | route and surface discovery | *"Surface mapped: 41 routes, 8 of them unlinked. Six take parameters."* |
+| `@profiler` | **Dmitri Sokolov** | Profiler | configuration and transport | *"The session cookie is readable by script. No CSP on any route."* |
+| `@breaker` | **Ines Duarte** | Breaker | injection, SSRF, traversal | *"`q` changes the answer with the truth of a condition I wrote."* |
+| `@flow` | **Kwame Osei** | Flow | authentication and session state | *"I am in as two users. The token survives logout."* |
+| `@cartographer` | **Mira Haddad** | Cartographer | authorization matrix | *"User B read user A's note. Twice, to be sure."* |
+| `@verifier` | **Tobias Rehn** | Verifier | replay and truth | *"Confirmed: 11 of my 13 attempts replay. Two were noise; they are out."* |
+| `@judge` | **Ada Whitfield** | Judge | report and fix plan | *"Ordered by what a copier would hit first. Here is the plan."* |
+
+Why a name and a handle instead of "Agent 3": when a report says *"Mira proved it"*, the operator is
+reading a claim about a check that has an owner, a budget and a replay — and can go and read that
+operator's console. A numbered stage cannot be trusted this way, because a stage has no accountability.
+
+#### What each operator has in the product
+
+1. **A console** (Vantage → Red Team → Team → click a handle). Live, per run:
+   - their **current lead**, in plain language (`GET /api/notes/1 as user B`);
+   - their **queue depth** and what they have closed, by verdict;
+   - their **request meter** against their own budget share, so "who is eating the run" is visible;
+   - their **findings**, each with the tier the Verifier gave it;
+   - their **messages**: every step the engine already records, but attributed to a person instead of
+     a stage, and filterable.
+2. **A record across runs**: leads claimed and closed, findings proven, findings downgraded by the
+   Verifier, requests spent, average time per lead, and their "hit rate" — proven findings per hundred
+   requests. This is the number that makes the feature worth paying for: it grows as the team learns
+   the app.
+3. **A state**, shown on the team strip: `idle`, `working`, `waiting on <handle>` (a lead blocked by
+   another operator's result), `done`, `budget-exhausted`.
+
+#### The part that is not decoration
+
+A name on a card is worth nothing unless the card reports something the engine actually did. So:
+
+- **Every lead is claimed by exactly one operator**, and the claim is a row with a lease. The console
+  shows the row, not a copy of it.
+- **The hit rate is computed from the ledger**, never from the model. `proven findings / requests
+  spent`, per operator, per run and lifetime.
+- **A message is a step**, and steps already exist and are already streamed. The only new thing is the
+  `operator` column and the phrasing.
+- **"Waiting on"** is derived: a Flow lead for `POST /api/notes` cannot be worked before Scout has
+  recorded the form. The dependency is real, so the UI shows a real wait instead of a spinner.
+
+#### One innovation that costs almost nothing and changes the feel
+
+**The operator's own words, from rules.** Each agent gets a small phrasebook — a dozen templates
+keyed by the lead class and its verdict — so the transcript reads like a person reporting, with no
+model in the loop:
+
+```go
+// internal/adversary/voice.go
+{cls: ClassIDOR, verdict: VerdictProven}: "{{.Identity}} read {{.Owner}}'s {{.Noun}} ({{.Path}}). " +
+    "Anonymous is refused, and it is not in {{.Identity}}'s own list.",
+{cls: ClassJWT, verdict: VerdictProven}: "A token I re-signed with {{.Detail}} was accepted on {{.Path}}.",
+{cls: ClassAuth, verdict: VerdictBlocked}: "I am in as two users. No lockout after {{.Attempts}} attempts.",
+```
+
+Deterministic, offline, no cost, and it is what makes a run watchable. A configured model may rewrite
+the phrasing for the final report; it may not change the facts, and the rules-only text is always the
+fallback.
+
+#### The roster as data
+
+```go
+// internal/adversary/team.go — display only. Every number a console shows is a
+// query against a row the engine wrote.
+type Operator struct {
+    Handle     string // "scout" — matches the wire's agent field
+    Name       string // "Vera Lindqvist"
+    Role       string // "Scout"
+    Speciality string // "route and surface discovery"
+    // Classes is what this operator may claim. A lead nobody owns is the
+    // Coordinator's problem, and it blocks "done".
+    Classes []LeadClass
+}
+
+var Team = []Operator{
+    {"scout", "Vera Lindqvist", "Scout", "route and surface discovery",
+        []LeadClass{ClassRoute, ClassForm, ClassScript, ClassEndpoint}},
+    {"profiler", "Dmitri Sokolov", "Profiler", "configuration and transport",
+        []LeadClass{ClassConfig}},
+    {"breaker", "Ines Duarte", "Breaker", "injection, SSRF, traversal",
+        []LeadClass{ClassInject, ClassRedirect, ClassTraversal}},
+    {"flow", "Kwame Osei", "Flow", "authentication and session state",
+        []LeadClass{ClassAuth, ClassSession, ClassJWT, ClassCSRF}},
+    {"cartographer", "Mira Haddad", "Cartographer", "authorization matrix",
+        []LeadClass{ClassIDOR, ClassEscalation}},
+    {"verifier", "Tobias Rehn", "Verifier", "replay and truth", nil}, // works, never claims
+    {"judge", "Ada Whitfield", "Judge", "report and fix plan", nil},
+}
+```
+
+`Classes` is what makes the roster load-bearing instead of cosmetic: an operator can only claim the
+classes it owns, so a lead with no owner is a coordinator bug the test catches, not a silent hole.
+
+#### Where the names live
+
+- `internal/adversary/team.go`: the roster as data (`Handle`, `Name`, `Role`, `Speciality`), and the
+  lead class each operator owns.
+- Wire: `Step` and `Lead` gain `operator` (the handle). The report and the screen show `@handle` and
+  the name; the API keeps the existing `agent` field for compatibility, now equal to the handle.
+- The screen keeps `agentLabel` as the single place a name is spelled, so renaming an operator is one
+  line, not a migration.
+
+#### Cost
+
+**5 h**, split across build steps 11 and 13 because both read what steps 1–4 already produce: 3 h for
+the roster, the attribution and the phrasebook (step 11), 2 h for the team screen and the operator
+console (step 13). No new table, no new probing, no model call.
+
 ## 4. The fix plan (the MCP placeholder)
 
 ```jsonc
@@ -243,16 +390,72 @@ tool list is fixed here so the schema does not change under it: `list_runs`, `ge
 
 ## 5. UI
 
-The Red Team screen becomes a live board (the transcript stays, but it is no longer the point):
+Three screens under Vantage's Red Team, because a team you cannot watch is a black box with names.
+The nav grows to **Apps · Posture · Red Team · Team · Settings**. Red Team is the run screen, Team is
+the roster, and an operator's console is a panel inside Red Team rather than a fourth entry — it is
+reached by clicking a face, so it belongs to the run you are looking at.
 
-- **Team strip**: the six agents, each with state (`idle / working / done`), leads claimed, findings.
-- **Coverage bar**: routes reached / discovered, parameters exercised, identities used, leads open.
-- **Findings**: grouped by confidence tier, each expandable to the differential (baseline request and
-  response beside the payload), the replay command, and the fix.
-- **Report**: the existing self-contained HTML gains the ledger, the tiers and the fix plan download
-  (`.fixplan.json`).
-- One control: **Attack** (plus a scope switch: safe / intrusive, and the session panel that already
-  exists). The mode checkboxes go away — the engine decides what to try, which is the whole point.
+### 5.1 Attack (the run screen, today's screen, rebuilt)
+
+- **The team strip** across the top: seven faces, each a button — the five who claim leads first, then
+  the Verifier and the Judge, dimmed while they wait. Face or initials, `@handle`, name, a state dot
+  (`idle / working / waiting / done / exhausted`), and a one-line "what they are doing now". Clicking
+  one opens their console (5.3). While a run is going, the strip *is* the progress bar: you can see who
+  is working and who is blocked on whom.
+- **Coverage bar**: routes reached / discovered, parameters exercised, identities used, leads open,
+  and the budget split by operator. Honest by construction, because it reads the ledger.
+- **Findings**, grouped by tier (`proven`, `firm`, `tentative`), each expandable to the differential:
+  baseline request and response beside the payload, the delta in one sentence, the replay command, and
+  the fix. The row also names **who proved it** (`@cartographer`), which is the accountability the
+  whole names layer exists for.
+- **Controls**: `Attack` (plus a scope switch safe / intrusive, and the existing session panel).
+  The mode checkboxes go away — the engine decides what to try, which is the point.
+- **Live console feed** at the bottom: the last 20 messages, grouped by operator, phrased by the
+  phrasebook, with a filter per operator. This is the "watching a red team work" feeling, and it is
+  free to produce because steps already stream.
+
+### 5.2 Team (the roster screen — new)
+
+A card per operator, and the point is the record, not the portrait:
+
+| Field | Where it comes from |
+|---|---|
+| name, handle, role, speciality | the roster (`team.go`) |
+| state now | the operator's current claim |
+| leads claimed / closed | the queue, by operator and verdict |
+| findings proven / downgraded | the Verifier's verdicts |
+| requests spent, and their share | the ledger |
+| **hit rate**: proven findings per 100 requests, this run and lifetime | computed from the two rows above |
+| last 5 messages | the step table, filtered by operator |
+
+Sortable by hit rate, so "who is earning their budget" is a real question the product answers. A
+run's summary line names the best and the quietest operator, which is also a nice honest joke when
+Breaker spends 300 requests for nothing.
+
+### 5.3 An operator's console (new)
+
+One operator, one run, everything that operator touched:
+
+- **Now**: the lead it holds, the exact request it is waiting on, and the reason (`taking the login
+  form at /login`).
+- **Queue**: what it has claimed and not closed, and what it is blocked on (`waiting on
+  @scout: route inventory`).
+- **Closed**, grouped by verdict, each expandable to the evidence row: what it tried, what came back,
+  why it ruled it out. A `ruled_out` lead is as readable as a finding, which is the point — half a
+  red team's value is the list of things it checked and cleared.
+- **Findings**, with the tier the Verifier gave it and the Verifier's own note when it disagreed.
+- **Meter**: requests spent against its share, and the ledger row behind the number.
+- **Messages**: every step, with the phrasebook text and the raw detail beside it.
+
+This is what "access to everything" lands as: not a god view that fabricates, but every row the engine
+wrote, attributed and readable — including the rows that say nothing was found, which is where a
+developer learns what their app does not have to worry about.
+
+### 5.4 The report
+
+The self-contained HTML gains: the roster with the per-operator record, the coverage ledger, the
+tiers, and the `.fixplan.json` download. A client reading the report can see who proved what and what
+was never reached — which is the difference between a pentest report and a scan dump.
 
 ## 6. Build order (each step shippable, each with its own test)
 
@@ -261,25 +464,29 @@ The Red Team screen becomes a live board (the transcript stays, but it is no lon
 | 1 | `leads`, `coverage`, `evidence` in the store + the queue with dedup keys, leases, terminal states | a duplicate lead is claimed once; an unclaimed lead blocks "done" | 6 |
 | 2 | Three budgets + reserve; the ledger under a mutex | 8 agents against a slow target never overspend; reserve survives | 4 |
 | 3 | Convert existing checks to leads + differential Evidence; Verifier replays | a fabricated finding is downgraded; a real one survives replay | 6 |
-| 4 | Scaffold the agent loop (claim → work → emit → close) and move Scout/Profiler/Prober onto it | the three agents run in parallel, each closing its own leads | 5 |
+| 4 | Scaffold the agent loop (claim → work → emit → close) and move Scout/Profiler/Breaker onto it | the three agents run in parallel, each closing its own leads | 5 |
 | 5 | **Flow**: two identities, register, verify, session, replay | A's session works, B exists, the report names which identity each check used | 6 |
 | 6 | **Flow**: JWT suite (none, weak HMAC, kid, jku, claims, expiry) | each attack is one request against a protected route, proven by the delta | 4 |
 | 7 | **Cartographer**: the authz matrix + two-account oracle | against the lab: B reads A's note; against a hardened app: 401 for B | 5 |
 | 8 | CSRF submission + rate limit/lockout, bounded and restoring | the state changes and is restored; 20 attempts prove no lockout | 4 |
 | 9 | Static → route inventory (Go/Express/FastAPI/Django/Rails/Next) | a folder app's unlinked route is discovered and then attacked | 4 |
 | 10 | Judge: tiers, ledger, fix plan JSON | a run emits a plan whose every item is `proven` and names a file | 4 |
-| 11 | UI: team strip, coverage bar, evidence panels, fix-plan download | the board shows agents working and the diff of one finding | 5 |
+| 11 | **Team layer**: roster, operator attribution on every step and lead, the phrasebook, and the record (hit rate from the ledger) | a run's report names who proved each finding, and the hit rate equals proven/requests from the ledger | 3 |
+| 12 | UI: team strip, coverage bar, evidence panels, fix-plan download | the board shows operators working, attributed, and the diff of one finding | 5 |
+| 13 | **Team screen + operator console** | clicking a face shows that operator's current lead, queue, findings and request meter, live | 2 |
 
-**54 h.** That is the real number; §7 says what to cut if there is less.
+**59 h.** That is the real number; §7 says what to cut if there is less.
 
 ## 7. Cut lines
 
-Cut, last first: 9 → 8 → 11 → 6 → 10 (then the plan is prose, not JSON).
+Cut, last first: 9 → 8 → 13 → 6 → 12 → 10 (then the plan is prose, not JSON).
 
-**Never cut:** 1, 2, 3, 5, 7. Those five are the difference between what exists now and a red team: a
-queue that can deepen, budgets that protect the work, evidence that is replayable, two identities, and
-the authz matrix. Without 7 the tool still cannot prove the single most valuable thing on the
-operator's own app.
+**Never cut:** 1, 2, 3, 5, 7, and 11. Items 1–7 are the difference between what exists now and a red
+team: a queue that can deepen, budgets that protect the work, evidence that is replayable, two
+identities, and the authz matrix. Without 7 the tool still cannot prove the single most valuable thing
+on the operator's own app. Item 11 is the names layer: three hours, and it is the difference between
+"an agent said so" and "@cartographer proved it on this request" — which is what makes the feature
+sellable.
 
 ## 8. What must not change
 
@@ -298,7 +505,9 @@ operator's own app.
 | More agents = more requests | hammering the operator's app | three budgets, per-lead cap, 4-way concurrency ceiling, reserve for the verifier |
 | Stateful testing writes data | a real record damaged | create only where delete was proven; marker prefix; cleanup verified by a follow-up GET; orphans reported |
 | Two identities need registration | some apps have no self-service signup | operator supplies A and B; without them the authz work is skipped **and said** |
-| Agent loops | budget gone, nothing learned | stuck detector: identical (agent, lead, request) three times ⇒ close `no_issue` with the reason |
+| Agent loops | budget gone, nothing learned | stuck detector: identical (operator, lead, request) three times ⇒ close `no_issue` with the reason |
+| Names become theatre | a card that reports nothing the engine did | every number on a console is a query: the claim row, the ledger row, the finding row. `TestTeamNumbersComeFromTheLedger` fails if a displayed figure is computed anywhere else |
+| The team screen is read as a person's judgement | a model's guess wearing a name | the phrasebook is rules, the model may only rephrase the final report, and the Verifier — not an operator — decides truth |
 | False confidence in a "clean" run | the exact failure that makes scanners useless | the coverage ledger, printed; no run reports "nothing found" without saying what it reached |
 | Scope creep into a general scanner | it stops being about your own app | the design targets *your own app* only; public targets need the ownership token |
 
@@ -306,11 +515,27 @@ operator's own app.
 
 A run against `demo/vantage-lab` should read, on the screen and in the report:
 
-- 6 agents, each with leads claimed and closed;
+- 7 operators by name and handle, each with leads claimed and closed, and a console that shows what
+  they are doing as they do it;
 - every one of the 17 manifest weaknesses found, **plus** the two-account IDOR the lab seeds;
 - every finding `proven`, with a replay that works when the Verifier runs it;
 - a coverage line naming what was *not* reached;
+- a hit rate per operator, computed from the ledger, not estimated;
 - a `.fixplan.json` whose items each name a file, a shape and a verification command.
 
 The benchmark (`demo/vantage-lab/manifest.json`) gains the authz entries, so the number that moves is
 the one that matters.
+
+And the test that keeps the team honest, written as a test on purpose:
+
+```go
+// Every number a console shows is a query against a row the engine wrote.
+func TestTeamNumbersComeFromTheLedger(t *testing.T) {
+    // ... run against the lab, then for each operator:
+    //   console.LeadsClaimed == store.CountLeads(runID, op, anyVerdict)
+    //   console.RequestsSpent == store.SumRequests(runID, op)
+    //   console.HitRate == round(proven/requests*100, 1)
+    // A figure that does not match the store is a lie on a screen, and a screen
+    // that can lie is worse than no screen.
+}
+```
