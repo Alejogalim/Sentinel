@@ -26,6 +26,8 @@ type folderRead struct {
 	findings []Finding
 	files    int
 	bytes    int64
+	// movable marks the modules a move_to_server fix can carry, by file.
+	movable map[string]bool
 }
 
 // readFolder walks the tree once, applying the rules. Nothing here calls a
@@ -43,7 +45,7 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 		return folderRead{}, fmt.Errorf("%s is not a folder", abs)
 	}
 
-	out := folderRead{abs: abs}
+	out := folderRead{abs: abs, movable: map[string]bool{}}
 	ignore := loadGitignore(abs)
 	out.notes = append(out.notes, "stack: "+detectStack(abs))
 
@@ -93,12 +95,22 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 			})
 			return nil
 		}
+		if movableLogicModule(filepath.ToSlash(rel), string(body)) {
+			out.movable[filepath.ToSlash(rel)] = true
+		}
 		found := analyzeText(string(body), kindOf(rel), func(line int) Location {
 			return Location{File: filepath.ToSlash(rel), Line: line}
 		})
 		found = append(found, configFindings(rel, string(body), func(line int) Location {
 			return Location{File: filepath.ToSlash(rel), Line: line}
 		})...)
+		// The decision table is a second read of the same file, so it speaks only
+		// where the keyword rules said nothing about logic: one file, one logic finding.
+		if decisionTables && !hasCategory(found, CatLogic) {
+			found = append(found, decisionTableFindings(filepath.ToSlash(rel), string(body), func(line int) Location {
+				return Location{File: filepath.ToSlash(rel), Line: line}
+			})...)
+		}
 		// Build output is regenerated, so patching it would be a lie: the next
 		// build restores the leak. The fix belongs in the source that produced it.
 		if isBuildOutput(rel) {
@@ -112,6 +124,7 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 	if err != nil {
 		return out, err
 	}
+	out.findings = preferMovable(out.findings, out.movable)
 	return out, nil
 }
 

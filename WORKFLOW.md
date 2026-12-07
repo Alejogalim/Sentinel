@@ -506,9 +506,11 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 row = { key, source, severity, category, title, location, autofix }
 //   get_fix_plan  { appId, maxItems? (default 10, cap 25) } -> sentinel.fixplan/v1 plan
 //                 each item's status is open | applied | verified | needs_human
-//   preview_fix   { appId, itemId }  -> { itemId, kind, diff, files, diffHash, selfCheck }
+//   preview_fix   { appId, itemId }  -> { itemId, kind, diff, files, diffHash, selfCheck, followups? }
 //                 selfCheck = { closed, findingsBefore, findingsAfter } from a scan of a scratch
 //                 copy of the folder, or { error }. D-, H-build and T-canaries items. Changes nothing.
+//                 A move_to_server fix (logic in client code) skips the scratch scan: selfCheck is
+//                 { partial:true, followups:n } and followups[] lists the call sites to switch by hand.
 //   harden_build  { appId }  -> { itemId:"H-build", kind, diff, files, diffHash, selfCheck }
 //                 the Vite config at the root: sourcemap off, console and debugger dropped from the
 //                 production bundle. selfCheck = { closed } from a scratch copy. Changes nothing.
@@ -529,6 +531,7 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 D-: a fresh Dragnet scan. R-: the live verification (app needs a URL: no_url).
 //                 A D- item that was never in a scan and never applied is not_found.
 //                 verdict pending_checkout { branch, detail, status }: the fix branch is not in HEAD yet; no verdict recorded.
+//                 verdict cannot_verify { detail, verifyCount, status }: a logic item whose root has no client entry (index.html with a module script), so reachability cannot be proven; never closed, no verdict recorded.
 // Ledger: migration 0015 table mcp_fix_ledger, UNIQUE (app_id, item_id, diff_hash). One diff is
 // applied to one item once. Verdicts are counted on the newest row. needs_human is two
 // still_open verdicts in a row, or two different diffs applied to one item.
@@ -595,9 +598,16 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
   "location": { "url": "...", "file": "...", "line": 42 },
   "evidence": "short excerpt (redacted)", "why": "what a copier gets",
   "fix": "concrete step", "autofix": true }
-// fix.kind: sourcemap|secret_env|secret_proxy|debug_strip|build_harden. build_harden is
-// HardenBuild (harden_build), not Suggest. secret_proxy moves a client-side provider key
+// fix.kind: sourcemap|secret_env|secret_proxy|debug_strip|move_to_server|build_harden. build_harden
+// is HardenBuild (harden_build), not Suggest. secret_proxy moves a client-side provider key
 // behind server/sentinel-proxy-<provider>.mjs; anything it refuses falls back to secret_env.
+// move_to_server moves a client module's exported functions behind server/sentinel-logic-<slug>.mjs
+// (127.0.0.1, allowlisted names, 64 KiB body) and writes a typed <base>.remote shim beside it.
+// Helpers with no business rules stay in the browser: they are copied verbatim into the shim, synchronous.
+// A fix may carry followups[] ("<file>:<line> imports {...} from '<spec>' ..."): the call sites the
+// caller must switch to the shim by hand; Sentinel never rewrites them. verify_fix on a logic finding
+// is proven by the code, not a re-scan: closed when no non-type import chain from a client entry
+// reaches the module and its numeric constants are gone from dist/.
 ```
 
 ```jsonc

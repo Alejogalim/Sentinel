@@ -20,10 +20,13 @@ import (
 type Fix struct {
 	FindingID string   `json:"findingId"`
 	Title     string   `json:"title"`
-	Kind      string   `json:"kind"` // "sourcemap" | "secret_env" | "secret_proxy" | "debug_strip" | "build_harden"
+	Kind      string   `json:"kind"` // "sourcemap" | "secret_env" | "secret_proxy" | "debug_strip" | "move_to_server"
 	Path      string   `json:"path"`
 	Diff      string   `json:"diff"`
 	Files     []string `json:"files"`
+	// Followups are the call sites the caller must change by hand, one line each.
+	// Sentinel does not rewrite them; a move_to_server fix is proven by LogicShipped.
+	Followups []string `json:"followups,omitempty"`
 }
 
 // Fix kinds. The UI keys its one-click buttons and its copy off these strings.
@@ -78,9 +81,12 @@ func Suggest(root string, rep Report) ([]Fix, error) {
 			}
 		case CatDebug:
 			fx, err = suggestDebugStrip(abs, f)
+		case CatLogic:
+			// Logic in the client is moved behind an endpoint: a new server module
+			// and a typed shim, with the call sites listed for the agent to switch.
+			fx, err = suggestMoveLogic(abs, f)
 		default:
-			// Logic in the client, prompts and endpoint maps need a design
-			// decision (move it behind an API), not a text substitution.
+			// Prompts and endpoint maps need a design decision, not a text substitution.
 			continue
 		}
 		switch {

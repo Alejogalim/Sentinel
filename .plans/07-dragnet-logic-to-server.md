@@ -124,3 +124,38 @@ no change to keyword rules or URL-scan rules.
 - verify for logic uses `LogicShipped`, not a re-scan.
 
 ## Notes
+
+- **Conflict with an existing test (not fixed, needs a decision).** `TestFixNoFixForHumanFindings`
+  (`internal/dragnet/fix_test.go`, not in the allow block) asserts a tradequote report yields no
+  fixes. Step 3's `case CatLogic: suggestMoveLogic` makes it offer `move_to_server` for
+  `web/src/lib/pricing.ts`, which is the demo this slice exists for. The test's logic and endpoint
+  expectation must change (logic gets a move, endpoint_map still none); that needs `fix_test.go`
+  in the allow block. Left as is.
+- **Collapse picked the wrong file.** `collapse` keeps the first logic finding per class, so the
+  tradequote "pricing engine" class was reported at `web/src/api.ts`, which exports a class and
+  is refused. Added `preferMovable` in `readFolder`: it reorders only the logic slots so a module
+  the move can carry comes first. Tradequote's logic finding moved from `api.ts:0` to
+  `pricing.ts:0`. StudyForge is unchanged (7 findings, same representative `db.ts`).
+- **Logic findings report line 0.** Pre-existing: `findAnyWord` returns lowercased text, so
+  `lineOf` misses and keyword logic findings have `Line 0`. Outside this slice (`rules.go`).
+- **Exported consts move too.** `pricing.ts` exports `money` as a const, and Materials and Quotes
+  import it. The move carries `export const` values as well as functions, so the shim's `money`
+  is async. The followup says "await each call"; the agent has to make those renders async.
+- **Refusals beyond the plan.** No move for `export default`, `export class`, `export {..}`,
+  `export *`, `let`/`var`, `.vue`/`.svelte`/`.cjs`, or non-ASCII/quoted paths. Oversize body is
+  413 (not 400). A `.js` spec resolves to a `.ts` source (else reachability says "closed" falsely).
+  Side-effect and dynamic imports get a "loads ... without names" followup.
+- **Gap.** The generated server needs a dev/prod route for `/api/logic/<slug>` (Vite proxy). It is
+  in the server header comment, not in the followups.
+- **Unrelated failure.** `internal/witness` `TestStampAndVerifyLive` calls freetsa.org and fails
+  there ("Error during serial number generation"). `TestVerifyClosesWhatTheFixRemoved` is the known one.
+- **Reachability limits.** It follows static, `export ... from`, dynamic `import()` and `require()`.
+  It does not follow glob imports or runtime string paths. `LogicShipped` checks every `dist/`
+  beside an `index.html` (depth two).
+
+- Fix pass: rules vs helpers split (helpers copied into the shim, stay synchronous); TestFixNoFixForHumanFindings expects exactly one move_to_server fix (planner decision).
+
+MEASURE: tradequote pricing move: 3 followups, closed=true
+MEASURE: studyforge findings with decision table 7, without 7
+
+Final fix pass: no client entry -> cannot_verify (never closed, no verdict recorded); test/.d.ts files skipped; deleted module handled; ASCII followups.
