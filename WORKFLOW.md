@@ -487,6 +487,40 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 // fingerprint as a partialFingerprint and "baseline":"accepted" on accepted results.
 ```
 
+```jsonc
+// Sentinel MCP (stdio) — `sentinel-vantage mcp`. Register once in Claude Code:
+//   claude mcp add sentinel -- sentinel-vantage mcp
+// JSON-RPC 2.0 over stdin/stdout, one message per line. Stdout carries protocol only;
+// diagnostics go to stderr. Reads use the same store and routes as the screens; the
+// only write is scan, which stores a report exactly as the Dragnet screen does.
+// Read-only in this version; writes arrive with apply_fix.
+// Tools (each answers structuredContent and a JSON text copy, both redacted):
+//   status        { appId? }                  -> { apps[], posture } or { app, posture }
+//   scan          { appId, live? }            -> { dragnet:{score,findings}, redteam?:{runId,status,score,findings} }
+//                 ai is always false: no source leaves the machine. live:true with a URL runs
+//                 a Red Team attack and waits up to 300 s.
+//   list_findings { appId, source?:"all|dragnet|redteam", minSeverity? } -> { appId, findings:[row] }
+//                 row = { key, source, severity, category, title, location, autofix }
+//   get_fix_plan  { appId, maxItems? (default 10, cap 25) } -> sentinel.fixplan/v1 plan
+// Resources: sentinel://apps (JSON list of apps), sentinel://audit (last 50 lines of
+// $SENTINEL_MCP_AUDIT or ~/.local/share/sentinel/mcp-audit.jsonl; "" when absent).
+// Errors: a tool failure is a result with isError:true and structuredContent
+//   { error: not_found|invalid_input|conflict|unreachable|internal|budget_spent, message }.
+//   Protocol errors: -32700 parse, -32601 unknown method, -32602 bad params or unknown tool.
+// Budget per session: 200 tool calls, 20 real writes (a call with "dryRun": false).
+// Item ids are stable across scans of the same tree:
+//   D-<12 hex>  Dragnet item: SHA-256 of category|file+url|evidence, first 12 hex chars.
+//   R-<12 hex>  Red Team item: the first 12 hex chars of the finding's fingerprint.
+// fixplan/v1 is extended additively. Patch.shape gains (for Dragnet categories):
+//   move_secret_server_side (secret), disable_sourcemaps (sourcemap), strip_debug
+//   (debug_artifact), move_logic_server_side (logic_in_client, prompt_leak),
+//   wire_gateway (endpoint_map). Red Team shapes: config_change (headers|cookies|cors|
+//   tls|methods), add_authz_check (authz), parameterize_query (injection),
+//   encode_output (stored_xss), refactor (anything else).
+// Risk is always { level:"unknown", breakingChange:false }: the change risk is not
+// measured. Verification is always { tool:"verify_fix", expected:"closed" }.
+```
+
 ```go
 // internal/adversary — the engine behind the Vantage section
 type Target struct{ Kind, URL, Root string } // Kind is the app's "web"|"desktop"; URL and Root may both be set

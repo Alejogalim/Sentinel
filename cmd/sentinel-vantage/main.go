@@ -61,6 +61,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "benchmark" {
 		os.Exit(benchmarkCLI(os.Args[2:]))
 	}
+	// `sentinel-vantage mcp` serves the findings and the fix plan to an agent
+	// over stdio. Stdout is the protocol, so nothing else may print there.
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(runMCPCLI(os.Args[2:]))
+	}
 	// `sentinel-vantage core` serves the same API and the same built UI as the
 	// window, with no window: the screens are designed to work in a Chromium tab
 	// too, and the e2e harness needs the core without a desktop session.
