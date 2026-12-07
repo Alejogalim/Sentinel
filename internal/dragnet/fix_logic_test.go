@@ -419,3 +419,101 @@ func TestLogicShippedDeletedModuleIsEmptyAndClosed(t *testing.T) {
 		t.Fatalf("deleted module: %+v, want one entry, unreachable, 0 constants, closed", c)
 	}
 }
+
+// StudyForge's db.ts is a localStorage layer. It has rules and an export, so the
+// move would scaffold a server that cannot run it: no move_to_server fix is offered,
+// and the logic finding stays in the report for a human.
+func TestMoveLogicRefusesStudyForgeDB(t *testing.T) {
+	ctx := context.Background()
+	root := copyDemoTree(t, filepath.Join("..", "..", "demo", "studyforge"))
+	rep, err := ScanFolder(ctx, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixes, err := Suggest(root, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, fx := range fixes {
+		if fx.Kind != KindMoveLogic {
+			continue
+		}
+		n++
+		if fx.Path == "src/lib/db.ts" {
+			t.Fatalf("move_to_server offered for src/lib/db.ts: %+v", fx)
+		}
+	}
+	t.Logf("MEASURE: studyforge move_to_server offers after browser-only guard: %d", n)
+
+	inReport := false
+	for _, f := range rep.Findings {
+		if f.Category == CatLogic && f.Location.File == "src/lib/db.ts" {
+			inReport = true
+		}
+	}
+	if !inReport {
+		t.Fatal("the logic finding for src/lib/db.ts left the report")
+	}
+}
+
+// A module with a rule that also calls a browser global is refused, and the
+// refusal names the global. The control is the same rule without the call.
+func TestMoveLogicRefusesBrowserCallBesideARule(t *testing.T) {
+	const rule = "export function gate(q: number) { return q >= 10 ? 0.1 : 0 }\n"
+	f := Finding{ID: "F-3", Location: Location{File: "src/lib/quote.ts"}}
+
+	root := writeTree(t, map[string]string{
+		"src/lib/quote.ts": rule + "export function saved() { return localStorage.getItem('q') }\n",
+	})
+	_, err := suggestMoveLogic(root, f)
+	if !errors.Is(err, errNoFix) || !strings.Contains(err.Error(), "uses browser-only APIs (localStorage)") {
+		t.Fatalf("err = %v, want errNoFix naming localStorage", err)
+	}
+
+	control := writeTree(t, map[string]string{"src/lib/quote.ts": rule})
+	if _, err := suggestMoveLogic(control, f); err != nil {
+		t.Fatalf("control without the browser call: %v", err)
+	}
+}
+
+// A browser name in a // comment is not a use. A // inside a string literal does
+// not start a comment, so a browser name after it still counts.
+func TestMoveLogicIgnoresBrowserNamesInComments(t *testing.T) {
+	const text = "// localStorage is our DB; window.location and alert(x) are not used here\n" +
+		"export function gate(q: number) { return q >= 10 ? 1 : 0 }\n"
+	if got := browserOnlyAPIs(text); len(got) != 0 {
+		t.Fatalf("comment-only uses = %v, want none", got)
+	}
+	root := writeTree(t, map[string]string{"src/lib/quote.ts": text})
+	if _, err := suggestMoveLogic(root, Finding{ID: "F-4", Location: Location{File: "src/lib/quote.ts"}}); err != nil {
+		t.Fatalf("a comment mentioning browser APIs refused the move: %v", err)
+	}
+}
+
+func TestBrowserOnlyAPIs(t *testing.T) {
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"const u = 'http://localhost:5174/x'\nexport const k = 1", ""},
+		{"const s = 'a//b'; localStorage.x", "localStorage"},
+		{"localStorage.a(); localStorage.b()", "localStorage"},
+		{"XMLHttpRequest; localStorage", "localStorage XMLHttpRequest"},
+		{"this.location.href", ""},
+		{"location.href", "location"},
+		{"const x = 1\nlocation.reload()", "location"},
+		{"window.open(u)", "window"},
+		{"document.title = 'x'", "document"},
+		{"navigator.userAgent", "navigator"},
+		{"alert('hi')", "alert"},
+		{"myalert(1); mylocalStorage", ""},
+		{"indexedDB.open('db')", "indexedDB"},
+		{"sessionStorage.clear()", "sessionStorage"},
+	}
+	for _, c := range cases {
+		if got := strings.Join(browserOnlyAPIs(c.text), " "); got != c.want {
+			t.Fatalf("browserOnlyAPIs(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+}

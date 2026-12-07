@@ -96,11 +96,8 @@ Dragnet counts change between runs; the shape does not.
 == 1. register StudyForge, scan it, read the plan
 app 1: StudyForge
 dragnet score 17, findings 7
-plan has 6 autofix item(s)
+plan has 5 autofix item(s)
 == 2. preview, apply in place, verify every autofix item
-D-3a4ed538ec5e is move_to_server: previewed only, the call sites below change by hand
-  src/App.tsx:5 imports {loadCards, loadNotes, loadReviews, newId, resetEverything, saveCards, saveNotes, saveReviews, seedIfEmpty, type Card, type Note, type ReviewEntry,} from './lib/db' - import from './lib/db.remote' and await loadCards, loadNotes, loadReviews, resetEverything, saveCards, saveNotes, saveReviews, seedIfEmpty
-  src/main.tsx:4 imports {seedIfEmpty} from './lib/db' - import from './lib/db.remote' and await seedIfEmpty
 == 3. protect StudyForge: the gateway config, applied and verified
 run: sentinel-perimeter serve -config sentinel/perimeter.yaml
 == 4. TradeQuote web: register, scan, preview the move_to_server item
@@ -109,19 +106,18 @@ followups for D-e11ef591eb02 (switch these call sites by hand, then verify_fix):
   src/screens/NewQuote.tsx:4 imports {computeTotals, money, priceLine} from '../lib/pricing' - import from '../lib/pricing.remote' and await computeTotals, priceLine
   src/screens/Quotes.tsx:4 imports {money} from '../lib/pricing' - import from '../lib/pricing.remote' (helpers only, stays synchronous)
 == 5. measure StudyForge
-  dragnet.score = 52  [dragnet scan (stored), at 2026-12-07T01:58:17Z]
-  dragnet.findings = 4  [dragnet scan (stored), at 2026-12-07T01:58:17Z]
-  tripwire.canaries = 6  [tripwire canary set (stored), at 2026-12-07T01:58:17Z]
-  fixes.applied = 0  [mcp fix ledger (stored), at 2026-12-07T01:58:17Z]
-  fixes.verified = 6  [mcp fix ledger (stored), at 2026-12-07T01:58:17Z]
-  fixes.needs_human = 0  [mcp fix ledger (stored), at 2026-12-07T01:58:17Z]
+  dragnet.score = 52  [dragnet scan (stored), at 2026-12-07T02:10:08Z]
+  dragnet.findings = 4  [dragnet scan (stored), at 2026-12-07T02:10:08Z]
+  tripwire.canaries = 6  [tripwire canary set (stored), at 2026-12-07T02:10:08Z]
+  fixes.applied = 0  [mcp fix ledger (stored), at 2026-12-07T02:10:08Z]
+  fixes.verified = 6  [mcp fix ledger (stored), at 2026-12-07T02:10:08Z]
+  fixes.needs_human = 0  [mcp fix ledger (stored), at 2026-12-07T02:10:08Z]
   missing: redteam: no run stored
   missing: perimeter: not running
 
 == summary
 ITEM             KIND             SELF-CHECK   VERDICT
 D-4ef674c48fc1   secret_proxy     closed       closed
-D-3a4ed538ec5e   move_to_server   partial      preview only, followups by hand
 D-b67dee214010   sourcemap        closed       closed
 D-3dad23a419d2   debug_strip      closed       closed
 D-991ca3056d33   debug_strip      closed       closed
