@@ -41,7 +41,7 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 	return []mcp.Tool{
 		{
 			Name:        "preview_fix",
-			Description: "Preview the fix for one item (D-... Dragnet, H-build or T-canaries): its unified diff, the diffHash apply_fix needs, and a self-check on a scratch copy of the folder that says whether the fix closes the finding. Changes nothing.",
+			Description: "Preview the fix for one item (D-... Dragnet, H-build or T-canaries): its unified diff, the diffHash apply_fix needs, and a self-check on a scratch copy of the folder that says whether the fix closes the finding. A move_to_server fix (logic in client code) skips the scratch check: it answers selfCheck {partial, followups} and followups, the call sites to switch by hand before verify_fix. Changes nothing.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
 			Call:        e.toolPreviewFix,
 		},
@@ -54,7 +54,7 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 		},
 		{
 			Name:        "verify_fix",
-			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item, a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, and a search of the folder for the marks for T-canaries. Records the verdict. An item still open after two checks is needs_human.",
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, and a search of the folder for the marks for T-canaries. Records the verdict. An item still open after two checks is needs_human.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
 			Call:        e.toolVerifyFix,
 		},
@@ -120,14 +120,18 @@ func (e *mcpEnv) preview(ctx context.Context, app store.App, itemID string) (map
 	} else {
 		check = res
 	}
-	return map[string]any{
+	out := map[string]any{
 		"itemId":    itemID,
 		"kind":      item.Kind,
 		"diff":      item.Diff,
 		"files":     item.Files,
 		"diffHash":  hash,
 		"selfCheck": check,
-	}, hash, nil
+	}
+	if item.Kind == dragnet.KindMoveLogic {
+		out["followups"] = item.Followups
+	}
+	return out, hash, nil
 }
 
 func (e *mcpEnv) toolHardenBuild(ctx context.Context, args json.RawMessage) (out any, err error) {
@@ -317,6 +321,20 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 	if err != nil {
 		return nil, err
 	}
+	if verdict == "cannot_verify" {
+		// Nothing was checked, so no verdict is recorded and the count stays.
+		count := 0
+		if n := len(rows); n > 0 {
+			count = rows[n-1].VerifyCount
+		}
+		return map[string]any{
+			"itemId":      a.ItemID,
+			"verdict":     verdict,
+			"detail":      detail,
+			"verifyCount": count,
+			"status":      itemState(rows),
+		}, nil
+	}
 	row, err := e.st.RecordVerdict(ctx, app.ID, a.ItemID, verdict)
 	if err != nil {
 		return nil, err
@@ -352,15 +370,20 @@ func branchInHead(ctx context.Context, root, branch string) (contained, ok bool)
 
 // verifyDragnet re-scans the folder and asks whether the finding is still there.
 // An item that was never in a scan and never applied is refused: a missing
-// finding is only "closed" when there was one to close.
+// finding is only "closed" when there was one to close. A logic finding is not
+// re-scanned: its module is checked by reachability and the built bundle.
 func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string) (string, string, error) {
 	known := false
+	logicFile := ""
 	if prior, ok, err := e.st.LoadReport(ctx, app.ID); err != nil {
 		return "", "", err
 	} else if ok {
 		for _, f := range prior.Findings {
 			if fixplan.DragnetItemID(f) == itemID {
 				known = true
+				if f.Category == dragnet.CatLogic && f.Location.File != "" && strings.TrimSpace(app.Root) != "" {
+					logicFile = f.Location.File
+				}
 			}
 		}
 	}
@@ -373,6 +396,9 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 	}
 	if !known {
 		return "", "", &mcp.ToolError{Code: "not_found", Message: "no finding or applied fix has that item id on this app"}
+	}
+	if logicFile != "" {
+		return verifyLogic(app.Root, logicFile)
 	}
 
 	var rep dragnet.Report
@@ -387,6 +413,33 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 		}
 	}
 	return "closed", "a fresh scan no longer finds it", nil
+}
+
+// verifyLogic asks the code whether a client module is still shipped: reached
+// from a client entry, or still carrying its numeric constants in dist/. With no
+// client entry nothing can be proven, so the answer is cannot_verify, not closed.
+func verifyLogic(root, rel string) (string, string, error) {
+	lc, err := dragnet.LogicShipped(root, rel)
+	if err != nil {
+		return "", "", err
+	}
+	if lc.Entries == 0 {
+		return "cannot_verify", "no client entry (index.html with a module script) was found, so reachability cannot be proven; Sentinel will not call this closed", nil
+	}
+	verdict := "still_open"
+	if lc.Closed {
+		verdict = "closed"
+	}
+	var detail string
+	switch {
+	case lc.Reachable:
+		detail = "reachable: " + strings.Join(lc.Chain, " → ")
+	case !lc.DistChecked:
+		detail = "not reachable from the client entry; no dist/ to check"
+	default:
+		detail = fmt.Sprintf("not reachable from the client entry; %d/%d constants in dist", lc.InDist, lc.Constants)
+	}
+	return verdict, detail, nil
 }
 
 // verifyRedTeam runs the live check behind one Red Team finding and takes its verdict.
@@ -478,10 +531,12 @@ const (
 // resolvedItem is one fix the fix tools can preview, check and apply, whatever
 // kind of item it is. Diff and Files are what a reviewer reads; SelfCheck proves
 // the fix on a scratch copy; Apply writes it, on a branch when branch is true.
+// Followups are the call sites a move_to_server fix leaves for the agent.
 type resolvedItem struct {
 	Kind      string
 	Diff      string
 	Files     []string
+	Followups []string
 	SelfCheck func(ctx context.Context) (any, error)
 	Apply     func(ctx context.Context, branch bool) (branchName, from string, err error)
 }
@@ -507,11 +562,21 @@ func (e *mcpEnv) resolveDragnet(ctx context.Context, app store.App, itemID strin
 	if err != nil {
 		return resolvedItem{}, err
 	}
+	followups := fx.Followups
+	if followups == nil {
+		followups = []string{}
+	}
 	return resolvedItem{
-		Kind:  fx.Kind,
-		Diff:  fx.Diff,
-		Files: fx.Files,
+		Kind:      fx.Kind,
+		Diff:      fx.Diff,
+		Files:     fx.Files,
+		Followups: followups,
 		SelfCheck: func(ctx context.Context) (any, error) {
+			if fx.Kind == dragnet.KindMoveLogic {
+				// A scratch copy with the new server file proves nothing about the
+				// imports; the move is proven by verify_fix once they are switched.
+				return map[string]any{"partial": true, "followups": len(followups)}, nil
+			}
 			return dragnet.SelfCheck(ctx, app.Root, fx, finding)
 		},
 		Apply: func(ctx context.Context, branch bool) (string, string, error) {

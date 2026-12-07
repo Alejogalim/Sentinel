@@ -683,14 +683,21 @@ func TestFixNoFixForHumanFindings(t *testing.T) {
 	root := copyDemo(t, "tradequote")
 	rep := scan(t, root)
 
+	// Slice 07: a decision-table module now has a move_to_server scaffold; everything else stays human.
 	fixes := suggest(t, root, rep)
+	var moves []Fix
 	for _, f := range rep.Findings {
-		if _, ok := fixForFinding(fixes, f.ID); ok {
-			t.Errorf("offered a patch for %s %s", f.Category, f.Location)
+		fx, ok := fixForFinding(fixes, f.ID)
+		if !ok {
+			continue
 		}
+		if f.Category != CatLogic || fx.Kind != KindMoveLogic || fx.Path != "web/src/lib/pricing.ts" {
+			t.Errorf("offered a patch for %s %s: %+v", f.Category, f.Location, fx)
+		}
+		moves = append(moves, fx)
 	}
-	if len(fixes) != 0 {
-		t.Errorf("expected no fixes for a report of logic and endpoints, got %+v", fixes)
+	if len(moves) != 1 || len(fixes) != 1 {
+		t.Errorf("expected exactly one move_to_server fix for web/src/lib/pricing.ts, got %+v", fixes)
 	}
 
 	urlReport := Report{
