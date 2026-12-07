@@ -93,6 +93,8 @@ type sim struct {
 	scriptBodies map[string][]byte
 	// inlineScripts is the page's own inline script text, for the same reason.
 	inlineScripts []string
+	// inventory is the routes the source declares, when the target is a folder.
+	inventory []routeFact
 	// leadRows is every lead the run filed, as it closed. The report carries it
 	// so a reader can see which hypotheses were tested and which ran out of room.
 	leadRows []LeadRow

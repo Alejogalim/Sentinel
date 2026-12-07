@@ -194,6 +194,12 @@ type Report struct {
 	Coverage []CoverageRow `json:"coverage,omitempty"`
 	// Ledger is what each operator spent, against the reserve the Verifier kept.
 	Ledger []LedgerRow `json:"ledger,omitempty"`
+	// Routes is the inventory the source declared, when the target was a folder.
+	// It is JSON text rather than a struct because it is a list the screen shows
+	// and the fix plan cites, not something the engine reasons about afterwards.
+	Routes string `json:"routes,omitempty"`
+	// RouteCount is how many routes that inventory holds, for a one-line summary.
+	RouteCount int `json:"routeCount,omitempty"`
 }
 
 // LeadRow is one lead as the report and the screen read it.

@@ -78,6 +78,21 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	s.depth = 0
 	s.static(ctx)
 
+	// The route inventory reads the app's own router. It is what lets a folder
+	// target be attacked as thoroughly as a URL target: the crawl cannot see a
+	// route behind a role check, and the source names it.
+	if facts := s.routeInventory(ctx); len(facts) > 0 {
+		s.inventory = facts
+		s.step("inventory", "Read the app's router", routeInventorySummary(facts), len(facts))
+		for f := range facts {
+			fact := facts[f]
+			s.coverage = append(s.coverage, CoverageItem{
+				Kind: "route", State: "declared",
+				Detail: fact.Method + " " + fact.Path,
+			})
+		}
+	}
+
 	// Collapse repeats before numbering and before the plan: the summary must
 	// count the rows the screen shows, not the probes that fired.
 	s.findings = dedupe(s.findings)
@@ -116,6 +131,10 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	rep.Notes = append([]string{}, s.notes...)
 	rep.Score = score(s.findings)
 	rep.Leads = s.leadRows
+	if len(s.inventory) > 0 {
+		rep.Routes = inventoryAsJSON(s.inventory)
+		rep.RouteCount = len(s.inventory)
+	}
 	for _, c := range s.coverage {
 		rep.Coverage = append(rep.Coverage, CoverageRow{Kind: c.Kind, State: c.State, Detail: c.Detail})
 	}
