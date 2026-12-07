@@ -285,6 +285,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   /** A finished run whose report could not be stored: a warning, not a failure. */
   const [warning, setWarning] = useState<string | null>(null)
   const [history, setHistory] = useState<VantageRunSummary[]>([])
+  /** The app the picker is on right now, for a request that may resolve late. */
+  const selectedRef = useRef<number | null>(null)
   /** What this run changed: new, still open, proved gone. */
   const [diff, setDiff] = useState<VantageStatus['diff'] | null>(null)
   const [announcement, setAnnouncement] = useState('')
@@ -305,6 +307,12 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   useEffect(() => {
     if (selected === null && apps.length > 0) setSelected(apps[0].id)
   }, [apps, selected])
+
+  // The ref follows the picker in the same commit as the state, so a late
+  // response compares against what the operator sees.
+  useEffect(() => {
+    selectedRef.current = selected
+  }, [selected])
 
   // A report and its transcript belong to one app: switching starts clean.
   useEffect(() => {
@@ -340,10 +348,15 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
 
   const loadHistory = useCallback(async () => {
     if (selected === null || status !== 'online') return
+    // The app that asked. A response that arrives after the operator moved on is
+    // about a different app, and writing it would show one app's runs under
+    // another's name while the API was answering correctly all along.
+    const wanted = selected
     try {
-      setHistory(await api.vantageRuns(selected, 8))
+      const runs = await api.vantageRuns(wanted, 8)
+      setHistory((prev) => (wanted === selectedRef.current ? runs : prev))
     } catch {
-      setHistory([]) // a core without the route: the screen still runs
+      setHistory((prev) => (wanted === selectedRef.current ? [] : prev))
     }
   }, [selected, status])
 
