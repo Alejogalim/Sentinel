@@ -79,6 +79,7 @@ const (
 	signalDecoy           = "decoy"
 	signalShieldPrefix    = "shield:"
 	signalVouchQuota      = "vouch_quota"
+	signalCoverage        = "coverage"
 )
 
 // vouchWindow is how long one verified token session's export count lasts.
@@ -248,6 +249,7 @@ type Gateway struct {
 	sessions     map[string]*session
 	ipWindows    map[string]*ipWindow
 	vouchExports map[string]vouchUse // verified token session -> exports in its window
+	cov          coverage            // distinct records served to heavy readers in the rolling hour
 	absorbed     int
 	blocked      int
 	lastSweep    time.Time
@@ -285,6 +287,7 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		sessions:     make(map[string]*session),
 		ipWindows:    make(map[string]*ipWindow),
 		vouchExports: make(map[string]vouchUse),
+		cov:          coverage{seen: make(map[uint64]time.Time)},
 		sem:          make(chan struct{}, maxTarpits),
 		tarpitDelay:  defaultTarpitDelay,
 		aiSem:        make(chan struct{}, maxAIReasons),
@@ -929,6 +932,31 @@ func (g *Gateway) ipPinned(ip string, now time.Time) bool {
 	return w != nil && now.Before(w.pinUntil)
 }
 
+// heavyAfter reports whether session id would hold at least the heavy-reader threshold of
+// distinct records once hashes are delivered to it: the coverage budget judges a session on
+// what it holds after the response, so a fresh session is not light for its first pages.
+func (g *Gateway) heavyAfter(id string, hashes []uint64, b Budget) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s := g.sessions[id]
+	if s == nil {
+		return false
+	}
+	n := len(s.records)
+	fresh := make(map[uint64]struct{}, len(hashes))
+	for _, h := range hashes {
+		if _, ok := s.records[h]; ok {
+			continue
+		}
+		if _, ok := fresh[h]; ok {
+			continue
+		}
+		fresh[h] = struct{}{}
+		n++
+	}
+	return n >= heavyThreshold(b)
+}
+
 // ipWouldExceed reports whether delivering hashes would take ip past limit distinct records
 // in the rolling day, counting only hashes the address does not hold yet.
 func (g *Gateway) ipWouldExceed(ip string, hashes []uint64, limit int, now time.Time) bool {
@@ -1315,6 +1343,28 @@ func (g *Gateway) modify(resp *http.Response) error {
 	if len(hashes) == 0 {
 		return nil
 	}
+	// The coverage budget withholds a heavy reader's response that would take the records
+	// served to heavy readers this hour past CoveragePerHour, when it holds a record they were
+	// not already served in that hour. A response that takes nothing new is delivered. Heavy
+	// is judged on the session's records after this response, and the same decision decides
+	// the coverage add below.
+	limit := cfg.Budget.CoveragePerHour
+	heavy := limit > 0 && !info.verified && g.heavyAfter(info.id, hashes, cfg.Budget)
+	if heavy {
+		g.mu.Lock()
+		g.cov.prune(now)
+		fresh := g.cov.wouldAddNew(hashes)
+		served := g.cov.count()
+		g.mu.Unlock()
+		if fresh > 0 && served+fresh > limit {
+			g.mark(info.id, func(s *session) { s.addSignal(signalCoverage) })
+			g.blockedAdd(1)
+			g.publish(events.Event{TS: now, Session: info.id, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: info.level,
+				Reason: fmt.Sprintf("coverage: heavy readers received %d distinct records this hour", served)})
+			withheld(resp)
+			return nil
+		}
+	}
 	// The address budget withholds a response that would take it past its rolling day: the
 	// copier never receives the page that crosses 800 records, and every later data request
 	// from the address is refused until the window clears.
@@ -1335,6 +1385,11 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// records for a verified export is the honest reading, since no budget was approached.
 	if !info.verified {
 		g.noteRecords(info.id, info.ip, hashes, now)
+		if heavy {
+			g.mu.Lock()
+			g.cov.add(hashes, now)
+			g.mu.Unlock()
+		}
 	}
 	// The records were counted in canonical form — where they are counted at all — so reordering
 	// their keys changes no count; a flagged session's decoy rows are appended after the count
