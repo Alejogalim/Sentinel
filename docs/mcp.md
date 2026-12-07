@@ -42,7 +42,7 @@ Reads only. Nothing is written:
 - `get_fix_plan`: the ordered fix plan (`sentinel.fixplan/v1`) from the stored findings.
 - `preview_fix`: the diff, the `diffHash` and a self-check for one item; changes nothing.
 - `harden_build`: previews the hardened production build for a folder with a Vite config (`H-build`).
-- `protect`: previews `sentinel/perimeter.yaml` (`P-perimeter`) that fronts an upstream, and the command that starts the gateway.
+- `protect`: previews `sentinel/perimeter.yaml` (`P-perimeter`) that fronts an upstream, and the command that starts the gateway. The file turns on the coverage budget (`budget.coverage_per_hour: 600`), which caps the distinct records heavy readers can take per hour, so rotating addresses cannot copy the catalogue; a bare install keeps it off.
 - `measure`: the numbers Sentinel holds for an app, each with its source and `at`, and the ones it does not have. Live reads carry the read time as `at`: the Perimeter gateway's counts, and the canary and fix-ledger counts read from the store. Dragnet and Red Team numbers carry the time they were produced.
 
 Writes Sentinel's own store. Nothing in your repo changes:

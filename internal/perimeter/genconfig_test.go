@@ -227,3 +227,57 @@ func TestGenerateConfigPinsAnExistingBundleAsTilde(t *testing.T) {
 		t.Fatalf("loaded maze_bundle = %q, want %q", cfg.MazeBundle, bundle)
 	}
 }
+
+// writeGenerated writes out to a temp file and loads it with LoadConfig, with the env
+// overrides cleared so the test reads the file alone.
+func writeGenerated(t *testing.T, out []byte) Config {
+	t.Helper()
+	for _, k := range []string{"PERIMETER_LISTEN", "PERIMETER_UPSTREAM", "PERIMETER_ADMIN", "PERIMETER_MAZE", "PERIMETER_VOUCH_PUB", "PERIMETER_TRIPWIRE_LEDGER"} {
+		t.Setenv(k, "")
+	}
+	path := filepath.Join(t.TempDir(), "perimeter.yaml")
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig of generated file: %v\n%s", err, out)
+	}
+	return cfg
+}
+
+// protect turns the coverage budget on, and the generated file says so in its header.
+func TestGenerateConfigTurnsCoverageOnForProtect(t *testing.T) {
+	out, err := GenerateConfig(GenOpts{Upstream: "https://shop.example"})
+	if err != nil {
+		t.Fatalf("GenerateConfig: %v", err)
+	}
+	if !strings.Contains(string(out), "# budget.coverage_per_hour: distinct records all heavy readers together may receive per hour (0 = off).\n") {
+		t.Fatalf("coverage header line missing:\n%s", out)
+	}
+	cfg := writeGenerated(t, out)
+	if cfg.Budget.CoveragePerHour != 600 {
+		t.Fatalf("coverage_per_hour = %d, want 600", cfg.Budget.CoveragePerHour)
+	}
+	if cfg.Budget.HeavyReaderRecords != 50 {
+		t.Fatalf("heavy_reader_records = %d, want 50", cfg.Budget.HeavyReaderRecords)
+	}
+}
+
+// An explicit CoveragePerHour in the options is written in place of the protect default.
+func TestGenerateConfigHonoursExplicitCoveragePerHour(t *testing.T) {
+	out, err := GenerateConfig(GenOpts{Upstream: "https://shop.example", CoveragePerHour: 900})
+	if err != nil {
+		t.Fatalf("GenerateConfig: %v", err)
+	}
+	if cfg := writeGenerated(t, out); cfg.Budget.CoveragePerHour != 900 {
+		t.Fatalf("coverage_per_hour = %d, want 900", cfg.Budget.CoveragePerHour)
+	}
+}
+
+// Bare installs stay off: DefaultConfig is not changed by the protect default.
+func TestDefaultConfigCoverageStaysOff(t *testing.T) {
+	if got := DefaultConfig().Budget.CoveragePerHour; got != 0 {
+		t.Fatalf("DefaultConfig coverage_per_hour = %d, want 0", got)
+	}
+}
