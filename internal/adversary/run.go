@@ -145,6 +145,7 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 		}
 	}
 	rep.Summary = s.summary
+	rep.Plan = fixPlanJSON(s.fixPlan)
 	rep.Model = s.model
 	rep.Session = opts.Auth.Describe()
 	rep.SessionRejected = s.sessionRejected

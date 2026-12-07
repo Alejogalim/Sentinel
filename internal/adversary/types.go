@@ -200,6 +200,9 @@ type Report struct {
 	Routes string `json:"routes,omitempty"`
 	// RouteCount is how many routes that inventory holds, for a one-line summary.
 	RouteCount int `json:"routeCount,omitempty"`
+	// Plan is the ordered remediation plan as JSON: what a coding agent executes.
+	// The prose Summary is for the person; this is for the tool.
+	Plan string `json:"plan,omitempty"`
 }
 
 // LeadRow is one lead as the report and the screen read it.

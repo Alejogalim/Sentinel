@@ -93,6 +93,8 @@ type sim struct {
 	scriptBodies map[string][]byte
 	// inlineScripts is the page's own inline script text, for the same reason.
 	inlineScripts []string
+	// fixPlan is the ordered, machine-readable remediation plan.
+	fixPlan FixPlan
 	// inventory is the routes the source declares, when the target is a folder.
 	inventory []routeFact
 	// leadRows is every lead the run filed, as it closed. The report carries it
