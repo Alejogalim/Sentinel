@@ -151,7 +151,12 @@ type Finding struct {
 // Step is one agent's contribution to the run, streamed to the screen and kept
 // in the report so a completed run still reads as a transcript.
 type Step struct {
-	Agent    string    `json:"agent"`
+	// Agent is the operator handle: what the queue, the ledger and the wire use.
+	Agent string `json:"agent"`
+	// Name is the operator's name, and Role is the one job it does, so the
+	// transcript reads like a team and the UI has a strip to colour.
+	Name     string    `json:"name,omitempty"`
+	Role     string    `json:"role,omitempty"`
 	Title    string    `json:"title"`
 	Detail   string    `json:"detail"`
 	At       time.Time `json:"at"`
@@ -203,6 +208,10 @@ type Report struct {
 	// Plan is the ordered remediation plan as JSON: what a coding agent executes.
 	// The prose Summary is for the person; this is for the tool.
 	Plan string `json:"plan,omitempty"`
+	// Team is one row per operator with the work it did, for the team strip.
+	Team []Telemetry `json:"team,omitempty"`
+	// Roster is who each operator is: the name and the one job it does.
+	Roster []TeamMember `json:"roster,omitempty"`
 }
 
 // LeadRow is one lead as the report and the screen read it.

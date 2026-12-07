@@ -218,7 +218,13 @@ func newSim(t Target, opts Options) *sim {
 
 // step records one agent's result and hands it to the live transcript.
 func (s *sim) step(agent, title, detail string, findings int) {
-	st := Step{Agent: agent, Title: title, Detail: detail, At: time.Now().UTC(), Findings: findings}
+	// The name and role ride along on every step: a report with five anonymous
+	// handles is a scanner with extra steps, and the UI colours a strip by them.
+	m := Member(agent)
+	st := Step{
+		Agent: agent, Name: m.Name, Role: m.Role,
+		Title: title, Detail: detail, At: time.Now().UTC(), Findings: findings,
+	}
 	s.steps = append(s.steps, st)
 	if s.opts.OnStep != nil {
 		s.opts.OnStep(st)

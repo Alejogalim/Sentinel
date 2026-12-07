@@ -146,6 +146,8 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	}
 	rep.Summary = s.summary
 	rep.Plan = fixPlanJSON(s.fixPlan)
+	rep.Team = buildTelemetry(s.leadRows, rep.Ledger)
+	rep.Roster = append([]TeamMember{}, Team...)
 	rep.Model = s.model
 	rep.Session = opts.Auth.Describe()
 	rep.SessionRejected = s.sessionRejected
