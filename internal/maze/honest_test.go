@@ -3,6 +3,7 @@ package maze
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 )
 
@@ -190,5 +191,44 @@ func TestHonestFilesEmptyLicense(t *testing.T) {
 		if hidden := HiddenUnicode(body); len(hidden) > 0 {
 			t.Errorf("%s contains hidden Unicode %s", name, labels(hidden))
 		}
+	}
+}
+
+// SENTINEL_MAZE_CONTACT replaces the placeholder address in the files that name
+// it. An address that cannot sit on one plain ASCII line falls back to it.
+func TestContactOverride(t *testing.T) {
+	const real = "ops@acme.dev"
+	files := HonestFilesWithContact("tradequote", "All rights reserved.", real)
+	for _, name := range []string{"AGENTS.md", "llms.txt"} {
+		if !strings.Contains(files[name], "<"+real+">") {
+			t.Errorf("%s does not name the contact %q", name, real)
+		}
+		if strings.Contains(files[name], Contact) {
+			t.Errorf("%s still names the placeholder %q", name, Contact)
+		}
+	}
+
+	bad := []string{
+		"",
+		"two words@acme.dev",
+		"ops@acme.dev\nInjected: yes",
+		"ops@acme.dev\tx",
+		"ops@acme\u00ad.dev",
+		strings.Repeat("a", 121) + "@acme.dev",
+	}
+	for _, c := range bad {
+		got := HonestFilesWithContact("tradequote", "All rights reserved.", c)
+		if !strings.Contains(got["llms.txt"], "<"+Contact+">") {
+			t.Errorf("contact %q was not replaced by the placeholder", c)
+		}
+	}
+
+	if !strings.Contains(HonestFiles("tradequote", "All rights reserved.")["llms.txt"], "<"+Contact+">") {
+		t.Error("HonestFiles no longer uses the placeholder contact")
+	}
+
+	b := BuildFor("tradequote", nil, nil, "All rights reserved.", real, time.Now())
+	if !strings.Contains(b.Files["AGENTS.md"], "<"+real+">") {
+		t.Error("BuildFor did not pass the contact through to the honest files")
 	}
 }

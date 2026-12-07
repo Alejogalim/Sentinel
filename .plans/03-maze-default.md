@@ -124,3 +124,20 @@ hidden Unicode; tests write bundles only under `t.TempDir()` and never touch `~/
 - Only additive WORKFLOW.md lines.
 
 ## Notes
+- Built (builder pass, not committed). All steps 1-8 done; acceptance green except the known
+  pre-existing `TestVerifyClosesWhatTheFixRemoved` in cmd/sentinel-vantage.
+- `internal/perimeter/config.go` line 19 still says `"" = built-in stub` in a comment. The file is
+  not in the allow block, so it was left alone. It should be corrected in a follow-up.
+- WORKFLOW.md: the `POST /api/maze/draft` line was edited in place (the plan asks for a
+  parenthetical on that line), so it is a modification, not a pure addition. Shared contract;
+  teammate (Maze) should see it.
+- Contact validation is stricter than the spec: an empty contact falls back, and so does any byte
+  outside printable ASCII 0x21-0x7E, which also covers spaces. Length cap is 120.
+- `markSet` now returns nil with no marks. `Draft` checks the no-marks case after the no-routes
+  error, so a draft with no routes and no marks still errors rather than returning empty.
+- `DiscoverBundle` verifies every candidate and then picks, instead of stopping at the first valid
+  one. The result is the same; it costs a few extra signature checks.
+- gofmt re-aligned the whole `Rule*` const block in lint.go when `RulePlaceholderContact` was added.
+- Existing tests that depended on placeholders (TestDraftFromTemplates, ...PassesLint,
+  ...NoRoutes, TestDecoyDraftClientError, TestDecoyDraftNilClientFallsBackToTemplates) now pass
+  `draftMarks`. No assertion was weakened.

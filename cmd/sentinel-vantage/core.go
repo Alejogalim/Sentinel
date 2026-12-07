@@ -1036,7 +1036,11 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		} else {
 			decoys = maze.DraftFromTemplates(target.Name, routes, canaries).Decoys
 		}
-		draft := maze.Build(target.Name, routes, decoys, mazeLicense, time.Now())
+		contact := os.Getenv("SENTINEL_MAZE_CONTACT")
+		if contact == "" {
+			contact = maze.Contact
+		}
+		draft := maze.BuildFor(target.Name, routes, decoys, mazeLicense, contact, time.Now())
 
 		problems := append(draftProblems, maze.Lint(draft)...)
 		mazeMu.Lock()

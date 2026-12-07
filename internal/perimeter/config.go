@@ -16,7 +16,7 @@ type Config struct {
 	Ladder     Ladder       `yaml:"ladder" json:"ladder"`
 	Shield     ShieldConfig `yaml:"shield" json:"shield"`           // attack signatures and abuse limits
 	Budget     Budget       `yaml:"budget" json:"budget"`           // anti-copy budgets
-	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = built-in stub
+	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = newest verifying bundle in the Maze dir, else honest notices
 	VouchPub   string       `yaml:"vouch_pub" json:"vouch_pub"`     // Ed25519 key for the verified-client tier; "" = gate off
 	// VouchExportsPerToken is how many times one verified token session may export per
 	// 15 minutes before the export answers 429. Zero or less means 2.

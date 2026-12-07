@@ -526,3 +526,30 @@ func TestLintBlocksWhatTheAuditFound(t *testing.T) {
 		}
 	}
 }
+
+// A bundle that still names the placeholder address gets one warning, and the
+// warning never blocks: the owner can approve on a dev machine and fix it later.
+func TestLintWarnsPlaceholderContact(t *testing.T) {
+	ps := Lint(testBundle())
+	var got []Problem
+	for _, p := range ps {
+		if p.Rule == RulePlaceholderContact {
+			got = append(got, p)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("placeholder-contact reported %d times, want once: %+v", len(got), ps)
+	}
+	if got[0].Severity != SeverityWarn {
+		t.Errorf("placeholder-contact severity = %q, want %q", got[0].Severity, SeverityWarn)
+	}
+	if Blocking(ps) {
+		t.Fatalf("placeholder contact blocks the bundle: %+v", ps)
+	}
+
+	real := testBundle()
+	real.Files = HonestFilesWithContact("tradequote", "All rights reserved.", "ops@acme.dev")
+	if hasRule(Lint(real), RulePlaceholderContact) {
+		t.Fatal("a real contact is still reported as a placeholder")
+	}
+}

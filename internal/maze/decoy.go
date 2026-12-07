@@ -48,8 +48,9 @@ const (
 // The model may only propose routes under the real route paths passed in; a
 // proposal outside that allowlist is dropped rather than "fixed", because a
 // decoy on an invented top-level path is a giveaway. Canaries always come from
-// the caller (Tripwire in production, PlaceholderCanaries until L2 ships), never
-// from the model: the marks must be values we can later search for. Every body
+// the caller (Tripwire in production), never from the model: the marks must be
+// values we can later search for. With no marks there is nothing to search for,
+// so the draft carries no decoys at all rather than placeholder ones. Every body
 // passes through ai.Redact, so a model that parrots a real secret into a decoy
 // gets it replaced before the content can reach a crawler.
 //
@@ -64,8 +65,11 @@ func Draft(ctx context.Context, client ai.Client, app string, routes []Route, ca
 	}
 
 	// The prompt and the validation share one mark list so the model is asked for
-	// exactly the canaries we are prepared to accept.
+	// exactly the canaries we are prepared to accept. No marks, no model call.
 	marks := markSet(app, canaries, maxDraftDecoys)
+	if len(marks) == 0 {
+		return Bundle{V: 1, App: app}, nil
+	}
 
 	reply, err := client.Chat(ctx, []ai.Message{
 		{Role: "system", Content: decoySystemPrompt},
@@ -311,6 +315,9 @@ func DraftFromTemplates(app string, routes []Route, canaries []string) Bundle {
 	}
 
 	marks := markSet(app, canaries, 3)
+	if len(marks) == 0 {
+		return Bundle{V: 1, App: app}
+	}
 	slug := appSlug(app)
 
 	endpointRoute := joinPath(apiBase, "/_v7/ledger-alias")
@@ -414,9 +421,10 @@ var canaryStems = []string{
 var skuPrefixes = []string{"BM", "TX", "KQ", "ZV"}
 
 // PlaceholderCanaries synthesises canaries in the WORKFLOW example's style
-// (resolveTenantLedgerAliasV7, SKU BM-7741-Q). They are placeholders: once
-// Tripwire ships tripwire.Generate, callers must pass those marks instead, so the
-// values served here are ones Nightscope can actually search for.
+// (resolveTenantLedgerAliasV7, SKU BM-7741-Q). They are placeholders and are no
+// longer used by any production path: markSet never falls back to them.
+//
+// Deprecated: tests only; production marks come from Tripwire.
 func PlaceholderCanaries(app string, n int) []string {
 	if n <= 0 {
 		return nil
@@ -443,8 +451,9 @@ func appSeed(app string) uint32 {
 	return h.Sum32()
 }
 
-// markSet returns exactly n non-empty canaries: the caller's marks cycled, or
-// placeholders when the caller has none yet.
+// markSet returns exactly n non-empty canaries: the caller's marks cycled. With
+// no marks it returns nil, so a draft built from it carries no decoys: a
+// placeholder mark would be served to a crawler and could never be traced back.
 func markSet(app string, provided []string, n int) []string {
 	if n <= 0 {
 		return nil
@@ -456,7 +465,7 @@ func markSet(app string, provided []string, n int) []string {
 		}
 	}
 	if len(clean) == 0 {
-		return PlaceholderCanaries(app, n)
+		return nil
 	}
 	out := make([]string, n)
 	for i := range out {
@@ -475,12 +484,18 @@ func markSet(app string, provided []string, n int) []string {
 // decoys, but it is not written into Files: honest files are deterministic per
 // app and licence, so a verifier can diff two days and see them unchanged.
 func Build(app string, routes []Route, decoys []Decoy, license string, now time.Time) Bundle {
+	return BuildFor(app, routes, decoys, license, Contact, now)
+}
+
+// BuildFor is Build with the contact the honest files name: the owner's real
+// address when one is configured, Contact otherwise.
+func BuildFor(app string, routes []Route, decoys []Decoy, license, contact string, now time.Time) Bundle {
 	_ = routes
 	return Bundle{
 		V:        1,
 		App:      app,
 		Rotation: RotationDate(now),
-		Files:    HonestFiles(app, license),
+		Files:    HonestFilesWithContact(app, license, contact),
 		Decoys:   decoys,
 	}
 }

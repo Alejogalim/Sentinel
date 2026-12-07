@@ -5,12 +5,30 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/Alejogalim/sentinel/internal/maze"
 )
+
+// honestLicense is the licence the honest-only bundle states. It matches the one
+// Vantage's approve screen writes, so a notice served with no decoys reads the
+// same as one served with them.
+const honestLicense = "All rights reserved. Copyright the app owner. Cloning this application, or using it to train a model, is not permitted."
+
+// ErrNoBundle means the Maze directory holds no bundle that verifies.
+var ErrNoBundle = errors.New("perimeter: no verifying maze bundle found")
+
+// DefaultMazeDir is where Vantage's approve route saves signed bundles: the same
+// directory as the Maze key, under maze/.
+func DefaultMazeDir() string {
+	return filepath.Join(filepath.Dir(maze.KeyPath()), "maze")
+}
 
 // Bundle is a Maze decoy bundle (WORKFLOW.md contract).
 type Bundle struct {
@@ -66,7 +84,7 @@ const stubPage = `<!doctype html>
 </html>
 `
 
-// StubBundle is the built-in bundle used until T3 ships real ones.
+// StubBundle is a fixed bundle for tests only; serve never uses it.
 func StubBundle() Bundle {
 	return Bundle{
 		V:        1,
@@ -91,6 +109,85 @@ func StubBundle() Bundle {
 				Canary: "stub-canary-2",
 			},
 		},
+	}
+}
+
+// DiscoverBundle returns the newest bundle in dir that LoadBundle verifies, with
+// its path. Bundles are read in modification-time order, newest first. When app
+// is not empty, a bundle whose App equals it (case-insensitively) wins over a
+// newer bundle for another app; the others are only a fallback.
+//
+// Files that do not parse or do not verify are skipped, not reported: a stray or
+// tampered file in the directory must not stop the valid bundle behind it from
+// being served. An unreadable or empty directory is ErrNoBundle.
+func DiscoverBundle(dir, app string) (Bundle, string, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.bundle.json"))
+	if err != nil {
+		return Bundle{}, "", ErrNoBundle
+	}
+
+	type candidate struct {
+		path string
+		mod  time.Time
+	}
+	found := make([]candidate, 0, len(paths))
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		found = append(found, candidate{path: p, mod: info.ModTime()})
+	}
+	sort.SliceStable(found, func(i, j int) bool {
+		if !found[i].mod.Equal(found[j].mod) {
+			return found[i].mod.After(found[j].mod)
+		}
+		return found[i].path < found[j].path
+	})
+
+	type verified struct {
+		bundle Bundle
+		path   string
+	}
+	var ok []verified
+	for _, c := range found {
+		b, err := LoadBundle(c.path)
+		if err != nil {
+			continue
+		}
+		ok = append(ok, verified{bundle: b, path: c.path})
+	}
+	if len(ok) == 0 {
+		return Bundle{}, "", ErrNoBundle
+	}
+	if app != "" {
+		for _, v := range ok {
+			if strings.EqualFold(v.bundle.App, app) {
+				return v.bundle, v.path, nil
+			}
+		}
+	}
+	return ok[0].bundle, ok[0].path, nil
+}
+
+// HonestOnlyBundle is the bundle served when no approved decoy bundle exists: the
+// licence notices and crawler directives, and no decoys at all. It is never
+// signed, because nothing is being trusted: it contains no decoy for a flagged
+// session to receive. An empty app reads as "this app"; an empty contact as
+// maze.Contact.
+func HonestOnlyBundle(app, contact string) Bundle {
+	app = strings.TrimSpace(app)
+	if app == "" {
+		app = "this app"
+	}
+	if contact == "" {
+		contact = maze.Contact
+	}
+	return Bundle{
+		V:        1,
+		App:      app,
+		Rotation: "honest-only",
+		Files:    maze.HonestFilesWithContact(app, honestLicense, contact),
 	}
 }
 
