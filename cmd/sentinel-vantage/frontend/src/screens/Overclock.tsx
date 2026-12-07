@@ -418,7 +418,6 @@ export function Overclock({ status }: { status: CoreStatus }) {
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-2xl">
-          <h1 className="text-xl font-semibold">Overclock</h1>
           <p className="mt-1 text-sm text-ash">
             The paid tier: hosted Perimeter, Nightscope, Lineup and cloud AI — the parts that need
             Sentinel's servers. Everything local stays free.

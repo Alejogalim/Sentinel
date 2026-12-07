@@ -400,7 +400,6 @@ export function Carbon({ status }: { status: CoreStatus }) {
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Carbon</h1>
           <p className="mt-1 text-sm text-ash">
             Ships every hardening step with a measured before and after — what the build changes,
             and what that costs whoever tries to read it.

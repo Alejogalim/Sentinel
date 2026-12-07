@@ -498,7 +498,6 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
   return (
     <>
       <div className="mb-6">
-        <h1 className="text-xl font-semibold">Lineup</h1>
         <p className="mt-1 text-sm text-ash">
           Puts your app and a suspected clone side by side — screenshots, page structure, Tripwire
           marks — and packages the evidence you would hand to someone who can act on it.

@@ -250,13 +250,13 @@ export function Wizard({
       {step === 1 && (
         <section>
           <p className="text-[11px] uppercase tracking-widest text-ash">Step 1 of 3</p>
-          <h1
+          <h2
             ref={headingRef}
             tabIndex={-1}
             className="mt-1 text-xl font-semibold focus-visible:outline-2"
           >
             Add the app you want to protect
-          </h1>
+          </h2>
           <p className="mt-1 max-w-2xl text-sm text-ash">
             A live URL is the quickest start. A source folder gets the fuller scan.
           </p>
@@ -318,13 +318,13 @@ export function Wizard({
       {step === 2 && (
         <section>
           <p className="text-[11px] uppercase tracking-widest text-ash">Step 2 of 3</p>
-          <h1
+          <h2
             ref={headingRef}
             tabIndex={-1}
             className="mt-1 text-xl font-semibold focus-visible:outline-2"
           >
             Scan {appName}
-          </h1>
+          </h2>
           <p className="mt-1 max-w-2xl text-sm text-ash">
             Dragnet looks for secrets, client-side logic and source maps. It reads the app on this
             machine.
@@ -471,13 +471,13 @@ export function Wizard({
       {step === 3 && (
         <section>
           <p className="text-[11px] uppercase tracking-widest text-ash">Step 3 of 3</p>
-          <h1
+          <h2
             ref={headingRef}
             tabIndex={-1}
             className="mt-1 text-xl font-semibold focus-visible:outline-2"
           >
             Protect {appName}
-          </h1>
+          </h2>
           <p className="mt-1 max-w-2xl text-sm text-ash">
             These are the protections Sentinel recommends. They are pre-selected so you can keep them
             all, or turn off the ones you do not want in your plan.

@@ -515,7 +515,6 @@ export function Nightscope({
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Nightscope</h1>
           <p className="mt-1 text-sm text-ash">
             A scheduled radar for Tripwire marks and lookalikes. It sweeps public sources, tells you
             the moment a mark shows up, and hands the hit to Lineup.

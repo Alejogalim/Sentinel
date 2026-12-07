@@ -378,7 +378,6 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold">Tripwire</h1>
           <p className="mt-1 text-sm text-ash">
             Decoys and watermarks in your own naming style, so a clone can be traced back to the
             session that took it.
