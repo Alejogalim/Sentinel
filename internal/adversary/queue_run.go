@@ -155,6 +155,17 @@ func (s *sim) checkRoster() []checkRun {
 			Title: "API description documents (OpenAPI, Swagger)",
 			Run:   s.leadOpenAPI,
 		},
+		{
+			Operator: OpCartographer, Class: ClassAuthz, Priority: 32,
+			Title: "Throttle and lockout on the credential route",
+			Run:   s.runThrottle,
+			Why: func() (bool, string) {
+				if len(s.throttleCandidates()) == 0 {
+					return false, "no login or input route to probe"
+				}
+				return true, ""
+			},
+		},
 	}
 }
 
