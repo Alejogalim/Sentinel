@@ -2,6 +2,7 @@ import { Check, Copy } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
+import { Select } from '../components/ui/select'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import type { AIProviderKind, AISettingsUpdate, Settings as SettingsBody } from '../lib/api'
 import { copyText } from '../lib/clipboard'
@@ -581,12 +582,13 @@ function AIForm({
               <label htmlFor="ai-ollama-model" className="mb-1.5 block text-[12px] font-medium text-ash">
                 Model
               </label>
-              <select
+              <Select
                 id="ai-ollama-model"
                 value={form.model}
                 onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
                 disabled={models.length === 0}
-                className={cn(inputClass, 'disabled:opacity-60')}
+                wrapperClassName="w-full"
+                className="h-9 px-3 pr-8 text-[13px]"
               >
                 {models.length === 0 && <option value="">No models detected</option>}
                 {models.map((m) => (
@@ -597,7 +599,7 @@ function AIForm({
                 {form.model && !models.includes(form.model) && (
                   <option value={form.model}>{form.model} (not detected)</option>
                 )}
-              </select>
+              </Select>
             </div>
 
             <p className="mt-3 flex items-center gap-2 text-[12px] text-verdigris">

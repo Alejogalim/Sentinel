@@ -20,6 +20,7 @@ import type { CoreStatus } from '../lib/useCore'
 import { useAIStatus } from '../lib/useAIStatus'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
+import { Select } from '../components/ui/select'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { Diff } from '../components/Diff'
@@ -762,15 +763,15 @@ function SessionPanel({
       <div className="mt-3 flex flex-wrap items-end gap-2">
         <label className="flex items-center gap-1.5 text-xs text-ash">
           <span className="uppercase tracking-widest">In</span>
-          <select
-            className="rounded border border-seam bg-basalt px-2 py-1 text-xs text-ivory"
+          <Select
+            className="rounded border border-seam bg-basalt px-2 py-1 pr-7 text-xs text-ivory"
             value={slot}
             disabled={busy || onRunWithSession}
             onChange={(e) => setSlot(e.target.value as 'cookie' | 'bearer')}
           >
             <option value="cookie">Cookie</option>
             <option value="bearer">Authorization: Bearer</option>
-          </select>
+          </Select>
         </label>
         <label className="min-w-0 flex-1">
           <span className="sr-only">

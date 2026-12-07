@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AddAppDialog } from './components/AddAppDialog'
 import { AsciiRain } from './components/AsciiRain'
 import { Button } from './components/ui/button'
+import { Select } from './components/ui/select'
 import lockup from './Logo/sentinel-lockup.png'
 import vantageLockup from './Logo/vantage-lockup.png'
 import { Apps } from './screens/Apps'
@@ -369,17 +370,17 @@ function Shell({
               {showApps && apps.length > 1 && (
                 <label className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-ash-dim">
                   App
-                  <select
+                  <Select
                     value={selectedId ?? ''}
                     onChange={(e) => setSelectedId(Number(e.target.value))}
-                    className="h-8 rounded-md border border-seam/60 bg-panel px-2 text-[12px] normal-case tracking-normal text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                    className="h-8 pl-2 pr-7 normal-case tracking-normal"
                   >
                     {apps.map((app) => (
                       <option key={app.id} value={app.id}>
                         {app.name} · {app.sideLabel}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
               )}
               {!inSetup && (
