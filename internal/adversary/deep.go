@@ -951,8 +951,6 @@ func jwtSigns(alg, signing, sig, secret string) bool {
 	return hmac.Equal(mac, got)
 }
 
-// checkCSRF reads the forms the crawl found: a state-changing form with no
-// token field, on an app that sets cookies, is the classic case.
 func (s *sim) checkCSRF() {
 	cookies := (&http.Response{Header: s.rootHeader}).Cookies()
 	if len(cookies) == 0 {
@@ -1167,7 +1165,10 @@ func (s *sim) leadCSRF(ctx context.Context) {
 	if s.base == nil {
 		return
 	}
-	s.checkCSRF()
+	// The submission supersedes the read-only check: a token field can be absent
+	// from the HTML while the app still requires it in a header or an Origin
+	// check, and the only honest answer is to send the request.
+	s.runCSRF(ctx)
 }
 
 func (s *sim) leadOpenAPI(ctx context.Context) {

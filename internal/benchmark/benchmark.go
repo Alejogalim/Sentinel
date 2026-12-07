@@ -207,7 +207,13 @@ func Grade(m Manifest, rep adversary.Report, mode string) ModeReport {
 		var hit *adversary.Finding
 		for i := range claimed {
 			if matches(e, claimed[i]) {
-				hit = &claimed[i]
+				// Copy the value before the slice is shortened. A pointer into
+				// `claimed` would address an element the very next removal shifts,
+				// so every Result would report the finding that happens to live at
+				// that index afterwards - which is how a cookie entry came back
+				// matched to a GraphQL finding.
+				matched := claimed[i]
+				hit = &matched
 				claimed = append(claimed[:i], claimed[i+1:]...)
 				break
 			}

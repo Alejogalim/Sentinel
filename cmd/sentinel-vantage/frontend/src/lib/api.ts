@@ -714,10 +714,99 @@ export type PerimeterSnapshot = {
 /** One agent's line in the attack transcript: who acted, and what it proved. */
 export type VantageStep = {
   agent: string
+  /** The operator's name, so the transcript reads like a team. */
+  name?: string
+  /** The one job that operator does. */
+  role?: string
   title: string
   detail: string
   at: string
   findings: number
+}
+
+/** One operator's identity: the handle on the wire, the name a person reads. */
+export type VantageTeamMember = {
+  handle: string
+  name: string
+  role: string
+  does: string
+  voice: string
+  order: number
+  lead: string
+}
+
+/** What one operator did in a run. */
+export type VantageTelemetry = {
+  handle: string
+  name: string
+  role: string
+  order: number
+  filed: number
+  closed: number
+  proven: number
+  spent: number
+  budget: number
+  outcome: 'worked' | 'idle' | 'blocked'
+}
+
+/** One row of the coverage ledger: what the run reached, exercised or skipped. */
+export type VantageCoverageRow = {
+  kind: string
+  state: string
+  detail?: string
+}
+
+/** One operator's spend against the reserve the Verifier kept. */
+export type VantageLedgerRow = {
+  operator: string
+  spent: number
+  cap: number
+  share: number
+}
+
+/** One lead the run filed, with the reason it closed. */
+export type VantageLeadRow = {
+  id: number
+  operator: string
+  class: string
+  title: string
+  status: string
+  reason?: string
+}
+
+/** The differential that proved a finding, and the Verifier's answer to it. */
+export type VantageEvidence = {
+  baseline?: string
+  payload?: string
+  delta?: string
+  replay?: string
+  replayed?: boolean
+  verdict?: string
+  verifierNote?: string
+}
+
+/** One ordered remediation step a coding agent can execute. */
+export type VantagePlanStep = {
+  rank: number
+  title: string
+  closes: string[]
+  severity: VantageSeverity
+  tier: string
+  action: string
+  verify: string
+  mechanical: boolean
+  where?: string
+}
+
+/** The machine-readable half of the report. */
+export type VantageFixPlan = {
+  steps: VantagePlanStep[]
+  confirmed: number
+  likely: number
+  tentative: number
+  mechanical: number
+  notPlanned: number
+  why?: string
 }
 
 export type VantageSeverity = 'critical' | 'high' | 'medium' | 'low'
@@ -767,6 +856,8 @@ export type VantageFinding = {
   autofix: boolean
   /** Dragnet's id for a static finding the simulation borrowed. */
   originId?: string
+  /** The proof: two exchanges and the difference between them. */
+  proof?: VantageEvidence
   /** Stable identity across runs: the same weakness keeps the same string. */
   fingerprint?: string
   /** This row's life, as the run that produced it saw it. */
@@ -793,6 +884,25 @@ export type VantageReport = {
   session?: string
   /** True when the app refused the credential: the run saw the logged-out app. */
   sessionRejected?: boolean
+  /**
+   * Every hypothesis the run filed, with its owner and the reason it closed. A
+   * report that says only "we tested authorization" hides that half the queue ran
+   * out of budget; this says which half.
+   */
+  leads?: VantageLeadRow[]
+  /** What the run reached, exercised and skipped. */
+  coverage?: VantageCoverageRow[]
+  /** What each operator spent, against the reserve. */
+  ledger?: VantageLedgerRow[]
+  /** The routes the source declared, as JSON text. */
+  routes?: string
+  routeCount?: number
+  /** The ordered plan, as JSON text: what a coding agent executes. */
+  plan?: string
+  /** One row per operator with the work it did. */
+  team?: VantageTelemetry[]
+  /** Who each operator is. */
+  roster?: VantageTeamMember[]
 }
 
 /** The polling answer: steps stream while running, report appears at the end. */

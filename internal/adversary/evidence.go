@@ -50,7 +50,21 @@ type Evidence struct {
 	Replayed     bool   `json:"replayed"`
 	Verdict      string `json:"verdict"`
 	VerifierNote string `json:"verifierNote,omitempty"`
+	// ReplayKind says how this proof must be re-run, which decides whether the
+	// Verifier's generic re-send can test it at all.
+	//
+	//	""          the Verifier cannot reproduce this shape generically (a POST, a
+	//	            forged token, a two-identity read). The proof stands as recorded:
+	//	            downgrading it to tentative would blame the finding for the
+	//	            Verifier's inability to run it.
+	//	"get-param" the proof is a GET whose parameter value differs, which is the
+	//	            one shape the Verifier can send twice and compare.
+	ReplayKind string `json:"replayKind,omitempty"`
 }
+
+// ReplayGetParam marks a proof the Verifier can reproduce by sending the same URL
+// twice with a different parameter value.
+const ReplayGetParam = "get-param"
 
 // evidenceFor builds the evidence row for a finding from two exchanges.
 //
@@ -70,10 +84,11 @@ func (s *sim) evidenceFor(f *Finding, baseline, payload, delta string, replay fu
 		return
 	}
 	ev := Evidence{
-		Baseline: baseline,
-		Payload:  payload,
-		Delta:    delta,
-		Verdict:  TierFirm, // proven is earned by a replay
+		Baseline:   baseline,
+		Payload:    payload,
+		Delta:      delta,
+		Verdict:    TierFirm, // proven is earned by a replay
+		ReplayKind: ReplayGetParam,
 	}
 	if replay != nil {
 		if cmd, ok := replay(); ok {
@@ -230,6 +245,26 @@ func (s *sim) replayOne(ctx context.Context, f *Finding, ev *Evidence) VerifyRes
 		ev.VerifierNote = "the check recorded no replay to run"
 		f.Confidence = TierTentative
 		return VerifyResult{Fingerprint: f.Fingerprint, Title: f.Title, Verdict: TierTentative, Note: ev.VerifierNote}
+	}
+
+	// Only a GET-with-parameter proof is generically reproducible. Anything else
+	// (a POST, a forged token, a cross-identity read) the Verifier cannot re-send
+	// without repeating the check that made it, and a "did not reproduce" verdict
+	// there would be the Verifier grading its own inability.
+	if ev.ReplayKind != ReplayGetParam {
+		if ev.Verdict == TierProven {
+			// The check recorded the app's answer to an exchange the Verifier
+			// cannot repeat. It stands as proven: lowering it would be the
+			// Verifier grading its own inability to send a POST.
+			return VerifyResult{
+				Fingerprint: f.Fingerprint, Title: f.Title, Verdict: TierProven,
+				Note: "the app's answer is recorded; this request shape is not re-sent generically",
+			}
+		}
+		ev.Verdict = TierFirm
+		ev.VerifierNote = "the proof is recorded; the Verifier cannot re-send this request shape generically"
+		f.Confidence = TierFirm
+		return VerifyResult{Fingerprint: f.Fingerprint, Title: f.Title, Verdict: TierFirm, Note: ev.VerifierNote}
 	}
 
 	// The replay is a request the run already made, described by its location.

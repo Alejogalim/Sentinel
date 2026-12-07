@@ -142,6 +142,15 @@ type Finding struct {
 	// quote changed the SQL answer" is an inference, and the Verifier has to
 	// reproduce it. Only a check that records a differential sets this.
 	Inferred bool `json:"inferred,omitempty"`
+	// Seq is this finding's position in the run's emission order. It exists so
+	// evidence recorded before dedupe can find its finding again afterwards: a
+	// pointer into the findings slice goes stale the moment that slice grows and
+	// Go reallocates it, which is how proofs silently detached from their rows.
+	Seq int `json:"-"`
+	// Proof is the differential the check recorded and the Verifier's answer to
+	// it. It travels with the finding because a reader who has to open another
+	// document to see the two exchanges has been given a verdict, not evidence.
+	Proof *Evidence `json:"proof,omitempty"`
 	// Depth is the shallowest run mode that can observe this finding, recorded
 	// by the stage that produced it: 0 standard, 1 deep, 2 intrusive. It is set
 	// at emit time because a category can be reached by more than one mode.
@@ -151,7 +160,12 @@ type Finding struct {
 // Step is one agent's contribution to the run, streamed to the screen and kept
 // in the report so a completed run still reads as a transcript.
 type Step struct {
-	Agent    string    `json:"agent"`
+	// Agent is the operator handle: what the queue, the ledger and the wire use.
+	Agent string `json:"agent"`
+	// Name is the operator's name, and Role is the one job it does, so the
+	// transcript reads like a team and the UI has a strip to colour.
+	Name     string    `json:"name,omitempty"`
+	Role     string    `json:"role,omitempty"`
 	Title    string    `json:"title"`
 	Detail   string    `json:"detail"`
 	At       time.Time `json:"at"`
@@ -194,6 +208,19 @@ type Report struct {
 	Coverage []CoverageRow `json:"coverage,omitempty"`
 	// Ledger is what each operator spent, against the reserve the Verifier kept.
 	Ledger []LedgerRow `json:"ledger,omitempty"`
+	// Routes is the inventory the source declared, when the target was a folder.
+	// It is JSON text rather than a struct because it is a list the screen shows
+	// and the fix plan cites, not something the engine reasons about afterwards.
+	Routes string `json:"routes,omitempty"`
+	// RouteCount is how many routes that inventory holds, for a one-line summary.
+	RouteCount int `json:"routeCount,omitempty"`
+	// Plan is the ordered remediation plan as JSON: what a coding agent executes.
+	// The prose Summary is for the person; this is for the tool.
+	Plan string `json:"plan,omitempty"`
+	// Team is one row per operator with the work it did, for the team strip.
+	Team []Telemetry `json:"team,omitempty"`
+	// Roster is who each operator is: the name and the one job it does.
+	Roster []TeamMember `json:"roster,omitempty"`
 }
 
 // LeadRow is one lead as the report and the screen read it.

@@ -66,6 +66,8 @@ type Ledger struct {
 	opCaps  map[string]int
 	byLead  map[int64]int
 	leadCap int
+	// perLead overrides leadCap for one lead, when the lead declared its size.
+	perLead map[int64]int
 	// reserve is the number of requests nobody but the Verifier and the Judge may
 	// spend. reserved is how much of it has been used.
 	balance int
@@ -83,6 +85,7 @@ func NewLedger(cap int) *Ledger {
 		byOp:    map[string]int{},
 		opCaps:  map[string]int{},
 		byLead:  map[int64]int{},
+		perLead: map[int64]int{},
 		leadCap: maxPerLead,
 	}
 	// The reserve comes out of the total before the shares are computed, so the
@@ -162,8 +165,12 @@ func (l *Ledger) Charge(op string, leadID int64) (bool, string) {
 	if l.byOp[op] >= cap {
 		return false, fmt.Sprintf("%s has spent its share of the budget (%d)", op, cap)
 	}
-	if leadID > 0 && l.byLead[leadID] >= l.leadCap {
-		return false, fmt.Sprintf("this lead has used its %d requests", l.leadCap)
+	capForLead := l.leadCap
+	if declared, ok := l.perLead[leadID]; ok && declared > capForLead {
+		capForLead = declared
+	}
+	if leadID > 0 && l.byLead[leadID] >= capForLead {
+		return false, fmt.Sprintf("this lead has used its %d requests", capForLead)
 	}
 	l.spent++
 	l.byOp[op]++

@@ -172,3 +172,34 @@ func sawFinding(rep Report, cat Category) bool {
 	}
 	return false
 }
+
+// Every finding that claimed a differential carries its proof into the report.
+// A panel that has to open another document to show the two exchanges is a
+// verdict, not evidence.
+func TestFindingsCarryTheirProof(t *testing.T) {
+	srv := httptest.NewServer(queueApp())
+	defer srv.Close()
+
+	rep, err := Run(context.Background(), Target{Kind: "url", URL: srv.URL}, Options{Deep: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	withProof := 0
+	for _, f := range rep.Findings {
+		if f.Inferred {
+			if f.Proof == nil {
+				t.Errorf("%s is inferred and carries no proof: %s", f.ID, f.Title)
+				continue
+			}
+			if f.Proof.Delta == "" {
+				t.Errorf("%s carries a proof with no stated difference", f.ID)
+			}
+			withProof++
+		}
+	}
+	// The fixture has at least the IDOR and the SQL injection, so a run that
+	// carries no proof at all means the attachment step never ran.
+	if withProof == 0 {
+		t.Error("no finding carried a proof, even though the fixture has inferences")
+	}
+}

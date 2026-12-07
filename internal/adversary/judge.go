@@ -15,6 +15,10 @@ import (
 // evidence line, which can contain a secret.
 func (s *sim) judge(ctx context.Context) {
 	s.summary = ruleSummary(s.findings)
+	// The plan is built before any model call, so a run without a model still
+	// produces the machine-readable half: a coding agent reads the plan, not the
+	// prose.
+	s.fixPlan = buildFixPlan(s.findings)
 	if s.opts.AI == nil || len(s.findings) == 0 {
 		return
 	}

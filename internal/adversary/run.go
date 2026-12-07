@@ -78,6 +78,21 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	s.depth = 0
 	s.static(ctx)
 
+	// The route inventory reads the app's own router. It is what lets a folder
+	// target be attacked as thoroughly as a URL target: the crawl cannot see a
+	// route behind a role check, and the source names it.
+	if facts := s.routeInventory(ctx); len(facts) > 0 {
+		s.inventory = facts
+		s.step("inventory", "Read the app's router", routeInventorySummary(facts), len(facts))
+		for f := range facts {
+			fact := facts[f]
+			s.coverage = append(s.coverage, CoverageItem{
+				Kind: "route", State: "declared",
+				Detail: fact.Method + " " + fact.Path,
+			})
+		}
+	}
+
 	// Collapse repeats before numbering and before the plan: the summary must
 	// count the rows the screen shows, not the probes that fired.
 	s.findings = dedupe(s.findings)
@@ -94,18 +109,32 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	// Evidence collected before the fingerprints existed is attached now, so the
 	// Verifier has something to replay for every finding that claimed a
 	// differential.
+	bySeq := make(map[int]*Finding, len(s.findings))
+	for i := range s.findings {
+		bySeq[s.findings[i].Seq] = &s.findings[i]
+	}
 	for _, pe := range s.pendingEvidence {
-		if pe.finding.Fingerprint == "" {
+		f, ok := bySeq[pe.seq]
+		if !ok || f.Fingerprint == "" {
 			continue
 		}
-		if _, ok := s.evidence[pe.finding.Fingerprint]; ok {
+		if _, taken := s.evidence[f.Fingerprint]; taken {
 			continue
 		}
-		s.evidence[pe.finding.Fingerprint] = pe.ev
+		s.evidence[f.Fingerprint] = pe.ev
 	}
 
 	// The Verifier replays what the team proved, then the tiers are final.
 	s.verifyResults = s.verify(ctx)
+
+	// Attach the proof to the finding it belongs to, after the tiers are final so
+	// the panel shows the verdict the row carries.
+	for i := range s.findings {
+		if ev, ok := s.evidence[s.findings[i].Fingerprint]; ok {
+			evCopy := ev
+			s.findings[i].Proof = &evCopy
+		}
+	}
 
 	s.judge(ctx)
 
@@ -116,6 +145,10 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	rep.Notes = append([]string{}, s.notes...)
 	rep.Score = score(s.findings)
 	rep.Leads = s.leadRows
+	if len(s.inventory) > 0 {
+		rep.Routes = inventoryAsJSON(s.inventory)
+		rep.RouteCount = len(s.inventory)
+	}
 	for _, c := range s.coverage {
 		rep.Coverage = append(rep.Coverage, CoverageRow{Kind: c.Kind, State: c.State, Detail: c.Detail})
 	}
@@ -126,6 +159,9 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 		}
 	}
 	rep.Summary = s.summary
+	rep.Plan = fixPlanJSON(s.fixPlan)
+	rep.Team = buildTelemetry(s.leadRows, rep.Ledger)
+	rep.Roster = append([]TeamMember{}, Team...)
 	rep.Model = s.model
 	rep.Session = opts.Auth.Describe()
 	rep.SessionRejected = s.sessionRejected

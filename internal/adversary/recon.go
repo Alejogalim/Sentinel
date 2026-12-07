@@ -93,6 +93,13 @@ type sim struct {
 	scriptBodies map[string][]byte
 	// inlineScripts is the page's own inline script text, for the same reason.
 	inlineScripts []string
+	// fixPlan is the ordered, machine-readable remediation plan.
+	fixPlan FixPlan
+	// nextSeq numbers findings as they are emitted, so a recorded proof can find
+	// its finding again after dedupe reorders the slice.
+	nextSeq int
+	// inventory is the routes the source declares, when the target is a folder.
+	inventory []routeFact
 	// leadRows is every lead the run filed, as it closed. The report carries it
 	// so a reader can see which hypotheses were tested and which ran out of room.
 	leadRows []LeadRow
@@ -214,7 +221,13 @@ func newSim(t Target, opts Options) *sim {
 
 // step records one agent's result and hands it to the live transcript.
 func (s *sim) step(agent, title, detail string, findings int) {
-	st := Step{Agent: agent, Title: title, Detail: detail, At: time.Now().UTC(), Findings: findings}
+	// The name and role ride along on every step: a report with five anonymous
+	// handles is a scanner with extra steps, and the UI colours a strip by them.
+	m := Member(agent)
+	st := Step{
+		Agent: agent, Name: m.Name, Role: m.Role,
+		Title: title, Detail: detail, At: time.Now().UTC(), Findings: findings,
+	}
 	s.steps = append(s.steps, st)
 	if s.opts.OnStep != nil {
 		s.opts.OnStep(st)
@@ -231,6 +244,11 @@ func (s *sim) add(f Finding) {
 	if f.Depth == 0 && s.depth > 0 {
 		f.Depth = s.depth
 	}
+	// A stable sequence number, because evidence recorded now must find this
+	// finding after dedupe. A pointer into the slice would go stale on the next
+	// append, and a proof that silently detaches from its row is worse than none.
+	f.Seq = s.nextSeq
+	s.nextSeq++
 	s.findings = append(s.findings, f)
 }
 

@@ -30,9 +30,9 @@
     {
       "id": "rate-limit",
       "category": "rate_limit",
-      "titleMatch": "No rate limit",
+      "titleMatch": "Login accepts repeated failures",
       "mode": "standard",
-      "note": "a public route answers an unbounded burst",
+      "note": "the credential route answers repeated wrong passwords with no slow-down or lockout",
       "cwe": "CWE-770"
     },
     {
@@ -110,9 +110,9 @@
     {
       "id": "csrf",
       "category": "csrf",
-      "titleMatch": "no anti-CSRF token",
-      "mode": "deep",
-      "note": "a state-changing form accepts a cross-site post",
+      "titleMatch": "accepts a request from another site",
+      "mode": "intrusive",
+      "note": "the create form accepts a tokenless cross-origin post, which needs one real write to prove",
       "cwe": "CWE-352"
     },
     {
@@ -132,12 +132,20 @@
       "cwe": "CWE-79"
     },
     {
-      "id": "login-rate",
-      "category": "login",
-      "titleMatch": "repeated failures",
-      "mode": "intrusive",
-      "note": "the login accepts an unlimited number of attempts",
-      "cwe": "CWE-307"
+      "id": "cross-account",
+      "category": "authz",
+      "titleMatch": "One user can read another user's record",
+      "mode": "deep",
+      "note": "/api/mine/<id> serves a record owned by another subject: the token is checked, the owner is not",
+      "cwe": "CWE-639"
+    },
+    {
+      "id": "identity-from-token",
+      "category": "jwt",
+      "titleMatch": "claims can be rewritten",
+      "mode": "deep",
+      "note": "/api/me reads role out of the claims, so a re-signed token is served with role=admin",
+      "cwe": "CWE-345"
     }
   ]
 }

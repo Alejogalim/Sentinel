@@ -30,11 +30,12 @@ func TestVerifierDowngradesWhatDoesNotReplay(t *testing.T) {
 	}
 	s.findings = []Finding{f}
 	s.evidence["fp"] = Evidence{
-		Baseline: "GET /s?q=abc → 200",
-		Payload:  "GET /s?q=vnt' → 200",
-		Delta:    "the answers differ",
-		Replay:   "curl ...",
-		Verdict:  TierFirm,
+		Baseline:   "GET /s?q=abc → 200",
+		Payload:    "GET /s?q=vnt' → 200",
+		Delta:      "the answers differ",
+		Replay:     "curl ...",
+		Verdict:    TierFirm,
+		ReplayKind: ReplayGetParam,
 	}
 
 	res := s.verify(context.Background())
@@ -72,7 +73,10 @@ func TestVerifierKeepsWhatReplays(t *testing.T) {
 		Location: Location{URL: srv.URL + "/s?q=vnt", Param: "q"}, Confidence: "confirmed",
 		Inferred: true,
 	}}
-	s.evidence["fp"] = Evidence{Baseline: "a", Payload: "b", Delta: "differs", Replay: "curl x", Verdict: TierFirm}
+	s.evidence["fp"] = Evidence{
+		Baseline: "a", Payload: "b", Delta: "differs", Replay: "curl x",
+		Verdict: TierFirm, ReplayKind: ReplayGetParam,
+	}
 
 	res := s.verify(context.Background())
 	if res[0].Verdict != TierProven {
