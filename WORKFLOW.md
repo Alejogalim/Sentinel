@@ -160,8 +160,11 @@ POST   /api/witness/verify { appId, bundleId } -> { ok, digest, tsa, rekor, prob
 POST   /api/maze/draft { appId }          -> { bundle, problems[] } (no Tripwire canaries → no decoys; SENTINEL_MAZE_CONTACT sets the honest-file contact)
 POST   /api/maze/approve { appId }        -> { bundle, problems[], approved } (signs it)
 GET    /api/maze/bundle?appId=            -> signed bundle (404 before approval)
-GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests } (relayed from
-                                             Perimeter's /sessions absorbed; 502 when Perimeter is down)
+GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests, agentSessions,
+                                             humanSessions, absorbedRequests, tarpitSeconds } (relayed from
+                                             Perimeter's /sessions; 502 when Perimeter is down). The first
+                                             three are kept for compatibility: agentRequests and humanRequests
+                                             count sessions; the four added fields are additive
 GET    /api/tripwire/canaries?appId=      -> [ canary ]
 POST   /api/tripwire/generate { appId, regenerate? } -> [ canary ]  (a plain call keeps an app's
                                              existing active set; {regenerate:true} retires it and
@@ -506,7 +509,23 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 row = { key, source, severity, category, title, location, autofix }
 //   get_fix_plan  { appId, maxItems? (default 10, cap 25) } -> sentinel.fixplan/v1 plan
 //                 each item's status is open | applied | verified | needs_human
-//   preview_fix   { appId, itemId }  -> { itemId, kind, diff, files, diffHash, selfCheck, followups? }
+//   add_app       { name, root?, url?, kind? } -> { app, created }
+//                 root must be an absolute existing folder. kind defaults to desktop for a folder and
+//                 web for a url (the store's own default). An app already on the same root is returned
+//                 with created:false, not duplicated. Stores the app only; changes no file.
+//   protect       { appId, upstream } -> { itemId:"P-perimeter", kind:"wire_gateway", diff, files, diffHash, selfCheck, run }
+//                 a preview of sentinel/perimeter.yaml that fronts upstream (http or https with a host).
+//                 selfCheck = { loads, upstream, mazePinned, vouchGate } from LoadConfig on the generated
+//                 bytes. run = "sentinel-perimeter serve -config sentinel/perimeter.yaml" (the agent runs it).
+//                 Changes nothing. An existing sentinel/perimeter.yaml with other content is no_autofix.
+//   measure       { appId } -> { numbers:[{name,value,unit?,source,at}], missing:[string] }
+//                 only stored or live-read values: dragnet.score and dragnet.findings (last scan, at =
+//                 its time), redteam.score and redteam.findings (last run), tripwire.canaries, fixes.applied,
+//                 fixes.verified, fixes.needs_human (the ledger), and perimeter.* from the gateway's
+//                 /sessions (one gateway for all apps, live). A source with nothing stored is named in
+//                 missing (for example "dragnet: never scanned", "perimeter: not running"), never a number.
+//   preview_fix   { appId, itemId, upstream? }  -> { itemId, kind, diff, files, diffHash, selfCheck, followups? }
+//                 upstream is required for P-perimeter (bad_request without it).
 //                 selfCheck = { closed, findingsBefore, findingsAfter } from a scan of a scratch
 //                 copy of the folder, or { error }. D-, H-build and T-canaries items. Changes nothing.
 //                 A move_to_server fix (logic in client code) skips the scratch scan: selfCheck is
@@ -518,7 +537,7 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 stores the app's Tripwire canary set if it has none (an existing set is kept), then
 //                 previews planting it. selfCheck = { closed, marksDecoded, marks } from a copy.
 //                 apply_fix with the diffHash writes it; the marks never reach the audit file.
-//   apply_fix     { appId, itemId, diffHash, dryRun?=true, branch?=true }  (write)
+//   apply_fix     { appId, itemId, diffHash, upstream? (P-perimeter), dryRun?=true, branch?=true }  (write)
 //                 dry run -> { applied:false, dryRun:true, diffHash, files }
 //                 applied -> { applied:true, branch?, from?, files, next, note? }  next is "verify_fix",
 //                 or "git switch <branch> (or merge it), then verify_fix" when branch:true
@@ -527,7 +546,8 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 Refusals, in this order: not_found, no_folder, read_only (no --write root),
 //                 needs_human, no_autofix, stale_diff (hash recomputed here), already_applied,
 //                 conflict (git or patch refused the write).
-//   verify_fix    { appId, itemId } -> { itemId, verdict: closed|still_open, detail, verifyCount, status }
+//   verify_fix    { appId, itemId, upstream? (P-perimeter) } -> { itemId, verdict: closed|still_open, detail, verifyCount, status }
+//                 P-perimeter: closed when sentinel/perimeter.yaml loads and fronts that upstream; else still_open.
 //                 D-: a fresh Dragnet scan. R-: the live verification (app needs a URL: no_url).
 //                 A D- item that was never in a scan and never applied is not_found.
 //                 verdict pending_checkout { branch, detail, status }: the fix branch is not in HEAD yet; no verdict recorded.
@@ -543,12 +563,14 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 // Errors: a tool failure is a result with isError:true and structuredContent
 //   { error: not_found|invalid_input|conflict|unreachable|internal|budget_spent|no_folder|
 //     read_only|needs_human|stale_diff|already_applied|no_autofix|no_url, message }.
+//   bad_request (protect, add_app, P-perimeter without a valid upstream or root) is also returned.
 //   Protocol errors: -32700 parse, -32601 unknown method, -32602 bad params or unknown tool.
 // Budget per session: 200 tool calls, 20 real writes (a call with "dryRun": false).
 // Item ids are stable across scans of the same tree:
 //   D-<12 hex>  Dragnet item: SHA-256 of category|file+url|evidence, first 12 hex chars.
 //   R-<12 hex>  Red Team item: the first 12 hex chars of the finding's fingerprint.
-//   H-build     the hardened Vite build (harden_build); T-canaries the Tripwire plant (plant_canaries).
+//   H-build     the hardened Vite build (harden_build); T-canaries the Tripwire plant (plant_canaries);
+//   P-perimeter the Perimeter gateway config (protect, which needs upstream on every call that names it).
 // fixplan/v1 is extended additively. Patch.shape gains (for Dragnet categories):
 //   move_secret_server_side (secret), disable_sourcemaps (sourcemap), strip_debug
 //   (debug_artifact), move_logic_server_side (logic_in_client, prompt_leak),
@@ -614,7 +636,7 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
 // Perimeter admin API — :7701, loopback only (Vantage reaches it via the core proxy above)
 GET  /healthz                    -> 200 "ok"
 GET  /events                     -> SSE (see Perimeter event below)
-GET  /sessions                   -> { absorbed, blocked, sessions:[ session ] }
+GET  /sessions                   -> { absorbed, blocked, tarpit_seconds, sessions:[ session ] }
 POST /sessions/{id}/reset[?scope=ip] -> 204 (404: unknown/expired session; 400: unknown scope);
 //   clears level, signals, records and window. scope=ip also clears the session's address
 //   state (its record set, cookie-less counters and record pin). Without a scope the session
@@ -630,6 +652,7 @@ PUT  /config { thresholds?, ladder? } -> config
 //           budget crossed, "ip_budget" = the address's daily record budget is spent,
 //           "coverage" = a heavy reader's page was withheld by the rolling-hour coverage budget
 // absorbed = requests absorbed by Maze/tarpit; blocked = shield refusals since start (cumulative)
+// tarpit_seconds = total time tarpitted requests were actually held (to 0.1 s; a cancelled hold counts once)
 
 // Perimeter beacon — served by Perimeter itself, never proxied, never scored
 GET  /__snt/b.js                 -> JS: POST /__snt/b { webdriver, headlessUA, outerZero, cdp, n }
@@ -652,6 +675,7 @@ POST /__snt/b   { webdriver, headlessUA, outerZero, cdp, n } -> 204
 ```yaml
 # perimeter.yaml — the shield and budget blocks (both optional; defaults apply)
 # maze_bundle: "" → newest verifying bundle in ~/.local/share/sentinel/maze (PERIMETER_APP picks the app), else honest notices only; never the stub.
+# a leading ~/ in maze_bundle, vouch_pub, tripwire.ledger expands to the home dir
 trusted_proxies: []              # CIDRs of proxies whose X-Forwarded-For is believed; when the
                                  #   peer is trusted, the client is the rightmost untrusted hop
 shield:
@@ -711,7 +735,7 @@ tripwire:
 { "v": 1, "subject": { "kind": "folder|url", "name": "tradequote",
     "files": [{ "path": "...", "sha256": "..." }], "screenshots": [{ "name": "...", "sha256": "..." }] },
   "canaries": ["<function canary>", "<sku canary>"],
-  "created": "...", "digest": "sha256 of RFC 8785 canonical subject+canaries",
+  "created": "...", "digest": "sha256 of canonical (sorted keys, Go JSON; not RFC 8785) subject+canaries",
   "tsa": { "url": "https://freetsa.org/tsr", "token": "base64" },
   "rekor": { "uuid": "...", "logIndex": 0, "inclusionProof": {} } }
 ```

@@ -1179,8 +1179,9 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		// absorbed count is Perimeter's own: relay /sessions and project the one
 		// field the Maze screen shows. No Perimeter means no counter, never a 0.
 		var snap struct {
-			Absorbed int `json:"absorbed"`
-			Sessions []struct {
+			Absorbed   int     `json:"absorbed"`
+			TarpitSecs float64 `json:"tarpit_seconds"`
+			Sessions   []struct {
 				Risk  float64 `json:"risk"`
 				Level int     `json:"level"`
 			} `json:"sessions"`
@@ -1199,10 +1200,17 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 				agents++
 			}
 		}
+		// agentRequests and humanRequests count sessions, not requests; the names are
+		// kept for compatibility, and agentSessions and humanSessions say what they
+		// count. decoyHits is kept too, and absorbedRequests is the same absorbed count.
 		writeJSON(w, http.StatusOK, map[string]any{
-			"decoyHits":     snap.Absorbed,
-			"agentRequests": agents,
-			"humanRequests": len(snap.Sessions) - agents,
+			"decoyHits":        snap.Absorbed,
+			"agentRequests":    agents,
+			"humanRequests":    len(snap.Sessions) - agents,
+			"agentSessions":    agents,
+			"humanSessions":    len(snap.Sessions) - agents,
+			"absorbedRequests": snap.Absorbed,
+			"tarpitSeconds":    snap.TarpitSecs,
 		})
 	})
 

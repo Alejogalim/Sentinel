@@ -22,6 +22,8 @@ const mcpInstructions = "Sentinel, one install. Read the apps, their posture, th
 	"scan refreshes the Dragnet report for an app, and with live:true also runs a Red Team attack on its URL. " +
 	"preview_fix shows a Dragnet fix and proves it on a scratch copy. apply_fix changes a folder only with dryRun:false, " +
 	"only under a folder given with --write, and on a git branch by default. verify_fix re-checks a fix. " +
+	"add_app registers a folder or URL. protect previews the Perimeter gateway config (apply_fix writes it), and measure lists " +
+	"the numbers Sentinel holds, each with its source, and what is not measured. " +
 	"No tool sends source to a cloud model. The session has a call budget."
 
 // runMCPCLI handles `sentinel-vantage mcp`: the Sentinel tools and resources

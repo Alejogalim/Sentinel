@@ -59,6 +59,26 @@ func (s *Store) LedgerFor(ctx context.Context, appID int64, itemID string) ([]Le
 	return out, rows.Err()
 }
 
+// LedgerForApp lists every row for one app, across items, oldest first.
+func (s *Store) LedgerForApp(ctx context.Context, appID int64) ([]LedgerRow, error) {
+	rows, err := s.DB.QueryContext(ctx,
+		`SELECT app_id, item_id, diff_hash, branch, applied_at, verdict, verify_count
+		   FROM mcp_fix_ledger WHERE app_id = ? ORDER BY id`, appID)
+	if err != nil {
+		return nil, fmt.Errorf("store: read app ledger: %w", err)
+	}
+	defer rows.Close()
+	var out []LedgerRow
+	for rows.Next() {
+		r, err := scanLedger(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // RecordVerdict stores a verification's answer on the newest row for the item
 // and counts the attempt. With no row yet, it writes one with no diff hash.
 func (s *Store) RecordVerdict(ctx context.Context, appID int64, itemID, verdict string) (LedgerRow, error) {

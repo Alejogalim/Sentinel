@@ -252,6 +252,7 @@ type Gateway struct {
 	cov          coverage            // distinct records served to heavy readers in the rolling hour
 	absorbed     int
 	blocked      int
+	tarpitHeld   time.Duration // total time tarpitted requests were actually held, across sessions
 	lastSweep    time.Time
 
 	sem         chan struct{} // global tarpit slots
@@ -1736,13 +1737,24 @@ func (g *Gateway) tarpit(w http.ResponseWriter, r *http.Request, id string, risk
 	g.absorbedAdd(1)
 	g.publish(events.Event{TS: time.Now(), Session: id, Kind: events.KindTarpit, Path: r.URL.Path, Risk: risk, Level: level})
 
+	// Each held request adds its time once: on the client's cancel or on the delay, never both.
+	start := time.Now()
 	select {
 	case <-r.Context().Done():
+		g.tarpitHeldAdd(time.Since(start))
 		return
 	case <-time.After(g.tarpitDelay):
 	}
+	g.tarpitHeldAdd(time.Since(start))
 	w.Header().Set("Retry-After", "30")
 	http.Error(w, "slow down", http.StatusTooManyRequests)
+}
+
+// tarpitHeldAdd counts d of time a tarpitted request was held.
+func (g *Gateway) tarpitHeldAdd(d time.Duration) {
+	g.mu.Lock()
+	g.tarpitHeld += d
+	g.mu.Unlock()
 }
 
 // acquireTarpit takes one global and one per-session tarpit slot, or reports the slot is unavailable.
