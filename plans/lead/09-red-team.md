@@ -241,15 +241,18 @@ everything underneath — who holds which lead, how many requests, what they pro
 
 | Handle | Name | Role | Speciality | What a run sounds like |
 |---|---|---|---|---|
-| `@scout` | **Vera Lindqvist** | Scout | route and surface discovery | *"Surface mapped: 41 routes, 8 of them unlinked. Six take parameters."* |
-| `@profiler` | **Dmitri Sokolov** | Profiler | configuration and transport | *"The session cookie is readable by script. No CSP on any route."* |
-| `@breaker` | **Ines Duarte** | Breaker | injection, SSRF, traversal | *"`q` changes the answer with the truth of a condition I wrote."* |
-| `@flow` | **Kwame Osei** | Flow | authentication and session state | *"I am in as two users. The token survives logout."* |
-| `@cartographer` | **Mira Haddad** | Cartographer | authorization matrix | *"User B read user A's note. Twice, to be sure."* |
-| `@verifier` | **Tobias Rehn** | Verifier | replay and truth | *"Confirmed: 11 of my 13 attempts replay. Two were noise; they are out."* |
-| `@judge` | **Ada Whitfield** | Judge | report and fix plan | *"Ordered by what a copier would hit first. Here is the plan."* |
+| `@scout` | **Steve** | Scout | route and surface discovery | *"Surface mapped: 41 routes, 8 of them unlinked. Six take parameters."* |
+| `@profiler` | **Dana** | Profiler | configuration and transport | *"The session cookie is readable by script. No CSP on any route."* |
+| `@breaker` | **Peter** | Breaker | injection, SSRF, traversal | *"`q` changes the answer with the truth of a condition I wrote."* |
+| `@flow` | **Marcus** | Flow | authentication and session state | *"I am in as two users. The token survives logout."* |
+| `@cartographer` | **Alice** | Cartographer | authorization matrix | *"User B read user A's note. Twice, to be sure."* |
+| `@verifier` | **Raj** | Verifier | replay and truth | *"Confirmed: 11 of my 13 attempts replay. Two were noise; they are out."* |
+| `@judge` | **Nora** | Judge | report and fix plan | *"Ordered by what a copier would hit first. Here is the plan."* |
 
-Why a name and a handle instead of "Agent 3": when a report says *"Mira proved it"*, the operator is
+Short, ordinary names on purpose: a report that says *"Alice proved it"* is instantly readable, and a
+name is easier to say on a call than a role. The handle stays because it is what the wire carries.
+
+Why a name and a handle instead of "Agent 3": when a report says *"Alice proved it"*, the operator is
 reading a claim about a check that has an owner, a budget and a replay — and can go and read that
 operator's console. A numbered stage cannot be trusted this way, because a stage has no accountability.
 
@@ -307,7 +310,7 @@ fallback.
 // query against a row the engine wrote.
 type Operator struct {
     Handle     string // "scout" — matches the wire's agent field
-    Name       string // "Vera Lindqvist"
+    Name       string // "Steve"
     Role       string // "Scout"
     Speciality string // "route and surface discovery"
     // Classes is what this operator may claim. A lead nobody owns is the
@@ -316,18 +319,18 @@ type Operator struct {
 }
 
 var Team = []Operator{
-    {"scout", "Vera Lindqvist", "Scout", "route and surface discovery",
+    {"scout", "Steve", "Scout", "route and surface discovery",
         []LeadClass{ClassRoute, ClassForm, ClassScript, ClassEndpoint}},
-    {"profiler", "Dmitri Sokolov", "Profiler", "configuration and transport",
+    {"profiler", "Dana", "Profiler", "configuration and transport",
         []LeadClass{ClassConfig}},
-    {"breaker", "Ines Duarte", "Breaker", "injection, SSRF, traversal",
+    {"breaker", "Peter", "Breaker", "injection, SSRF, traversal",
         []LeadClass{ClassInject, ClassRedirect, ClassTraversal}},
-    {"flow", "Kwame Osei", "Flow", "authentication and session state",
+    {"flow", "Marcus", "Flow", "authentication and session state",
         []LeadClass{ClassAuth, ClassSession, ClassJWT, ClassCSRF}},
-    {"cartographer", "Mira Haddad", "Cartographer", "authorization matrix",
+    {"cartographer", "Alice", "Cartographer", "authorization matrix",
         []LeadClass{ClassIDOR, ClassEscalation}},
-    {"verifier", "Tobias Rehn", "Verifier", "replay and truth", nil}, // works, never claims
-    {"judge", "Ada Whitfield", "Judge", "report and fix plan", nil},
+    {"verifier", "Raj", "Verifier", "replay and truth", nil}, // works, never claims
+    {"judge", "Nora", "Judge", "report and fix plan", nil},
 }
 ```
 
@@ -485,7 +488,7 @@ Cut, last first: 9 → 8 → 13 → 6 → 12 → 10 (then the plan is prose, not
 team: a queue that can deepen, budgets that protect the work, evidence that is replayable, two
 identities, and the authz matrix. Without 7 the tool still cannot prove the single most valuable thing
 on the operator's own app. Item 11 is the names layer: three hours, and it is the difference between
-"an agent said so" and "@cartographer proved it on this request" — which is what makes the feature
+"an agent said so" and *"Alice proved it on this request"* — which is what makes the feature
 sellable.
 
 ## 8. What must not change
@@ -539,3 +542,107 @@ func TestTeamNumbersComeFromTheLedger(t *testing.T) {
     // that can lie is worse than no screen.
 }
 ```
+
+## 11. Workflow: building it overnight
+
+The plan is 59 h across 13 steps. The way to get it done in one night is to run **independent
+subagents on non-overlapping files, with one integration owner**, rather than one agent doing
+everything in order. This section is the operating manual for that.
+
+### 11.1 How many subagents, and why that number
+
+| Count | What happens |
+|---|---|
+| 1 | Everything serial. Safe, but a night is not enough for 59 h. |
+| **3 workers + 1 integrator** | **The recommendation.** Three workers touch disjoint packages; one integrator owns `main`, runs the full gate, and merges. |
+| 5+ workers | Merge pain exceeds the parallelism gain: Go packages are interdependent, and every worker needs `internal/adversary` to compile. Two workers editing the same package is a guaranteed conflict. |
+
+Three is not arbitrary — it is the **number of disjoint seams the plan actually has**:
+
+| Worker | Owns (write access) | Steps |
+|---|---|---|
+| **W1 · Queue** | `internal/store/migrations/0014_*.sql`, `internal/store/leads.go`, `internal/store/coverage.go`, `internal/adversary/queue.go` | 1, 2, 11 (attribution) |
+| **W2 · Evidence** | `internal/adversary/evidence.go`, `internal/adversary/verifier.go`, `internal/adversary/voice.go` | 3, 11 (phrasebook) |
+| **W3 · Auth** | `internal/adversary/flow.go`, `internal/adversary/cartographer.go`, `internal/adversary/jwt.go` | 5, 6, 7, 8 |
+| **Integrator** (me) | `run.go`, `report.go`, wiring, `cmd/sentinel-vantage/*`, the frontend, the gate | 4, 9, 10, 12, 13 |
+
+Each worker gets **only its own files**. Nobody touches `internal/adversary/run.go` but the
+integrator, because that is the file every worker's change must reach — which makes it the merge point
+and, therefore, one owner.
+
+### 11.2 Step ownership, all thirteen
+
+| Step | Owner | Step | Owner |
+|---|---|---|---|
+| 1 schema + queue | W1 | 8 CSRF, rate limit | W3 |
+| 2 budgets + ledger | W1 | 9 static route inventory | integrator |
+| 3 evidence + verifier | W2 | 10 judge + fix plan | integrator |
+| 4 agent loop wiring | integrator | 11 roster + attribution + voice | W1 (roster) · W2 (voice) |
+| 5 two identities | W3 | 12 UI board | integrator |
+| 6 JWT suite | W3 | 13 team screen + console | integrator |
+| 7 authz matrix | W3 | | |
+
+Step 4 is the integrator's because it is `run.go`, the file every worker's output has to reach.
+
+### 11.3 The rule that makes it safe
+
+Three rules, and they are the whole difference between this working and a tangle by 4 a.m.:
+
+1. **Files, not topics.** A worker owns paths. Two workers never share a path. When a worker needs a
+   change outside its paths, it *writes the request in its final message* and the integrator makes it.
+2. **A check scoped to its own files.** Each worker runs `go build ./... && go test ./internal/<its
+   package>`. It never runs the full suite or the frontend build — that is the integrator's job, once,
+   at the join.
+3. **One integration owner for the branch.** The integrator commits and pushes. Workers produce
+   working code in their own workspace; they do not merge.
+
+### 11.4 The waves
+
+```
+Wave 1 (parallel, ~4 h)      W1 schema+queue      W2 evidence+verifier     W3 jwt+flow scaffolding
+                             ↓                    ↓                        ↓
+JOIN 1 (integrator, ~1 h)    merge, migrate, wire the queue into run.go, full gate, commit, push
+                             ↓
+Wave 2 (parallel, ~4 h)      W1 budgets+ledger    W2 voice+attribution     W3 two-identity + authz
+                             ↓                    ↓                        ↓
+JOIN 2 (integrator, ~1 h)    merge, assemble the report, full gate, commit, push
+                             ↓
+Wave 3 (integrator alone)    fix plan, UI screens, benchmark entries, full gate, commit, push
+```
+
+Why waves and not one long parallel run: **each wave ends with the tree green**. A worker in wave 2 can
+then build on a queue that actually exists instead of guessing at its shape. Aiming for everything at
+once means four workers guessing at the same interface, which is how a night is lost.
+
+### 11.5 What each wave must be true after
+
+| Wave | The test that must pass before the next wave starts |
+|---|---|
+| 1 | A lead is claimed once under concurrency; an unclaimed lead blocks `done`; a finding without a replay is `tentative`; the whole suite is green |
+| 2 | A run against `demo/vantage-lab` proves a two-account IDOR with a replay that works; the report names the operator for each finding; the suite is green |
+| 3 | The benchmark finds the authz entries; the fix plan's every item is `proven`; the UI shows the board; the suite, vet and the frontend build are green |
+
+### 11.6 What I will do between waves, and what I need from you
+
+- **I commit and push after every join.** If the session dies at 3 a.m., the branch is at the last green
+  point, not mid-write.
+- **I keep a running log in the plan** (`## Notes` below), one line per wave: what landed, what the
+  gate said, what I deferred.
+- **I do not ask you anything between waves** unless a decision changes the product's shape. The plan
+  settles the shape; the rest is execution.
+- **What I need from you once**: leave the machine on, and leave `demo/vantage-lab` free (I start and
+  stop it in tests). Nothing else.
+
+### 11.7 Where it can still go wrong, and the fallback
+
+| Risk | What I do |
+|---|---|
+| A worker's package does not compile against the others | the integrator fixes the interface at the join, once, rather than the workers negotiating |
+| A worker drifts from its brief | its work stays on files only it touched, so `git checkout` of those paths loses nothing else |
+| The night is shorter than 59 h | the cut lines in §7 apply in order; the never-cut list is 1, 2, 3, 5, 7 and 11 |
+| A subagent refuses the security work | it happened tonight, twice, on a different model. The integrator writes that step itself. Every step here is testable without a subagent, so a refusal costs time, not the feature — and the plan's seam design means no refusal can block another worker |
+| Subagents share this working tree | a stray edit lands in another worker's package | each brief names its paths and forbids the rest; the integrator reviews `git status` before every commit and reverts anything outside the wave's map |
+
+## Notes
+
+_One line per wave, written as the night goes._
