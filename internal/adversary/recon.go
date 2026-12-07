@@ -63,6 +63,19 @@ type sim struct {
 	// 2 intrusive. add() stamps it on every finding the stage emits.
 	depth int
 
+	// evidence is the proof collected per finding fingerprint: the two exchanges
+	// and the delta between them. The Verifier replays from here.
+	evidence map[string]Evidence
+	// ledger is this run's budget, split by operator with a verifier reserve.
+	ledger *Ledger
+	// currentOp and currentLead say who is spending, so the ledger can charge the
+	// right share and the right per-lead cap.
+	currentOp   string
+	currentLead int64
+	// lastRefusal is why the last charge was refused, so a lead closes with a
+	// reason a person can read.
+	lastRefusal string
+
 	// sessionRejected records that the app refused the supplied credential, so
 	// the report can say the run saw the logged-out app instead of implying it
 	// tested the authenticated one.
@@ -119,6 +132,8 @@ func newSim(t Target, opts Options) *sim {
 		pageBodies: map[string][]byte{},
 		samples:    map[string]jsonDoc{},
 		protected:  map[string]int{},
+		evidence:   map[string]Evidence{},
+		ledger:     NewLedger(max),
 	}
 	if strings.TrimSpace(t.URL) != "" {
 		if u, err := url.Parse(t.URL); err == nil {
@@ -193,14 +208,24 @@ func (s *sim) fetch(ctx context.Context, c *http.Client, method, target string, 
 	return s.send(ctx, c, method, target, "", nil, hdr)
 }
 
-// charge takes one request from the budget. It answers false when the budget is
-// spent. The counter is shared: the parallel scans charge from several
-// goroutines, and the budget has to stay exact anyway.
+// charge takes one request from the budget, against the operator that is
+// working. It answers false when that operator's share, the per-lead cap or the
+// whole run is spent, and it records why in lastRefusal so a lead can close with
+// a reason instead of failing silently.
 func (s *sim) charge() bool {
 	s.reqMu.Lock()
 	defer s.reqMu.Unlock()
 	if s.requests >= s.max {
+		s.lastRefusal = "the run's request cap is reached"
 		return false
+	}
+	// The ledger is the team's accounting; the soft cap above is the backstop if a
+	// request escapes it (a transport retry, a redirect chain).
+	if s.ledger != nil {
+		if ok, reason := s.ledger.Charge(s.currentOp, s.currentLead); !ok {
+			s.lastRefusal = reason
+			return false
+		}
 	}
 	s.requests++
 	return true
@@ -211,6 +236,22 @@ func (s *sim) spent() int {
 	s.reqMu.Lock()
 	defer s.reqMu.Unlock()
 	return s.requests
+}
+
+// runAs sets the operator a stage works as, so every request it makes is charged
+// to that share. It returns a function that restores the previous operator, which
+// is how a stage nested inside another (the static read inside a run) does not
+// steal its parent's budget.
+func (s *sim) runAs(op string, leadID int64) (restore func()) {
+	s.reqMu.Lock()
+	prevOp, prevLead := s.currentOp, s.currentLead
+	s.currentOp, s.currentLead = op, leadID
+	s.reqMu.Unlock()
+	return func() {
+		s.reqMu.Lock()
+		s.currentOp, s.currentLead = prevOp, prevLead
+		s.reqMu.Unlock()
+	}
 }
 
 // send is the one place a request is built: it applies the budget, the UA, an
