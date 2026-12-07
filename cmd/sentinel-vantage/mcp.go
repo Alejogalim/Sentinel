@@ -20,7 +20,9 @@ import (
 // can and cannot change, so an agent does not have to guess.
 const mcpInstructions = "Sentinel, one install. Read the apps, their posture, the findings and the ordered fix plan. " +
 	"scan refreshes the Dragnet report for an app, and with live:true also runs a Red Team attack on its URL. " +
-	"Nothing here changes an app's code or sends source to a cloud model. The session has a call budget."
+	"preview_fix shows a Dragnet fix and proves it on a scratch copy. apply_fix changes a folder only with dryRun:false, " +
+	"only under a folder given with --write, and on a git branch by default. verify_fix re-checks a fix. " +
+	"No tool sends source to a cloud model. The session has a call budget."
 
 // runMCPCLI handles `sentinel-vantage mcp`: the Sentinel tools and resources
 // over MCP on stdio, so any agent that speaks MCP can read the findings and the
@@ -29,7 +31,7 @@ func runMCPCLI(args []string) int {
 	fset := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fset.SetOutput(os.Stderr)
 	var writeRoots stringList
-	fset.Var(&writeRoots, "write", "folder a later write tool may change (repeatable; read-only in this version)")
+	fset.Var(&writeRoots, "write", "folder apply_fix may change (repeatable; with none, apply_fix refuses every folder)")
 	if err := fset.Parse(args); err != nil {
 		return 2
 	}
@@ -55,7 +57,7 @@ func runMCPCLI(args []string) int {
 		Name:         "sentinel",
 		Version:      version,
 		Instructions: mcpInstructions,
-		Tools:        env.tools(),
+		Tools:        env.allTools(),
 		Resources:    env.resources(),
 	}
 

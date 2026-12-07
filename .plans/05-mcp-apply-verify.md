@@ -119,3 +119,45 @@ Audit holds no canary value and no secret. Dry-run is the default.
 - No test runs `git` outside a temp dir.
 
 ## Notes
+
+Builder status: all steps done; not committed. Acceptance and `go build/vet` pass. The only failing
+tests in the three packages are the known `TestVerifyClosesWhatTheFixRemoved`. `internal/witness`
+`TestStampAndVerifyLive` also fails here, but it calls the live freetsa.org timestamp service, which
+rejected the request. Nothing in this slice touches that code.
+
+Deviations from the plan, and why:
+- **Migration 0015 was free.** No store test pins a migration count (`wantVersion` is computed), so
+  no store test changed.
+- **The known-limitation note is wrong.** `configFindings` is called from `readFolder`
+  (`internal/dragnet/preview.go`), so `sourcemap: true` alone in a vite config IS flagged
+  (high, `sourcemap`, autofix, `vite.config.ts:N`), and `Suggest` offers the whole-line fix. The
+  fixture needed no change. `dist/` is skipped by folder scans, so a `dist/assets/app.js` fixture
+  would not have produced a finding. Dragnet scan code is untouched.
+- **`ApplyOnBranch` returns the folder to the branch it started on** (by design, `branch.go`). The
+  plan's "current branch starts `sentinel/fix-`" cannot hold. The test checks that the fix branch
+  exists and its `vite.config.ts` has `sourcemap: false`, and that the folder stays on its original
+  branch. Consequence: `verify_fix` says `still_open` until the fix branch is checked out or merged.
+  That is honest, and `apply_fix` returns a `note` saying so. The test checks the branch out before
+  verifying.
+- **Write tools are not in `tools()`.** `tools()` stays the four read tools, and
+  `writeTools()` adds the three fix tools. `allTools()` is what the server serves. Reason:
+  `TestMCPToolsAreTheFourReadTools` (in `mcp_test.go`, not in this slice's allow list) pins four
+  tools. Once `mcp_test.go` is allowed, merge the two lists.
+- **`SelfCheck` `Closed` also needs the target in the first scan.** A fix cannot "close" a finding
+  the scan never saw. Otherwise a stale report would read as closed.
+- **Extra refusals, all using existing or listed codes.** `no_autofix` for R- items and for
+  findings Suggest does not patch. `not_found` for `verify_fix` on a D- item that was never
+  scanned and never applied, since "closed" would be a lie. Apply and branch failures from
+  dragnet are `conflict`.
+- **`writable`** ignores an empty `--write` value (it would resolve to the working directory). It
+  refuses `..` only as a path segment, so a folder named `..foo` still counts.
+- **Audit:** item ids and hashes are written only in the shape Sentinel issues. Anything else is
+  logged as empty, so a mistyped value cannot leak. A failed audit write goes to stderr and does not
+  fail the call.
+- **Open question, not built:** `apply_fix` does not require the preview's self-check to have
+  closed. The plan's refusal order does not list it. Suggest a follow-up: refuse apply when the
+  last preview did not close.
+- **WORKFLOW.md** MCP block: three tools, the new error codes, the ledger rule, the audit path,
+  and the 0015 table. It is a shared contract, so the teammate should know.
+
+- Fix pass: verify_fix answers pending_checkout (no verdict recorded) while the fix branch is not in HEAD.
