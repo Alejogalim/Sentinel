@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/nightscope"
+	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
@@ -49,6 +50,10 @@ func runNightscopeCLI(args []string) int {
 		return 1
 	}
 	defer st.Close()
+	if err := entitlementCheck(context.Background(), st, overclock.FeatureNightscope); err != nil {
+		fmt.Fprintln(os.Stderr, "nightscope:", err)
+		return 3
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), nightscopeDeadline)
 	defer cancel()

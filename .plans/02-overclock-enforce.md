@@ -105,3 +105,12 @@ key at `~/.config/sentinel/license.key` is never read by new tests.
 - No existing test deleted; the nucleus helper change is the only edit to old tests.
 
 ## Notes
+- Builder: all nine steps done. `gofmt`, `go build ./...`, `go vet ./...` clean.
+- The plan's `-run 'Locked|Unlocked|Expired|AdminToken'` pattern does not match the MEASURE test, so
+  I put the MEASURE log in its own test `TestGatedRoutesMeasure` (run with `-run GatedRoutesMeasure`).
+  Output: `MEASURE: gated routes answering 402 on a free install: 2 of 2`.
+- `lineup run` and `nightscope run` on a free install print a doubled prefix:
+  `lineup: lineup needs an Overclock licence (current plan: free)`. It follows from the plan's
+  `lineup: <err>` format plus the error text in step 1. Left as specified; cosmetic fix would be
+  to drop the prefix in the CLI or the feature name in `errLocked.Error()`.
+- Full `go test -count=1 ./cmd/...`: only `TestVerifyClosesWhatTheFixRemoved` fails, same as before.

@@ -291,28 +291,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	// licenseStatus reads what the license row says and describes it at now.
 	// Free is the absence of a row, not an error.
 	licenseStatus := func(ctx context.Context, now time.Time) (overclock.Status, error) {
-		token, claims, found, err := st.LoadLicense(ctx)
-		if err != nil {
-			return overclock.Status{}, err
-		}
-		if !found {
-			return overclock.Describe(overclock.Claims{Plan: overclock.PlanFree}, now), nil
-		}
-		// The row is a cache, not the source of truth: describe what the signed
-		// token says. An expired token keeps its stored claims so Describe can
-		// show the date and lock the features; anything else that does not
-		// verify (a hand-edited row, a token from another product) degrades to
-		// Free rather than unlocking gated features.
-		verified, err := overclock.Verify(overclock.PublicKey, token, now)
-		switch {
-		case err == nil:
-			claims = verified
-		case errors.Is(err, overclock.ErrExpired):
-			// keep claims; Describe reports them as expired
-		default:
-			claims = overclock.Claims{Plan: overclock.PlanFree}
-		}
-		return overclock.Describe(claims, now), nil
+		return licenseStatusFor(ctx, st, now)
 	}
 
 	mux.HandleFunc("GET /api/license", func(w http.ResponseWriter, r *http.Request) {
@@ -339,7 +318,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return
 		}
 		now := time.Now()
-		claims, err := overclock.Verify(overclock.PublicKey, token, now)
+		claims, err := overclock.Verify(licenseKey, token, now)
 		if err != nil {
 			// 422: the request is well formed, the licence is not acceptable.
 			// reason is a stable word (expired/signature/malformed/plan) so the
@@ -1451,6 +1430,12 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	}
 
 	mux.HandleFunc("POST /api/lineup/run", func(w http.ResponseWriter, r *http.Request) {
+		if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
+			if !writeLocked(w, err) {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
 		var body struct {
 			AppID   int64 `json:"appId"`
 			Suspect struct {
@@ -1712,6 +1697,12 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	})
 
 	mux.HandleFunc("POST /api/nightscope/run", func(w http.ResponseWriter, r *http.Request) {
+		if err := entitlementCheck(r.Context(), st, overclock.FeatureNightscope); err != nil {
+			if !writeLocked(w, err) {
+				writeError(w, http.StatusInternalServerError, err)
+			}
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 		var body struct {
 			AppID int64 `json:"appId"`

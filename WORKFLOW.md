@@ -179,6 +179,9 @@ POST   /api/tripwire/decode { appId?, text } -> { hits:[{canary,kind,mark?,where
 GET    /api/license                      -> { plan, email?, expires?, active, unlocked[], locked[] }
 POST   /api/license { token }             -> same; 422 on expired/tampered/malformed
 DELETE /api/license                      -> same, Free
+// Gated: POST /api/lineup/run (lineup), POST /api/nightscope/run (nightscope) → 402 { error,
+// feature, plan } without an unlocking licence; the CLIs exit 3.
+// Nucleus POST /license needs `Authorization: Bearer $NUCLEUS_ADMIN_TOKEN` (503 when unset).
 // app = { id, name, kind:"web|desktop", root?, url?, created }
 // canary = { value, kind:"function|field|endpoint|sku", where, created }
 //   value is shaped like the app's own naming (a function name, a field, a route, a SKU code); where is the
