@@ -18,7 +18,10 @@ type Config struct {
 	Budget     Budget       `yaml:"budget" json:"budget"`           // anti-copy budgets
 	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = built-in stub
 	VouchPub   string       `yaml:"vouch_pub" json:"vouch_pub"`     // Ed25519 key for the verified-client tier; "" = gate off
-	Tripwire   Tripwire     `yaml:"tripwire" json:"tripwire"`       // canary/watermark ledger
+	// VouchExportsPerToken is how many times one verified token session may export per
+	// 15 minutes before the export answers 429. Zero or less means 2.
+	VouchExportsPerToken int      `yaml:"vouch_exports_per_token" json:"vouch_exports_per_token"`
+	Tripwire             Tripwire `yaml:"tripwire" json:"tripwire"` // canary/watermark ledger
 	// TrustedProxies lists the CIDR ranges of proxies whose X-Forwarded-For may be trusted.
 	// When the direct peer is in one of them, the client address (the key every per-IP
 	// budget uses) is the rightmost X-Forwarded-For hop that is not itself trusted. Empty
@@ -84,6 +87,8 @@ func DefaultConfig() Config {
 		Budget:     DefaultBudget(),
 		VouchPub:   DefaultVouchPub(),
 		Tripwire:   Tripwire{Ledger: DefaultTripwireLedger()},
+
+		VouchExportsPerToken: 2,
 	}
 }
 

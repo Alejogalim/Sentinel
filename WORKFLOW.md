@@ -546,7 +546,7 @@ GET  /config                     -> config
 PUT  /config { thresholds?, ladder? } -> config
 // session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
 //             history, features,
-//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"] }
+//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"] }
 // records = distinct data records received (canonical JSON hashes); "budget" = session record
 //           budget crossed, "ip_budget" = the address's daily record budget is spent
 // absorbed = requests absorbed by Maze/tarpit; blocked = shield refusals since start (cumulative)
@@ -578,11 +578,12 @@ shield:
   limits: [{ path: "/api/materials", param: "pageSize", max: 24 }]  # per-param numeric cap (UI never asks more)
   max_body_bytes: 65536          # 64 KiB; larger bodies are refused (413)
   writes_per_minute: 20          # POST/PUT/PATCH/DELETE per session (3x that per address)
-# The verified-client tier (T6). A token is "vch1.<payload>.<sig>", Ed25519 over the
-# payload with an "exp" claim; it is set as the snt_vouch cookie. Only the export
+# The verified-client tier (T6). A token is "vch1.<payload>.<sig>", Ed25519 over "vch1.<payload>"
+# only, with an "exp" claim; it is set as the snt_vouch cookie. Only the export
 # endpoint below requires it — every other path, the rest of /api included, is untouched.
 # An absent public key disables the gate (logged) rather than locking users out.
 vouch_pub: ~/.local/share/sentinel/vouch.pub.pem   # PERIMETER_VOUCH_PUB overrides it
+vouch_exports_per_token: 2       # exports one verified token session may make per 15 min; then 429
 
 budget:
   cookieless_per_10m: 30         # cookie-less page/API requests one IP may make per 10 min

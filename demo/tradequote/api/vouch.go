@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -175,6 +176,25 @@ func (v *vouchService) takeCeremonyLocked(id, kind string) (ceremony, error) {
 		return ceremony{}, errBadCeremony
 	}
 	return c, nil
+}
+
+// enrolled reports whether name already has at least one passkey.
+func (v *vouchService) enrolled(name string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	u := v.users[name]
+	return u != nil && len(u.creds) > 0
+}
+
+// vouchInvited reports whether name is on TRADEQUOTE_VOUCH_INVITES, a comma-separated
+// list read on every request. An unset or empty list admits nobody.
+func vouchInvited(name string) bool {
+	for _, invite := range strings.Split(os.Getenv("TRADEQUOTE_VOUCH_INVITES"), ",") {
+		if strings.TrimSpace(invite) == name {
+			return true
+		}
+	}
+	return false
 }
 
 // userLocked returns the account for name, creating it on first enrolment.
@@ -345,6 +365,18 @@ func (s *server) handleVouchRegisterBegin(w http.ResponseWriter, r *http.Request
 	if len([]rune(name)) > vouchNameMax {
 		badRequest(w, fmt.Sprintf("name must be %d characters or fewer", vouchNameMax))
 		return
+	}
+	if !vouchInvited(name) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "enrolment is by invitation"})
+		return
+	}
+	// An enrolled name belongs to its passkey holder: anyone else who asks for it
+	// is refused, while that holder (a valid cookie for the same name) may add one.
+	if v.enrolled(name) {
+		if claims, ok := v.verifyCookie(r); !ok || claims.User != name {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "this name already has a passkey"})
+			return
+		}
 	}
 
 	id, creation, err := v.beginRegistration(name)
