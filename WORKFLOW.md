@@ -518,6 +518,7 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 selfCheck = { loads, upstream, mazePinned, vouchGate } from LoadConfig on the generated
 //                 bytes. run = "sentinel-perimeter serve -config sentinel/perimeter.yaml" (the agent runs it).
 //                 Changes nothing. An existing sentinel/perimeter.yaml with other content is no_autofix.
+//                 protect writes coverage_per_hour: 600 (bare installs stay 0).
 //   measure       { appId } -> { numbers:[{name,value,unit?,source,at}], missing:[string] }
 //                 only stored or live-read values: dragnet.score and dragnet.findings (last scan, at =
 //                 its time), redteam.score and redteam.findings (last run), tripwire.canaries, fixes.applied,
