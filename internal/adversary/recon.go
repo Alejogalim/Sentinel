@@ -76,6 +76,25 @@ type sim struct {
 	// reason a person can read.
 	lastRefusal string
 
+	// identities are the sets of credentials this run can act as. One is the
+	// operator's own session or a probe account; two is what makes an authz check
+	// possible at all.
+	identities []Identity
+	// coverage accumulates the ledger in memory; run.go persists it at the end.
+	coverage []CoverageItem
+	// runMarker is this run's short unique tag, used in every record the run
+	// creates so it can find and clean up its own writes.
+	runMarker string
+	// pendingEvidence is proof waiting for its finding's fingerprint, which is
+	// assigned after dedupe. The pointer is why nothing has to be looked up by
+	// title, which would break the moment two titles are similar.
+	pendingEvidence []pendingEvidence
+	// verifyResults is the Verifier's answer per finding, kept for the report.
+	verifyResults []VerifyResult
+	// startedAt is when the run began, so a session verified early can be checked
+	// for staleness later.
+	startedAt time.Time
+
 	// sessionRejected records that the app refused the supplied credential, so
 	// the report can say the run saw the logged-out app instead of implying it
 	// tested the authenticated one.
@@ -134,6 +153,7 @@ func newSim(t Target, opts Options) *sim {
 		protected:  map[string]int{},
 		evidence:   map[string]Evidence{},
 		ledger:     NewLedger(max),
+		startedAt:  time.Now(),
 	}
 	if strings.TrimSpace(t.URL) != "" {
 		if u, err := url.Parse(t.URL); err == nil {

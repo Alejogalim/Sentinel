@@ -26,6 +26,7 @@ func TestVerifierDowngradesWhatDoesNotReplay(t *testing.T) {
 	f := Finding{
 		Fingerprint: "fp", Title: "claim", Severity: High, Category: CatInjection,
 		Location: Location{URL: srv.URL + "/s", Param: "q"}, Confidence: "confirmed",
+		Inferred: true,
 	}
 	s.findings = []Finding{f}
 	s.evidence["fp"] = Evidence{
@@ -69,6 +70,7 @@ func TestVerifierKeepsWhatReplays(t *testing.T) {
 	s.findings = []Finding{{
 		Fingerprint: "fp", Title: "reflection", Severity: High, Category: CatInjection,
 		Location: Location{URL: srv.URL + "/s?q=vnt", Param: "q"}, Confidence: "confirmed",
+		Inferred: true,
 	}}
 	s.evidence["fp"] = Evidence{Baseline: "a", Payload: "b", Delta: "differs", Replay: "curl x", Verdict: TierFirm}
 
@@ -81,17 +83,47 @@ func TestVerifierKeepsWhatReplays(t *testing.T) {
 	}
 }
 
-// A finding the engine never collected evidence for cannot be presented as a
-// vulnerability, however confident the check was.
+// A finding that claimed a difference but recorded no evidence cannot be
+// presented as a vulnerability, however confident the check was.
 func TestVerifierDowngradesAFindingWithNoEvidence(t *testing.T) {
 	s := newSim(Target{Kind: "folder", Root: t.TempDir()}, Options{})
-	s.findings = []Finding{{Fingerprint: "fp", Title: "static claim", Confidence: "confirmed"}}
+	s.findings = []Finding{{Fingerprint: "fp", Title: "static claim", Confidence: "confirmed", Inferred: true}}
 	res := s.verify(context.Background())
 	if res[0].Verdict != TierTentative {
 		t.Errorf("verdict = %q, want tentative", res[0].Verdict)
 	}
 	if !strings.Contains(res[0].Note, "no differential evidence") {
 		t.Errorf("note = %q", res[0].Note)
+	}
+}
+
+// An observation needs no replay: reading the response once is the whole proof.
+// A scanner that downgrades its own direct observations reports nothing with
+// confidence, which is the same as reporting nothing.
+func TestVerifierConfirmsADirectObservation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	s := newSim(Target{Kind: "url", URL: srv.URL}, Options{AllowRemote: true})
+	s.base = mustParse(t, srv.URL)
+	s.findings = []Finding{{
+		Fingerprint: "fp", Title: "no CSP header", Confidence: TierFirm,
+		Location: Location{URL: srv.URL}, Category: CatHeaders,
+	}}
+
+	res := s.verify(context.Background())
+	if res[0].Verdict != TierProven {
+		t.Fatalf("verdict = %q (%s), want confirmed", res[0].Verdict, res[0].Note)
+	}
+	if s.findings[0].Confidence != TierProven {
+		t.Errorf("confidence = %q", s.findings[0].Confidence)
+	}
+	if res[0].Replayed {
+		t.Error("an observation was marked replayed: nothing was re-sent")
+	}
+	if s.requests != 0 {
+		t.Errorf("the Verifier spent %d request(s) on an observation", s.requests)
 	}
 }
 

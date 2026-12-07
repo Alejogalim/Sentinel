@@ -135,6 +135,13 @@ type Finding struct {
 	// reconciliation: "new", "open", "fixed" or "reopened". A report read
 	// straight from one run leaves it empty.
 	Status string `json:"status,omitempty"`
+	// Inferred marks a finding that rests on an inference across two exchanges
+	// rather than on what one response plainly showed. "This response carried no
+	// Content-Security-Policy" is an observation: reading it once is the whole
+	// proof, and re-reading it can only make the report doubt itself. "Adding a
+	// quote changed the SQL answer" is an inference, and the Verifier has to
+	// reproduce it. Only a check that records a differential sets this.
+	Inferred bool `json:"inferred,omitempty"`
 	// Depth is the shallowest run mode that can observe this finding, recorded
 	// by the stage that produced it: 0 standard, 1 deep, 2 intrusive. It is set
 	// at emit time because a category can be reached by more than one mode.

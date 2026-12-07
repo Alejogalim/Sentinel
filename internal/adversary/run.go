@@ -52,6 +52,11 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 		}
 		s.surface(ctx)
 		s.probe(ctx)
+		// The authenticated half: identities first, then the matrix that needs
+		// them. Both are bounded and both close their own budget line.
+		s.flow(ctx)
+		s.cartographer(ctx)
+
 		if opts.Deep || opts.Intrusive {
 			s.depth = 1
 			s.deep(ctx)
@@ -83,6 +88,22 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	// so a folded repeat does not become a second identity that then looks
 	// fixed on the next run.
 	AssignFingerprints(s.findings)
+
+	// Evidence collected before the fingerprints existed is attached now, so the
+	// Verifier has something to replay for every finding that claimed a
+	// differential.
+	for _, pe := range s.pendingEvidence {
+		if pe.finding.Fingerprint == "" {
+			continue
+		}
+		if _, ok := s.evidence[pe.finding.Fingerprint]; ok {
+			continue
+		}
+		s.evidence[pe.finding.Fingerprint] = pe.ev
+	}
+
+	// The Verifier replays what the team proved, then the tiers are final.
+	s.verifyResults = s.verify(ctx)
 
 	s.judge(ctx)
 

@@ -144,7 +144,17 @@ func (l *Ledger) Charge(op string, leadID int64) (bool, string) {
 		return true, ""
 	}
 	cap := l.opCaps[op]
-	if cap > 0 && l.byOp[op] >= cap {
+	if cap == 0 {
+		// An operator with no share of its own (the coordinator, or a stage that
+		// has not declared itself) draws on the run's remaining room, still bounded
+		// by the global cap and the reserve. Refusing outright would silently
+		// disable every check that did not opt into the ledger.
+		l.spent++
+		l.byOp[op]++
+		l.countLead(leadID)
+		return true, ""
+	}
+	if l.byOp[op] >= cap {
 		return false, fmt.Sprintf("%s has spent its share of the budget (%d)", op, cap)
 	}
 	if leadID > 0 && l.byLead[leadID] >= l.leadCap {
