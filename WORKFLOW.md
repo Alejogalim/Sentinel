@@ -580,9 +580,10 @@ GET  /config                     -> config
 PUT  /config { thresholds?, ladder? } -> config
 // session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
 //             history, features,
-//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"] }
+//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"|"coverage"] }
 // records = distinct data records received (canonical JSON hashes); "budget" = session record
-//           budget crossed, "ip_budget" = the address's daily record budget is spent
+//           budget crossed, "ip_budget" = the address's daily record budget is spent,
+//           "coverage" = a heavy reader's page was withheld by the rolling-hour coverage budget
 // absorbed = requests absorbed by Maze/tarpit; blocked = shield refusals since start (cumulative)
 
 // Perimeter beacon — served by Perimeter itself, never proxied, never scored
@@ -628,6 +629,9 @@ budget:
   records_per_ip_day: 800        # distinct records across an IP's sessions per rolling 24 h;
                                  #   the page that would cross it is withheld and the address is
                                  #   pinned L3 for data ("ip_budget") until the window clears
+  heavy_reader_records: 50       # distinct records a session needs before it is a heavy reader (0 = 50)
+  coverage_per_hour: 0           # 0 = off. Records all heavy readers together may receive per rolling
+                                 #   hour; past it a heavy reader's page with a new record is withheld ("coverage")
 
 # Tripwire's watermark ledger. Every session's JSON record key order (record objects of >= 6
 # keys only), and every decoy row's 8-character [A-Z2-7] mark, is appended to this JSONL file

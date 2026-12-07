@@ -51,6 +51,15 @@ type Budget struct {
 	// address is pinned at level 3 for data responses (signal "ip_budget"). It bounds what
 	// rotating session cookies buys a copier: the address still sees the catalog once.
 	RecordsPerIPDay int `yaml:"records_per_ip_day" json:"records_per_ip_day"`
+	// HeavyReaderRecords is the number of distinct data records a session must have received
+	// before it counts as a heavy reader for the coverage budget. Zero or less means 50.
+	HeavyReaderRecords int `yaml:"heavy_reader_records" json:"heavy_reader_records"`
+	// CoveragePerHour is how many distinct records all heavy readers together may receive in
+	// a rolling hour before a response that would hand a heavy reader a record not already
+	// served in that hour is withheld (signal "coverage"). It bounds what rotating addresses
+	// buys a copier: each address stays under its own budgets, the catalogue does not. Zero
+	// (the default) turns it off; light readers and verified exports are never touched.
+	CoveragePerHour int `yaml:"coverage_per_hour" json:"coverage_per_hour"`
 }
 
 // DefaultBudget is 30 cookie-less requests and 5 cookie-less data requests per IP per ten

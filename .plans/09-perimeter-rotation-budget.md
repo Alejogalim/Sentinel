@@ -81,3 +81,12 @@ are loopback only.
 - No existing test changed.
 
 ## Notes
+- Builder (run 1): implemented steps 1-6. Acceptance: `go test -run Coverage` has 3 of 4 passing; `TestCoverageStopsRotation` FAILS on its bound (not on `a < b`). MEASURE: `rotation over 10 addresses: 1320 records with coverage budget, 2000 without`.
+- Cause (spec, not a coding slip): heavy is judged on the session's count before the response, so a fresh session is light for its first pages. With 24-record pages and threshold 50, pages 1-3 (72 records) per address are never checked, so 10 addresses give 600 (coverage) + 72 x 10 = 1320. The bound's "24 per address" holds only at threshold 24: a diagnostic run with `heavy_reader_records` 24 measured 840 = 600 + 24 x 10 (test file restored to 50 afterwards). Corollary: about 20 rotating addresses still take the whole 2000-record catalogue (600 + 72 per address), by the same arithmetic; not run.
+- Decision needed (not changed by the builder): (a) keep threshold 50 and set the bound to 600 + 72 x 10 = 1320; (b) default `heavy_reader_records` to 24; (c) judge heavy on the count after the response (leak becomes 48 per address, bound 1080). Production logic was left as the plan states it.
+- `DefaultBudget()` does NOT set `HeavyReaderRecords: 50`: `TestLoadConfig` compares the whole Budget literal and the plan forbids changing existing tests. The use-site default (`heavyThreshold`, 50) gives the same effective value; `TestCoverageOffByDefault` checks that.
+- Oversized JSON bodies (streamed through countStream) are not checked by the coverage budget, the same as the per-address check. Not reachable on /api/materials, where the shield caps pageSize at 24.
+- A withheld page sets signal "coverage" and publishes one ladder event; it does not change the session level (per plan), so the copier is refused data but not tarpitted by this budget.
+- `cov.add` runs only when `coverage_per_hour` > 0, so the default-off path does not grow the set. The set cannot exceed the limit: a response that would overflow it is withheld.
+- Planner decision: heavy is judged on the session's records after this response (option c); bound 600+48·10.
+
