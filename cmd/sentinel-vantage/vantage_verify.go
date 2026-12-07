@@ -198,7 +198,7 @@ func verifySummary(total, closed int) string {
 	case closed == 0:
 		return "Nothing closed: every check still proves its finding."
 	case closed == total:
-		return "Every fix holds: no check proves its finding any more."
+		return strconv.Itoa(closed) + " of " + strconv.Itoa(total) + " closed. Every fix holds: no check proves its finding any more."
 	default:
 		return strconv.Itoa(closed) + " of " + strconv.Itoa(total) + " closed; the rest still prove their finding."
 	}

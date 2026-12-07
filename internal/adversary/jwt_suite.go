@@ -128,13 +128,20 @@ func mintJWT(header, claims map[string]any, secret []byte) (string, bool) {
 // nothing to prove.
 func (s *sim) jwtProbeTarget() string {
 	// A 401/403 route is the honest target: the app said "credentials required".
+	// A GET with a parameter is not, even when it refused something: /api/fetch?url=
+	// answers 200 to everyone, and a token accepted there would prove nothing. The
+	// target must be a route where a token is the only way in.
 	var protected []string
 	for route, status := range s.protected {
-		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			protected = append(protected, route)
+		if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			continue
 		}
+		if hasQuery(route) {
+			continue
+		}
+		protected = append(protected, route)
 	}
-	sort.Strings(protected)
+	sortProtectedForToken(protected)
 	if len(protected) > 0 {
 		return protected[0]
 	}
@@ -145,6 +152,34 @@ func (s *sim) jwtProbeTarget() string {
 		return apis[0]
 	}
 	return ""
+}
+
+// hasQuery reports whether a URL carries a query string, which makes it a page
+// with parameters rather than a route a token protects.
+func hasQuery(raw string) bool {
+	i := strings.IndexByte(raw, '?')
+	return i >= 0 && i < len(raw)-1
+}
+
+// sortProtectedForToken puts the routes most likely to be identity endpoints
+// first: /me, /session, /whoami. A reader recognises them, and so does an app.
+func sortProtectedForToken(routes []string) {
+	weight := func(p string) int {
+		low := strings.ToLower(p)
+		for i, want := range []string{"whoami", "/me", "session", "profile", "account", "user"} {
+			if strings.Contains(low, want) {
+				return i
+			}
+		}
+		return 99
+	}
+	sort.SliceStable(routes, func(i, j int) bool {
+		wi, wj := weight(routes[i]), weight(routes[j])
+		if wi != wj {
+			return wi < wj
+		}
+		return routes[i] < routes[j]
+	})
 }
 
 // jwtSessionRoutes are the endpoints an app that issues tokens almost always has.

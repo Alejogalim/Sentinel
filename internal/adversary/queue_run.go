@@ -156,7 +156,10 @@ func (s *sim) checkRoster() []checkRun {
 			Run:   s.leadOpenAPI,
 		},
 		{
-			Operator: OpCartographer, Class: ClassAuthz, Priority: 32,
+			// Breaker has the largest share, the throttle probe is a handful of
+			// requests, and a password-guessing finding is worth more than the
+			// presentation checks that would otherwise spend the room.
+			Operator: OpBreaker, Class: ClassInjection, Priority: 9,
 			Title: "Throttle and lockout on the credential route",
 			Run:   s.runThrottle,
 			Why: func() (bool, string) {
@@ -167,6 +170,20 @@ func (s *sim) checkRoster() []checkRun {
 			},
 		},
 	}
+}
+
+// leadCost is how many requests a lead expects to spend. A fixed list of paths is
+// one number; the probe and object checks are bounded by what discovery found.
+func (s *sim) leadCost(c checkRun) int {
+	switch c.Title {
+	case "Forced browsing for unlinked routes":
+		return 40 // the full path list, plus the two signature probes
+	case "Boolean blind SQL injection":
+		return 30 // two exchanges per candidate, several candidates
+	case "Object enumeration across identifiers":
+		return 24
+	}
+	return 12
 }
 
 // inputCount is how many distinct parameters the probe stage could exercise. It
@@ -266,6 +283,12 @@ func (s *sim) queueRun(ctx context.Context, q leadQueue) {
 		}
 
 		before := len(s.findings)
+		// A lead declares what it will spend, and the ledger's per-lead guardrail
+		// follows. A one-size cap is how forced browsing stopped at 12 of its 27
+		// paths and reported a smaller surface than it tested.
+		if s.ledger != nil && s.ledger.perLead != nil {
+			s.ledger.perLead[lead.ID] = s.leadCost(check)
+		}
 		restore := s.runAs(check.Operator, lead.ID)
 		started := time.Now()
 		check.Run(ctx)

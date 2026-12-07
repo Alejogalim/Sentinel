@@ -232,3 +232,44 @@ func TestDurationDoesNotAffectTheScore(t *testing.T) {
 		t.Errorf("score moved with duration: %d then %d", a.Score, b.Score)
 	}
 }
+
+// A matched finding must be the one the entry names, not whatever lives at that
+// index after the earlier removals shift the slice. This is the bug that made a
+// cookie entry report a GraphQL finding as its match.
+func TestGradeMatchesTheRightFinding(t *testing.T) {
+	m := Manifest{
+		Name: "x",
+		Entries: []Entry{
+			{ID: "cookie", Category: "cookies", TitleMatch: "missing HttpOnly", Mode: "standard"},
+			{ID: "graphql", Category: "graphql", TitleMatch: "introspection", Mode: "standard"},
+			{ID: "headers", Category: "headers", TitleMatch: "Missing response", Mode: "standard"},
+		},
+	}
+	rep := adversary.Report{Findings: []adversary.Finding{
+		{Category: "cookies", Title: "Cookie sid is missing HttpOnly", Severity: "high"},
+		{Category: "graphql", Title: "GraphQL introspection is enabled", Severity: "medium"},
+		{Category: "headers", Title: "Missing response hardening headers", Severity: "medium"},
+	}}
+	mr := Grade(m, rep, "standard")
+	byID := map[string]*adversary.Finding{}
+	for _, r := range mr.Found {
+		byID[r.Entry.ID] = r.Found
+	}
+	for _, want := range []struct{ id, title string }{
+		{"cookie", "Cookie sid is missing HttpOnly"},
+		{"graphql", "GraphQL introspection is enabled"},
+		{"headers", "Missing response hardening headers"},
+	} {
+		got := byID[want.id]
+		if got == nil {
+			t.Errorf("%s matched nothing", want.id)
+			continue
+		}
+		if got.Title != want.title {
+			t.Errorf("%s matched %q, want %q", want.id, got.Title, want.title)
+		}
+	}
+	if len(mr.Claimed) != 0 {
+		t.Errorf("%d finding(s) left unclaimed: %v", len(mr.Claimed), mr.Claimed)
+	}
+}

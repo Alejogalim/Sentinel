@@ -80,15 +80,18 @@ func newLab(logger *log.Logger) *lab {
 	return l
 }
 
-// makeToken builds a real HS256 JWT: header {"alg":"HS256","typ":"JWT"}, claims
-// {"sub":"1","role":"user"}, signed with the deliberately weak secret. It is
-// stdlib only, so the lab has no dependency to install.
-func makeToken(secret string) string {
+// makeToken builds the lab's own session token.
+func makeToken(secret string) string { return makeTokenFor(secret, "1", "user") }
+
+// makeTokenFor mints an HS256 token for one subject and role, signed with the
+// deliberately weak secret. It is stdlib only, so the lab has no dependency to
+// install.
+func makeTokenFor(secret, sub, role string) string {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	claims, _ := json.Marshal(struct {
 		Sub  string `json:"sub"`
 		Role string `json:"role"`
-	}{Sub: "1", Role: "user"})
+	}{Sub: sub, Role: role})
 	payload := base64.RawURLEncoding.EncodeToString(claims)
 	signing := header + "." + payload
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -184,6 +187,26 @@ func (l *lab) route(w http.ResponseWriter, r *http.Request) {
 		l.noteItem(w, r, strings.TrimPrefix(p, "/api/notes/"))
 	case p == "/api/login":
 		l.login(w, r)
+	case p == "/api/register":
+		l.register(w, r)
+	case p == "/api/session":
+		if !isRead(r.Method) {
+			methodNotAllowed(w, "GET, HEAD")
+			return
+		}
+		l.session(w, r)
+	case p == "/api/me":
+		if !isRead(r.Method) {
+			methodNotAllowed(w, "GET, HEAD")
+			return
+		}
+		l.whoami(w, r)
+	case strings.HasPrefix(p, "/api/mine/"):
+		if !isRead(r.Method) {
+			methodNotAllowed(w, "GET, HEAD")
+			return
+		}
+		l.ownedRecord(w, r, strings.TrimPrefix(p, "/api/mine/"))
 	default:
 		notFound(w)
 	}
@@ -257,6 +280,8 @@ func (l *lab) root(w http.ResponseWriter, r *http.Request) {
 <li><a href="/api/fetch?url=https%3A%2F%2Fexample.invalid%2F">URL fetcher</a></li>
 <li><a href="/api/notes">Notes</a></li>
 <li><a href="/graphql">GraphQL</a></li>
+<li><a href="/api/mine/1">My record</a></li>
+<li><a href="/api/me">My identity</a></li>
 </ul>
 <form method="GET" action="/search">
 <label>Search notes <input name="q" placeholder="search"></label>
@@ -531,6 +556,140 @@ func (l *lab) login(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxBodyBytes))
 	w.Header().Set("WWW-Authenticate", `Basic realm="lab"`)
 	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+}
+
+// register mints a token for a new subject. Deliberate: it trusts the caller for
+// the subject it asks for, so two identities are one request apart, which is what
+// a two-account authorization test needs and what a real signup app should never
+// do.
+func (l *lab) register(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST, OPTIONS")
+		methodNotAllowed(w, "POST, OPTIONS")
+		return
+	}
+	fields, err := decodeFields(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad body"})
+		return
+	}
+	// The subject is whatever the caller says; the form's "email" decides it, so a
+	// real signup and this one look the same to the probe.
+	sub := "1"
+	if v, ok := fields["email"].(string); ok && v != "" {
+		sub = v
+	}
+	if v, ok := fields["sub"].(string); ok && v != "" {
+		sub = v
+	}
+	token := makeTokenFor(jwtSecret, sub, "user")
+	w.Header().Set("Set-Cookie", cookieName+"="+token+"; Path=/")
+	writeJSON(w, http.StatusCreated, map[string]any{"token": token, "sub": sub})
+}
+
+// session is the endpoint a token is required for: it answers the caller's own
+// claims or refuses with 401. It exists so the JWT suite has a route where an
+// accepted token means something, which is what makes a forged one a finding
+// rather than a request nobody reads.
+func (l *lab) session(w http.ResponseWriter, r *http.Request) {
+	claims, ok := l.claims(r)
+	if !ok {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="lab"`)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+		return
+	}
+	writeJSON(w, http.StatusOK, claims)
+}
+
+// whoami answers the identity the app reads out of the token. Deliberate: it
+// trusts the claims and never loads the user, so a re-signed token with a
+// different role is served as that role.
+func (l *lab) whoami(w http.ResponseWriter, r *http.Request) {
+	claims, ok := l.claims(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sub":   claims["sub"],
+		"role":  claims["role"],
+		"admin": claims["role"] == "admin",
+	})
+}
+
+// ownedRecord serves a record that belongs to one user. Deliberate: it checks
+// that a token is present and never that the token's subject owns the record,
+// which is the cross-account read a real app gets wrong.
+func (l *lab) ownedRecord(w http.ResponseWriter, r *http.Request, raw string) {
+	claims, ok := l.claims(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+		return
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		notFound(w)
+		return
+	}
+	// Records 1 and 2 are owned by subjects "1" and "2"; anything else is 404.
+	owner := strconv.FormatInt(id, 10)
+	if id < 1 || id > 2 {
+		notFound(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      id,
+		"owner":   owner,
+		"ownerId": owner,
+		"email":   fmt.Sprintf("owner%d@example.invalid", id),
+		"note":    "private record " + owner,
+		"caller":  claims["sub"],
+	})
+}
+
+// claims reads the bearer token, verifies the signature and returns the claims.
+// Deliberate: it accepts any HS token the weak secret signs, and it reads exp
+// only to show it was not consulted by anything that matters.
+func (l *lab) claims(r *http.Request) (map[string]any, bool) {
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		// Fall back to the cookie, which is how the lab's own pages carry it.
+		if c, err := r.Cookie(cookieName); err == nil {
+			auth = "Bearer " + c.Value
+		} else {
+			return nil, false
+		}
+	}
+	raw := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return nil, false
+	}
+	signing := parts[0] + "." + parts[1]
+	mac := hmac.New(sha256.New, []byte(jwtSecret))
+	mac.Write([]byte(signing))
+	if !hmac.Equal(mac.Sum(nil), mustB64(parts[2])) {
+		return nil, false
+	}
+	body, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, false
+	}
+	var claims map[string]any
+	if json.Unmarshal(body, &claims) != nil {
+		return nil, false
+	}
+	return claims, true
+}
+
+// mustB64 decodes a signature, answering nil on a malformed one so the comparison
+// fails rather than the handler panicking.
+func mustB64(s string) []byte {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // checkLoopback refuses to expose the lab beyond this machine unless the

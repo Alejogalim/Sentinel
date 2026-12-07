@@ -70,8 +70,12 @@ type loginForm struct {
 // userFieldRe and passFieldRe name the fields that identify a login, whatever
 // the app decided to call them.
 var (
-	userFieldRe = regexp.MustCompile(`(?i)^(e-?mail|user(name)?|login|identifier|account|uid)$`)
-	passFieldRe = regexp.MustCompile(`(?i)^(pass(word|wd|phrase)?|pwd|secret|pin)$`)
+	// registerPathRe names a route a signup posts to. It is a guard, not a guess:
+	// posting a credential at a path that is not a signup is the mistake that made
+	// a scanner look like a brute-forcer.
+	registerPathRe = regexp.MustCompile(`(?i)(?:^|/)(?:register|signup|sign-?up|join|users?/create|api/users)$`)
+	userFieldRe    = regexp.MustCompile(`(?i)^(e-?mail|user(name)?|login|identifier|account|uid)$`)
+	passFieldRe    = regexp.MustCompile(`(?i)^(pass(word|wd|phrase)?|pwd|secret|pin)$`)
 	// loggedInRe finds the words that mean "you are in" on the page a session
 	// can see. It is deliberately narrow: a login page also says "sign in".
 	loggedOutRe = regexp.MustCompile(`(?i)(sign[\s_-]?in|log[\s_-]?in|password|invalid|incorrect|unauthori[sz]ed)`)
@@ -316,6 +320,27 @@ func (s *sim) sessionWorks(ctx context.Context, id Identity) bool {
 	if s.base == nil || id.Value == "" {
 		return false
 	}
+	// A session is a credential to a route that asks for one. The root page is the
+	// wrong probe: an app that sets a cookie for analytics answers the same page
+	// with and without it, and a token the app hands out on its own index would
+	// look like "no session" when it is a real one. A protected route is the test.
+	if target := s.protectedRoute(); target != "" {
+		status, _, _, err := s.fetch(ctx, s.raw, http.MethodGet, target, map[string]string{id.Header: id.Value})
+		if err != nil {
+			return false
+		}
+		if status >= 200 && status < 300 {
+			id.VerifiedAt = target
+			return true
+		}
+		if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			// The route did not answer "credentials required": it is not the proof
+			// either way, so fall through to the index comparison.
+			_ = status
+		} else {
+			return false
+		}
+	}
 	target := s.base.Scheme + "://" + s.base.Host + "/"
 	authed, _, authedBody, err := s.fetch(ctx, s.raw, http.MethodGet, target,
 		map[string]string{id.Header: id.Value})
@@ -373,7 +398,7 @@ func (s *sim) identityIDFromBody(body []byte) string {
 // bounded, uses a per-run marker so the account is identifiable, and it refuses
 // to register when no delete route exists — an account nobody can remove is a
 // record this tool left behind.
-func (s *sim) registerAccount(ctx context.Context, form loginForm, marker string) (Identity, bool) {
+func (s *sim) registerAccount(ctx context.Context, form loginForm, marker, name string) (Identity, bool) {
 	defer s.runAs(OpFlow, 0)()
 
 	type regForm struct {
@@ -478,25 +503,47 @@ func (s *sim) registerAccount(ctx context.Context, form loginForm, marker string
 			fields[c.Confirm] = password
 		}
 
-		var status int
-		var body []byte
-		var err error
+		// A guessed endpoint's body shape is a guess too. A form endpoint answers a
+		// JSON body with 400 or 405, and treating that as "no signup" reports an app
+		// with a perfectly good registration as closed. Try the shape the form
+		// implies first, then the other one, and keep whichever the app accepted.
+		var (
+			status int
+			body   []byte
+			hdr    http.Header
+			err    error
+		)
+		shapes := []string{c.Format}
 		if c.Format == "json" {
-			payload, mErr := json.Marshal(fields)
-			if mErr != nil {
-				continue
-			}
-			status, _, body, err = s.postJSON(ctx, c.Action, payload)
+			shapes = []string{"json", "form"}
 		} else {
-			v := url.Values{}
-			for k, val := range fields {
-				v.Set(k, val)
+			shapes = []string{"form", "json"}
+		}
+		for _, shape := range shapes {
+			if shape == "json" {
+				payload, mErr := json.Marshal(fields)
+				if mErr != nil {
+					continue
+				}
+				status, hdr, body, err = s.postJSON(ctx, c.Action, payload)
+			} else {
+				v := url.Values{}
+				for k, val := range fields {
+					v.Set(k, val)
+				}
+				status, hdr, body, err = s.send(ctx, s.raw, http.MethodPost, c.Action, "",
+					strings.NewReader(v.Encode()),
+					map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 			}
-			status, _, body, err = s.send(ctx, s.raw, http.MethodPost, c.Action, "",
-				strings.NewReader(v.Encode()),
-				map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+			if err == nil && status < 400 {
+				break
+			}
 		}
 		if err != nil || status >= 500 {
+			continue
+		}
+		if status == http.StatusBadRequest || status == http.StatusUnsupportedMediaType {
+			// Neither body shape was understood: this endpoint is not a signup.
 			continue
 		}
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
@@ -514,11 +561,24 @@ func (s *sim) registerAccount(ctx context.Context, form loginForm, marker string
 			continue
 		}
 
+		// A signup that hands back a credential has already made the identity: a
+		// token in the body or a cookie in the response is the session. Requiring a
+		// separate login would discard it and then report no session at all, which
+		// is how an app with a perfectly good signup looked closed.
+		if id, ok := s.identityFromSignup(ctx, hdr, body, name); ok {
+			if s.sessionWorks(ctx, id) {
+				id.Authenticated = true
+				s.note(fmt.Sprintf("flow: registered %s with the marker %s, and the signup's own credential is a session", name, marker))
+				return id, true
+			}
+		}
+
 		// A registration that answered 2xx without a login page is a claim;
 		// logging in with what was registered is the proof.
-		id, ok := s.logIn(ctx, form, email, password, "user B")
+		id, ok := s.logIn(ctx, form, email, password, name)
 		if ok {
-			s.note(fmt.Sprintf("flow: registered a second identity with the marker %s, and it signs in", marker))
+			id.Authenticated = true
+			s.note(fmt.Sprintf("flow: registered an identity with the marker %s, and it signs in", marker))
 			return id, true
 		}
 	}
@@ -572,10 +632,70 @@ func registerish(raw string) bool {
 		strings.Contains(p, "session") || strings.Contains(p, "auth/token") {
 		return false
 	}
-	return strings.Contains(p, "register") || strings.Contains(p, "signup") ||
-		strings.Contains(p, "sign-up") || strings.Contains(p, "sign_up") ||
-		strings.Contains(p, "join") || strings.Contains(p, "users/create") ||
-		strings.HasSuffix(p, "/users") && strings.Contains(p, "api")
+	return registerPathRe.MatchString(p) || strings.Contains(p, "register")
+}
+
+// identityFromSignup reads the credential a signup handed back: a token in the
+// body, or a session cookie in the response. It is the identity the app just
+// made, so it is not a guess.
+func (s *sim) identityFromSignup(ctx context.Context, hdr http.Header, body []byte, name string) (Identity, bool) {
+	if len(hdr) > 0 {
+		for _, c := range (&http.Response{Header: hdr}).Cookies() {
+			if c.Value == "" || credentialishName(c.Name) {
+				continue
+			}
+			return Identity{
+				Name: name, Header: "Cookie", Value: c.Name + "=" + c.Value,
+			}, true
+		}
+	}
+	// A JSON body carrying a token field is the other shape a signup uses.
+	var doc map[string]any
+	if json.Unmarshal(body, &doc) == nil {
+		for _, key := range []string{"token", "access_token", "accessToken", "jwt", "id_token"} {
+			if v, ok := doc[key].(string); ok && v != "" {
+				return Identity{Name: name, Header: "Authorization", Value: "Bearer " + v}, true
+			}
+		}
+	}
+	_ = ctx
+	return Identity{}, false
+}
+
+// credentialishName keeps a CSRF or preference cookie from being mistaken for a
+// session: a signup that sets both hands back only the one that is a credential.
+func credentialishName(name string) bool {
+	low := strings.ToLower(name)
+	return strings.Contains(low, "csrf") || strings.Contains(low, "xsrf") ||
+		strings.Contains(low, "pref") || strings.Contains(low, "theme") ||
+		strings.Contains(low, "lang") || strings.Contains(low, "consent")
+}
+
+// protectedRoute is a route the app refused anonymously, so a credential that
+// turns it into a 2xx is a session and not a coincidence.
+//
+// When the crawl recorded none, the identity endpoints an app that issues tokens
+// almost always has are asked: the same probe the JWT suite uses. Flow runs before
+// the exploitation checks, so it cannot rely on their findings having filled the
+// map yet - and a run that reports "no session" on an app with a working signup is
+// the worst failure this file can produce.
+func (s *sim) protectedRoute() string {
+	var candidates []string
+	for route, status := range s.protected {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			if !hasQuery(route) {
+				candidates = append(candidates, route)
+			}
+		}
+	}
+	sortProtectedForToken(candidates)
+	if len(candidates) > 0 {
+		return candidates[0]
+	}
+	for _, route := range s.jwtSessionRoutes(context.Background()) {
+		return route
+	}
+	return ""
 }
 
 // flowStage is Flow's entry point: find the login, sign in, and get a second
@@ -611,7 +731,7 @@ func (s *sim) flow(ctx context.Context) {
 	if !a.Authenticated {
 		// Without a supplied session, the only safe way in is an account this run
 		// created. Guessing a password is not part of this design.
-		if reg, ok := s.registerAccount(ctx, form, "a"+s.marker()); ok {
+		if reg, ok := s.registerAccount(ctx, form, "a"+s.marker(), "user A"); ok {
 			a = reg
 			a.Name = "user A"
 		}
@@ -627,7 +747,7 @@ func (s *sim) flow(ctx context.Context) {
 	s.coverage = append(s.coverage, CoverageItem{Kind: "identity", State: "exercised", Detail: a.Name})
 
 	// Identity B: a second account, unless the operator supplied one.
-	b, okB := s.registerAccount(ctx, form, "b"+s.marker())
+	b, okB := s.registerAccount(ctx, form, "b"+s.marker(), "user B")
 	if okB {
 		s.identities = append(s.identities, b)
 		s.coverage = append(s.coverage, CoverageItem{Kind: "identity", State: "exercised", Detail: b.Name})

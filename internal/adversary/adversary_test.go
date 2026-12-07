@@ -457,7 +457,7 @@ func TestIntrusiveWritesAndCleansUp(t *testing.T) {
 	for _, f := range rep.Findings {
 		t.Logf("%s %-8s %-14s %s", f.ID, f.Severity, f.Category, f.Title)
 	}
-	want := map[Category]bool{CatMassAssign: false, CatStoredXSS: false, CatLogin: false}
+	want := map[Category]bool{CatMassAssign: false, CatStoredXSS: false, CatRateLimit: false}
 	for _, f := range rep.Findings {
 		if _, ok := want[f.Category]; ok {
 			want[f.Category] = true

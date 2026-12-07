@@ -87,6 +87,12 @@ func (s *sim) csrfCandidates() []csrfAttempt {
 					action = abs
 				}
 			}
+			// A login form is a credential check, not a state-changing action. A CSRF
+			// report against it is noise: the attacker has to guess the password
+			// anyway, and the create form behind it is the finding that matters.
+			if loginish(action) && passFieldRe.MatchString(inner) {
+				continue
+			}
 			if seen[action] {
 				continue
 			}
