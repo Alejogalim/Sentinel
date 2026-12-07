@@ -82,6 +82,9 @@ const nav: NavItem[] = [
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ]
 
+/** Every screen the shell can show, so a stored key cannot restore a dead one. */
+const NAV_IDS = new Set<ScreenId>(nav.map((n) => n.id))
+
 /** The bar's groups, separated by a hairline rather than a second row of labels. */
 const sections: { key: string; ids: ScreenId[] }[] = [
   { key: 'overview', ids: ['apps'] },
@@ -138,7 +141,25 @@ function Shell({
       return 'sentinel'
     }
   })
-  const [screen, setScreen] = useState<ScreenId>('apps')
+  const [screen, setScreenState] = useState<ScreenId>(() => {
+    try {
+      const saved = localStorage.getItem('sentinel.screen.v1')
+      // Only a screen this shell knows, or a stale key would render nothing.
+      if (saved && NAV_IDS.has(saved as ScreenId)) return saved as ScreenId
+    } catch {
+      /* storage disabled: the session starts on Apps */
+    }
+    return 'apps'
+  })
+  // A screen change writes the key, so the next launch opens where this one left.
+  function setScreen(next: ScreenId) {
+    setScreenState(next)
+    try {
+      localStorage.setItem('sentinel.screen.v1', next)
+    } catch {
+      /* storage disabled: in-memory is enough */
+    }
+  }
   const [addOpen, setAddOpen] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
