@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,6 +76,16 @@ type licenseResponse struct {
 // licence it had already issued, and nobody would notice until a customer's app
 // locked itself.
 func issueLicense(w http.ResponseWriter, r *http.Request) {
+	// Admin only. An unset token means the endpoint is off, never open.
+	want := os.Getenv("NUCLEUS_ADMIN_TOKEN")
+	if want == "" {
+		writeError(w, http.StatusServiceUnavailable, errors.New("licence issuing is disabled: set NUCLEUS_ADMIN_TOKEN"))
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+want)) != 1 {
+		writeError(w, http.StatusUnauthorized, errors.New("admin token required"))
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 	var body licenseRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

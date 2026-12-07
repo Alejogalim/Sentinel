@@ -11,6 +11,7 @@ import (
 
 	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/lineup"
+	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
@@ -87,6 +88,10 @@ func runLineupCLI(args []string) int {
 		return 1
 	}
 	defer st.Close()
+	if err := entitlementCheck(context.Background(), st, overclock.FeatureLineup); err != nil {
+		fmt.Fprintln(os.Stderr, "lineup:", err)
+		return 3
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), lineupDeadline)
 	defer cancel()
 

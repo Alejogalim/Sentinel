@@ -16,14 +16,47 @@ import (
 	"github.com/Alejogalim/sentinel/internal/overclock"
 )
 
-// postLicense sends body to POST /license through the real mux.
+// postLicense sends body to POST /license through the real mux, as the admin.
 func postLicense(t *testing.T, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	t.Setenv("NUCLEUS_ADMIN_TOKEN", "test-admin")
+	return postLicenseAs(t, "Bearer test-admin", body)
+}
+
+// postLicenseAs sends body with the given Authorization header; "" sends none.
+func postLicenseAs(t *testing.T, auth, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/license", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
 	rec := httptest.NewRecorder()
 	routes(nil, nil).ServeHTTP(rec, req)
 	return rec
+}
+
+// TestLicenseNeedsAdminToken: POST /license signs for the operator only. Unset
+// means off (503), a missing or wrong token is refused (401), the right one signs.
+func TestLicenseNeedsAdminToken(t *testing.T) {
+	writeKeyFile(t)
+	body := `{"email":"a@b.c","plan":"overclock"}`
+
+	t.Setenv("NUCLEUS_ADMIN_TOKEN", "")
+	if rec := postLicenseAs(t, "Bearer anything", body); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("env unset: status = %d, want 503; body: %s", rec.Code, rec.Body)
+	}
+
+	t.Setenv("NUCLEUS_ADMIN_TOKEN", "test-admin")
+	if rec := postLicenseAs(t, "", body); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no header: status = %d, want 401; body: %s", rec.Code, rec.Body)
+	}
+	if rec := postLicenseAs(t, "Bearer wrong", body); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token: status = %d, want 401; body: %s", rec.Code, rec.Body)
+	}
+	if rec := postLicenseAs(t, "Bearer test-admin", body); rec.Code != http.StatusOK {
+		t.Fatalf("right token: status = %d, want 200; body: %s", rec.Code, rec.Body)
+	}
 }
 
 // writeKeyFile writes a fresh Ed25519 key where SENTINEL_LICENSE_KEY points, so
