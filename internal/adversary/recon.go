@@ -95,6 +95,9 @@ type sim struct {
 	inlineScripts []string
 	// fixPlan is the ordered, machine-readable remediation plan.
 	fixPlan FixPlan
+	// nextSeq numbers findings as they are emitted, so a recorded proof can find
+	// its finding again after dedupe reorders the slice.
+	nextSeq int
 	// inventory is the routes the source declares, when the target is a folder.
 	inventory []routeFact
 	// leadRows is every lead the run filed, as it closed. The report carries it
@@ -241,6 +244,11 @@ func (s *sim) add(f Finding) {
 	if f.Depth == 0 && s.depth > 0 {
 		f.Depth = s.depth
 	}
+	// A stable sequence number, because evidence recorded now must find this
+	// finding after dedupe. A pointer into the slice would go stale on the next
+	// append, and a proof that silently detaches from its row is worse than none.
+	f.Seq = s.nextSeq
+	s.nextSeq++
 	s.findings = append(s.findings, f)
 }
 

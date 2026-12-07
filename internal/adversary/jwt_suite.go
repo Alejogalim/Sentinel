@@ -263,16 +263,18 @@ func (s *sim) jwtClaimForge(ctx context.Context, target string, baselineStatus i
 		f.Evidence += fmt.Sprintf("; the privilege in the claims went from %s to %s", before, after)
 	}
 	s.add(f)
-	s.pendingEvidence = append(s.pendingEvidence, pendingEvidence{
-		finding: &s.findings[len(s.findings)-1],
-		ev: Evidence{
-			Baseline: fmt.Sprintf("GET %s anonymous → %d", target, baselineStatus),
-			Payload:  fmt.Sprintf("GET %s with a re-signed token whose %s changed → %d", target, strings.Join(changed, ", "), status),
-			Delta:    "the app served a caller whose identity claims were rewritten, where it refused anonymous",
-			Replay:   "curl -sS -H 'Authorization: Bearer $SENTINEL_FORGED_JWT' '" + target + "'",
-			Verdict:  TierProven,
-		},
+	s.recordProof(&s.findings[len(s.findings)-1], Evidence{
+		Baseline: fmt.Sprintf("GET %s anonymous → %d", target, baselineStatus),
+		Payload:  fmt.Sprintf("GET %s with a re-signed token whose %s changed → %d", target, strings.Join(changed, ", "), status),
+		Delta:    "the app served a caller whose identity claims were rewritten, where it refused anonymous",
+		Replay:   "curl -sS -H 'Authorization: Bearer $SENTINEL_FORGED_JWT' '" + target + "'",
+		Verdict:  TierProven,
 	})
+	// The app answered with the forged identity, and this run recorded both the
+	// refusal and the acceptance. That is the proof; a generic replay could only
+	// repeat the check, so the tier is the exchange.
+	f.Confidence = TierProven
+	s.findings[len(s.findings)-1].Confidence = TierProven
 	return true
 }
 
@@ -354,15 +356,12 @@ func (s *sim) jwtAlgConfusion(ctx context.Context, target string, baselineStatus
 				Confidence: TierProven,
 				CWE:        "CWE-347",
 			})
-			s.pendingEvidence = append(s.pendingEvidence, pendingEvidence{
-				finding: &s.findings[len(s.findings)-1],
-				ev: Evidence{
-					Baseline: fmt.Sprintf("GET %s anonymous → %d", target, baselineStatus),
-					Payload:  fmt.Sprintf("GET %s with an HS256 token keyed on the server's public key → %d", target, status),
-					Delta:    "a token the server's own published key signed was accepted as authentic",
-					Replay:   "curl -sS -H 'Authorization: Bearer $SENTINEL_CONFUSED_JWT' '" + target + "'",
-					Verdict:  TierProven,
-				},
+			s.recordProof(&s.findings[len(s.findings)-1], Evidence{
+				Baseline: fmt.Sprintf("GET %s anonymous → %d", target, baselineStatus),
+				Payload:  fmt.Sprintf("GET %s with an HS256 token keyed on the server's public key → %d", target, status),
+				Delta:    "a token the server's own published key signed was accepted as authentic",
+				Replay:   "curl -sS -H 'Authorization: Bearer $SENTINEL_CONFUSED_JWT' '" + target + "'",
+				Verdict:  TierProven,
 			})
 			return true
 		}

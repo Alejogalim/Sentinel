@@ -216,15 +216,12 @@ func (s *sim) runCSRF(ctx context.Context) {
 			CWE:        "CWE-352",
 		}
 		s.add(f)
-		s.pendingEvidence = append(s.pendingEvidence, pendingEvidence{
-			finding: &s.findings[len(s.findings)-1],
-			ev: Evidence{
-				Baseline: fmt.Sprintf("POST %s with a token from the form → 2xx", a.Action),
-				Payload:  fmt.Sprintf("POST %s from another origin, no token → %d", a.Action, status),
-				Delta:    "the same form is accepted with the token removed and a foreign Origin",
-				Replay:   "curl -sS -X POST -H 'Origin: https://attacker.example' --data '" + bodyPreview(a.Fields) + "' '" + a.Action + "'",
-				Verdict:  TierProven,
-			},
+		s.recordProof(&s.findings[len(s.findings)-1], Evidence{
+			Baseline: fmt.Sprintf("POST %s with a token from the form → 2xx", a.Action),
+			Payload:  fmt.Sprintf("POST %s from another origin, no token → %d", a.Action, status),
+			Delta:    "the same form is accepted with the token removed and a foreign Origin",
+			Replay:   "curl -sS -X POST -H 'Origin: https://attacker.example' --data '" + bodyPreview(a.Fields) + "' '" + a.Action + "'",
+			Verdict:  TierProven,
 		})
 	}
 	s.step(OpBreaker, "CSRF submissions finished",

@@ -109,18 +109,32 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 	// Evidence collected before the fingerprints existed is attached now, so the
 	// Verifier has something to replay for every finding that claimed a
 	// differential.
+	bySeq := make(map[int]*Finding, len(s.findings))
+	for i := range s.findings {
+		bySeq[s.findings[i].Seq] = &s.findings[i]
+	}
 	for _, pe := range s.pendingEvidence {
-		if pe.finding.Fingerprint == "" {
+		f, ok := bySeq[pe.seq]
+		if !ok || f.Fingerprint == "" {
 			continue
 		}
-		if _, ok := s.evidence[pe.finding.Fingerprint]; ok {
+		if _, taken := s.evidence[f.Fingerprint]; taken {
 			continue
 		}
-		s.evidence[pe.finding.Fingerprint] = pe.ev
+		s.evidence[f.Fingerprint] = pe.ev
 	}
 
 	// The Verifier replays what the team proved, then the tiers are final.
 	s.verifyResults = s.verify(ctx)
+
+	// Attach the proof to the finding it belongs to, after the tiers are final so
+	// the panel shows the verdict the row carries.
+	for i := range s.findings {
+		if ev, ok := s.evidence[s.findings[i].Fingerprint]; ok {
+			evCopy := ev
+			s.findings[i].Proof = &evCopy
+		}
+	}
 
 	s.judge(ctx)
 

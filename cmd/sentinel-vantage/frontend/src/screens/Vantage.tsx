@@ -23,6 +23,13 @@ import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { Diff } from '../components/Diff'
+import {
+  CoveragePanel,
+  EvidencePanel,
+  LeadsPanel,
+  PlanPanel,
+  TeamStrip,
+} from '../components/TeamPanels'
 import { cn } from '../lib/utils'
 
 const categoryLabel: Record<VantageCategory, string> = {
@@ -79,6 +86,84 @@ const agentLabel: Record<string, string> = {
   exploit: 'Exploiter',
   judge: 'Judge',
   done: 'Done',
+}
+
+/**
+ * planOf reads the report's plan out of its JSON text.
+ *
+ * The report carries the plan as a string because it is a list the engine
+ * produces and the tool consumes, and a malformed one must not break the screen.
+ * A parse failure returns undefined, which hides the panel rather than crashing
+ * the report.
+ */
+function planOf(report: VantageReport) {
+  if (!report.plan) return undefined
+  try {
+    return JSON.parse(report.plan) as import('../lib/api').VantageFixPlan
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * OperatorFilter narrows the transcript to one operator's lines.
+ *
+ * A transcript of six agents is hard to follow when a reader is chasing one of
+ * them. The buttons are built from the operators that actually spoke in this run,
+ * so the strip never offers a filter that would show nothing - which is what a
+ * hardcoded list does on a standard run where half the team never fired.
+ */
+function OperatorFilter({
+  steps,
+  value,
+  onChange,
+}: {
+  steps: VantageStep[]
+  value: string
+  onChange: (v: string) => void
+}) {
+  const spoken = useMemo(() => {
+    const seen = new Map<string, string>()
+    for (const s of steps) {
+      if (!seen.has(s.agent)) seen.set(s.agent, s.name ?? agentLabel[s.agent] ?? s.agent)
+    }
+    return [...seen.entries()]
+  }, [steps])
+  if (spoken.length < 2) return null
+
+  return (
+    <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filter by operator">
+      <button
+        type="button"
+        aria-pressed={value === ''}
+        onClick={() => onChange('')}
+        className={cn(
+          'rounded-md border px-2 py-0.5 text-[11px]',
+          value === ''
+            ? 'border-gold/50 bg-raised font-medium text-ivory'
+            : 'border-seam text-ash hover:text-ivory',
+        )}
+      >
+        Everyone
+      </button>
+      {spoken.map(([handle, name]) => (
+        <button
+          key={handle}
+          type="button"
+          aria-pressed={value === handle}
+          onClick={() => onChange(handle)}
+          className={cn(
+            'rounded-md border px-2 py-0.5 text-[11px]',
+            value === handle
+              ? 'border-gold/50 bg-raised font-medium text-ivory'
+              : 'border-seam text-ash hover:text-ivory',
+          )}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 /** One clause for the live announcement: "3 new, 1 fixed." */
@@ -210,6 +295,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
   /** Load the app in a real browser: the only way to see a single-page app. */
   const [browser, setBrowser] = useState(false)
   const [fixOpen, setFixOpen] = useState(false)
+  /** Which operator's lines the transcript shows: "" is everyone. */
+  const [agentFilter, setAgentFilter] = useState('')
 
   const ai = useAIStatus(status)
   const app = apps.find((a) => a.id === selected)
@@ -229,6 +316,7 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
     setWarning(null)
     setHistory([])
     setDiff(null)
+    setAgentFilter('')
   }, [selected])
 
   // A public target starts un-authorized: the box is the operator's word.
@@ -554,8 +642,12 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
                   {running ? 'running' : report ? 'complete' : 'stopped'}
                 </Badge>
               </CardHeader>
+              <OperatorFilter steps={steps} value={agentFilter} onChange={setAgentFilter} />
               <ol className="space-y-2" aria-label="Agent steps">
-                {steps.map((s, i) => (
+                {steps
+                  .map((s, i) => ({ s, i }))
+                  .filter(({ s }) => agentFilter === '' || s.agent === agentFilter)
+                  .map(({ s, i }) => (
                   <li key={`${s.agent}-${s.at}-${i}`} className="flex gap-3 text-sm">
                     <span
                       className={cn(
@@ -566,8 +658,8 @@ export function Vantage({ apps, status }: { apps: AppView[]; status: CoreStatus 
                     />
                     <div className="min-w-0">
                       <p className="text-ivory">
-                        <span className="font-mono text-[11px] uppercase tracking-wider text-ash">
-                          {agentLabel[s.agent] ?? s.agent}
+                        <span className="text-[11px] uppercase tracking-wider text-gold/80">
+                          {s.name ?? agentLabel[s.agent] ?? s.agent}
                         </span>{' '}
                         {s.title}
                         {s.findings > 0 && (
@@ -1036,6 +1128,11 @@ function ReportView({
         </div>
       </Card>
 
+      <TeamStrip team={report.team} roster={report.roster} />
+      <PlanPanel plan={planOf(report)} />
+      <CoveragePanel coverage={report.coverage} />
+      <LeadsPanel leads={report.leads} roster={report.roster} />
+
       {report.findings.length === 0 && (
         <Card>
           <CardTitle>Nothing was proved</CardTitle>
@@ -1311,6 +1408,7 @@ function FindingCard({ finding: f }: { finding: VantageFinding }) {
           <p className="text-xs uppercase tracking-widest text-ash">Fix</p>
           <p className="mt-0.5 text-ivory/80">{f.fix}</p>
         </div>
+        <EvidencePanel evidence={f.proof} />
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-ash">
           {f.status && statusLabel[f.status] && (
             <Badge tone={statusLabel[f.status].tone}>{statusLabel[f.status].text}</Badge>

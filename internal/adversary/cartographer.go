@@ -242,15 +242,12 @@ func (s *sim) reportIDOR(route string, anon, asA, asB authzCell, a, b Identity) 
 	s.add(f)
 	// The fingerprint is assigned at dedupe time; record the evidence under a
 	// provisional key and let run.go re-key it.
-	s.pendingEvidence = append(s.pendingEvidence, pendingEvidence{
-		finding: &s.findings[len(s.findings)-1],
-		ev: Evidence{
-			Baseline: fmt.Sprintf("GET %s as %s → %d", route, a.Name, asA.Status),
-			Payload:  fmt.Sprintf("GET %s as %s → %d, %d bytes", route, b.Name, asB.Status, asB.Len),
-			Delta:    fmt.Sprintf("%s is refused as anonymous and accepted as %s, and the body differs from what %s sees", shortPath(route), b.Name, b.Name),
-			Replay:   s.replayCurlAs(b, route),
-			Verdict:  TierFirm,
-		},
+	s.recordProof(&s.findings[len(s.findings)-1], Evidence{
+		Baseline: fmt.Sprintf("GET %s as %s → %d", route, a.Name, asA.Status),
+		Payload:  fmt.Sprintf("GET %s as %s → %d, %d bytes", route, b.Name, asB.Status, asB.Len),
+		Delta:    fmt.Sprintf("%s is refused as anonymous and accepted as %s, and the body differs from what %s sees", shortPath(route), b.Name, b.Name),
+		Replay:   s.replayCurlAs(b, route),
+		Verdict:  TierFirm,
 	})
 }
 
@@ -287,15 +284,12 @@ func (s *sim) reportEscalation(route string, anon, asA authzCell, a Identity) {
 		f.Evidence += "; the body carries an admin-only marker"
 	}
 	s.add(f)
-	s.pendingEvidence = append(s.pendingEvidence, pendingEvidence{
-		finding: &s.findings[len(s.findings)-1],
-		ev: Evidence{
-			Baseline: fmt.Sprintf("GET %s anonymous → %d", route, anon.Status),
-			Payload:  fmt.Sprintf("GET %s as %s → %d", route, a.Name, asA.Status),
-			Delta:    "anonymous is refused and an ordinary authenticated identity is served",
-			Replay:   s.replayCurlAs(a, route),
-			Verdict:  TierFirm,
-		},
+	s.recordProof(&s.findings[len(s.findings)-1], Evidence{
+		Baseline: fmt.Sprintf("GET %s anonymous → %d", route, anon.Status),
+		Payload:  fmt.Sprintf("GET %s as %s → %d", route, a.Name, asA.Status),
+		Delta:    "anonymous is refused and an ordinary authenticated identity is served",
+		Replay:   s.replayCurlAs(a, route),
+		Verdict:  TierFirm,
 	})
 }
 
@@ -311,8 +305,19 @@ func (s *sim) replayCurlAs(id Identity, target string) string {
 // assigned after dedupe. Keeping the pointer means no re-lookup by title, which
 // would break the moment two titles are similar.
 type pendingEvidence struct {
-	finding *Finding
-	ev      Evidence
+	// seq identifies the finding without a pointer: the findings slice is
+	// reallocated by later appends and rebuilt by dedupe, so a pointer would
+	// address a copy nobody reads.
+	seq int
+	ev  Evidence
+}
+
+// recordProof attaches a differential to the finding it proves, and marks the
+// finding as an inference so the Verifier replays it. It is the one call a check
+// makes; the fingerprint stays empty until dedupe assigns it.
+func (s *sim) recordProof(f *Finding, ev Evidence) {
+	f.Inferred = true
+	s.pendingEvidence = append(s.pendingEvidence, pendingEvidence{seq: f.Seq, ev: ev})
 }
 
 // firstOwnerField names the field that says who owns the record, for the evidence

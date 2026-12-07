@@ -170,15 +170,12 @@ func (s *sim) runThrottle(ctx context.Context) {
 		f.Fix = "Put a per-address and per-session budget in front of the route and answer 429 past it."
 	}
 	s.add(f)
-	s.pendingEvidence = append(s.pendingEvidence, pendingEvidence{
-		finding: &s.findings[len(s.findings)-1],
-		ev: Evidence{
-			Baseline: fmt.Sprintf("first wrong attempt at %s → %d", shortPath(t.URL), baselineStatus),
-			Payload:  fmt.Sprintf("%d wrong attempts → %v", len(statuses), statuses),
-			Delta:    "the app answered every attempt the same way, with no slow-down and no lockout",
-			Replay:   "for i in 1 2 3 4 5; do " + throttleCurl(t) + "; done",
-			Verdict:  TierProven,
-		},
+	s.recordProof(&s.findings[len(s.findings)-1], Evidence{
+		Baseline: fmt.Sprintf("first wrong attempt at %s → %d", shortPath(t.URL), baselineStatus),
+		Payload:  fmt.Sprintf("%d wrong attempts → %v", len(statuses), statuses),
+		Delta:    "the app answered every attempt the same way, with no slow-down and no lockout",
+		Replay:   "for i in 1 2 3 4 5; do " + throttleCurl(t) + "; done",
+		Verdict:  TierProven,
 	})
 	s.coverage = append(s.coverage, CoverageItem{Kind: "throttle", State: "exercised", Detail: "unlimited at " + shortPath(t.URL)})
 }

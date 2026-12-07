@@ -142,6 +142,15 @@ type Finding struct {
 	// quote changed the SQL answer" is an inference, and the Verifier has to
 	// reproduce it. Only a check that records a differential sets this.
 	Inferred bool `json:"inferred,omitempty"`
+	// Seq is this finding's position in the run's emission order. It exists so
+	// evidence recorded before dedupe can find its finding again afterwards: a
+	// pointer into the findings slice goes stale the moment that slice grows and
+	// Go reallocates it, which is how proofs silently detached from their rows.
+	Seq int `json:"-"`
+	// Proof is the differential the check recorded and the Verifier's answer to
+	// it. It travels with the finding because a reader who has to open another
+	// document to see the two exchanges has been given a verdict, not evidence.
+	Proof *Evidence `json:"proof,omitempty"`
 	// Depth is the shallowest run mode that can observe this finding, recorded
 	// by the stage that produced it: 0 standard, 1 deep, 2 intrusive. It is set
 	// at emit time because a category can be reached by more than one mode.
