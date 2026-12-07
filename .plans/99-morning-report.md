@@ -2,7 +2,7 @@
 
 Rama: `overnight/base` (worktree `../Sentinel-overnight`), cortada de `lead/red-team` en `1d9571c`.
 No se hizo push, no se tocó `main` ni `lead/red-team`, y el trabajo del agente de Vantage no se interrumpió.
-Los 9 slices están fusionados. Cada uno tuvo un constructor Haiku (3 como máximo por feature), una sola review con Sonnet y como máximo un pase de fix por cada bloqueante.
+Los 9 slices del plan y un slice 10 extra están fusionados. También fusioné `lead/red-team` (hasta `3635693`) en esta rama. Cada uno tuvo un constructor Haiku (3 como máximo por feature), una sola review con Sonnet y como máximo un pase de fix por cada bloqueante.
 
 ## Resultado por slice
 
@@ -17,9 +17,10 @@ Los 9 slices están fusionados. Cada uno tuvo un constructor Haiku (3 como máxi
 | 07 | dragnet-logic-to-server | FUSIONADO | 3 | 0 (F1 subido a bloqueante por el planificador → arreglado) |
 | 08 | protect-measure (opcional) | FUSIONADO | 3 | 0 |
 | 09 | perimeter-rotation-budget (opcional) | FUSIONADO | 2 | 0 |
+| 10 | browser-only-logic (extra) | FUSIONADO | 1 | 0 |
 
-Verificación de integración final sobre `overnight/base`: `go build`, `go vet` y `go test ./...` en verde, con 22 paquetes ok.
-Hay dos fallas que no vienen de este trabajo (ver "Fallas conocidas").
+Verificación de integración final sobre `overnight/base`, ya con `lead/red-team` fusionado: `go build`, `go vet` y `go test ./...` en verde.
+Solo falla `TestStampAndVerifyLive`, porque FreeTSA está caído (ver "Fallas conocidas").
 
 ## Lo que cambió, en una frase cada uno
 
@@ -64,7 +65,8 @@ Salen solo de las líneas `MEASURE:` de los tests y de la corrida real del demo.
 - **Regla de tabla de decisión:** StudyForge da 7 hallazgos con la regla y 7 sin ella, así que no hay regresión.
 - **`protect`:** el self-check carga la config y `verify` dio `closed`.
 - **Tarpit:** 0.1 s después de 2 peticiones retenidas.
-- **Demo MCP sobre una copia de StudyForge** (`.plans/run-logs/mcp-demo-final.txt`): el puntaje de Dragnet pasó de 17 con 7 hallazgos a 52 con 4. Los 6 ítems con autofix quedaron `closed` y ninguno en `needs_human`.
+- **Demo MCP sobre una copia de StudyForge** (`.plans/run-logs/mcp-demo-final.txt`): el puntaje de Dragnet pasó de 17 con 7 hallazgos a 52 con 4. Los 5 ítems con autofix quedaron `closed` y ninguno en `needs_human`. También se aplicó y verificó `protect`.
+- **Protección contra APIs del navegador (slice 10):** StudyForge pasó de 1 oferta de `move_to_server` (para `lib/db.ts`) a 0.
 
 ## Decisiones del planificador durante la noche
 
@@ -72,11 +74,13 @@ Salen solo de las líneas `MEASURE:` de los tests y de la corrida real del demo.
 2. **05:** `verify_fix` responde `pending_checkout` y no registra veredicto mientras la rama del fix no esté en HEAD. Sin esto, un agente bien portado caía en `needs_human`.
 3. **06:** se mantiene el proxy primero para las claves de JS en el cliente. Se actualizaron 2 tests viejos de StudyForge de `secret_env` a `secret_proxy`. `secret_env` sigue para Go y para código de servidor.
 4. **07:** las reglas de negocio van al servidor y los helpers se quedan en el navegador. `TestFixNoFixForHumanFindings` ahora espera exactamente un `move_to_server`. Si no hay entrada de cliente, la respuesta es `cannot_verify`, nunca `closed`.
+6. **10 (extra):** `move_to_server` nunca se ofrece para un módulo que usa APIs del navegador (`localStorage`, `document`, `window`, ...), porque un servidor no puede ejecutarlo. El hallazgo sigue en el informe para que lo vea una persona.
+7. **Fusión de `lead/red-team`:** sin conflictos. Su commit `14b8a0e` borró `cmd/sentinel-vantage/frontend/dist/.gitkeep`, así que **una copia limpia de `lead/red-team` ya no compila** (`pattern all:frontend/dist: no matching files found`). En esta rama conservé el `.gitkeep`. Conviene restaurarlo también en `lead/red-team`.
 5. **08:** se partió en A (Perimeter y medición) y B (MCP). Se añadió `add_app`, porque sin él un agente no puede registrar el repo donde trabaja. También se añadieron el demo, `docs/mcp.md`, el rechazo de credenciales en el upstream y la expansión de `~/`.
 
 ## Fallas conocidas (no son de este trabajo)
 
-- **`TestVerifyClosesWhatTheFixRemoved` (`cmd/sentinel-vantage`):** ya fallaba en la base `1d9571c`. Es trabajo de Red Team del otro agente y espera otro texto de resumen. No lo toqué.
+- **`TestVerifyClosesWhatTheFixRemoved`:** ya está resuelto. Fallaba en la base `1d9571c`, y el otro agente lo arregló en `lead/red-team`. Al fusionar esa rama, pasa.
 - **`TestStampAndVerifyLive` (`internal/witness`):** FreeTSA respondía "Error during serial number generation", así que es una caída externa. Hay que reintentarlo de día.
 
 ## Contratos cambiados
@@ -103,7 +107,7 @@ Todos son aditivos, salvo dos rechazos nuevos. Los de Vouch, Overclock y Maze so
 3. **Valores por defecto:**
    - `coverage_per_hour`: lo dejé en 0 (apagado). Con 600 corta la rotación a 1080 de 2000.
    - `vouch_exports_per_token`: 2.
-4. **`move_to_server` en StudyForge:** el demo lo ofrece para `lib/db.ts` (`localStorage`), con 2 followups. Mover persistencia local al servidor es un cambio de producto, no solo de seguridad. Decide si la regla debe excluir módulos de almacenamiento.
+4. **Restaurar `frontend/dist/.gitkeep` en `lead/red-team`**, porque sin él una copia limpia no compila.
 5. **Avisar al compañero** de los contratos de Vouch, Overclock y Maze listados arriba.
 
 ## Cómo probarlo en 1 minuto
