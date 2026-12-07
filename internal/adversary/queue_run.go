@@ -71,7 +71,7 @@ func (s *sim) checkRoster() []checkRun {
 			},
 		},
 		{
-			Operator: OpCartographer, Class: ClassAuthz, Priority: 10,
+			Operator: OpCartographer, Class: ClassAuthz, Priority: 8,
 			Title: "Build the authorization matrix",
 			Run:   s.cartographer,
 			Why: func() (bool, string) {
@@ -82,7 +82,7 @@ func (s *sim) checkRoster() []checkRun {
 			},
 		},
 		{
-			Operator: OpFlow, Class: ClassAuthz, Priority: 12,
+			Operator: OpFlow, Class: ClassAuthz, Priority: 5,
 			Title: "Discover a login and acquire identities",
 			Run:   s.flow,
 			Why: func() (bool, string) {
@@ -197,24 +197,21 @@ func (s *sim) queueRun(ctx context.Context, q leadQueue) {
 		if c.Depth > s.depth {
 			continue
 		}
-		if c.Why != nil {
-			ok, why := c.Why()
-			if !ok {
-				s.step(c.Operator, c.Title, "nothing to do: "+why, 0)
-				continue
-			}
-		}
 		q.File(c.leadOf())
 	}
 
 	s.step(OpScout, "The queue is open",
 		fmt.Sprintf("%d lead(s) filed, each owned by one operator", q.Len()), 0)
 
-	// The drain loop. A bounded number of rounds keeps a pathological follow-up
-	// chain from running forever; the budget would stop it anyway, but a run that
-	// ends on the request cap reports less clearly than one that ends on its own
-	// work being done.
-	for round := 0; round < 12; round++ {
+	// The drain loop. It ends when the queue is empty, not after a fixed number of
+	// rounds: a round count is a cap on the roster, and a roster that grows (or a
+	// follow-up chain) would silently leave work unfiled. The request budget is
+	// the real bound, and it closes a lead as exhausted rather than dropping it.
+	for {
+		if s.requests >= s.max {
+			s.note("queue: the run's request budget is spent, so the remaining leads are reported as unfinished")
+			break
+		}
 		if ctx.Err() != nil {
 			s.note("queue: the run was stopped with leads still open: " + ctx.Err().Error())
 			break
@@ -233,6 +230,27 @@ func (s *sim) queueRun(ctx context.Context, q leadQueue) {
 		}
 		if cErr := s.scopeAllows(ctx, check); cErr != nil {
 			q.Close(lead, LeadRuledOut, cErr.Error())
+			s.leadRows = append(s.leadRows, LeadRowOf(lead, LeadRuledOut, cErr.Error()))
+			continue
+		}
+		// A check with nothing to look at says so now, when the earlier leads have
+		// already produced what it needs. Asked any earlier, "no identity yet"
+		// would rule out the authz matrix on every run.
+		if check.Why != nil {
+			if ok, why := check.Why(); !ok {
+				q.Close(lead, LeadNoIssue, "nothing to do: "+why)
+				s.leadRows = append(s.leadRows, LeadRowOf(lead, LeadNoIssue, "nothing to do: "+why))
+				s.step(check.Operator, "Skipped: "+check.Title, "nothing to do: "+why, 0)
+				continue
+			}
+		}
+		// An operator with nothing left cannot do the work, and dispatching it
+		// anyway spends the other operators' room on a check that will close as
+		// "budget_exhausted" - which reads like the app defeated it. Close it as
+		// unaffordable, and say whose budget ran out.
+		if s.ledger != nil && s.ledger.RemainingFor(check.Operator) == 0 {
+			q.Close(lead, LeadBudgetExhaust, fmt.Sprintf("%s had no budget left when this lead came up", check.Operator))
+			s.leadRows = append(s.leadRows, LeadRowOf(lead, LeadBudgetExhaust, "not dispatched: its owner had no budget left"))
 			continue
 		}
 

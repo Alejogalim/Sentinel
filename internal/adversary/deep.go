@@ -135,34 +135,6 @@ func bodySkeleton(body []byte) string {
 	return b.String()
 }
 
-func (s *sim) deep(ctx context.Context) {
-	if s.base == nil {
-		s.note("exploit: no base URL, so the active checks were skipped")
-		return
-	}
-	before := len(s.findings)
-	s.step(AgentExploit, "Starting active exploitation checks",
-		"Forced browsing, object enumeration, SSRF callback, blind SQL, host header, CRLF, JWT, GraphQL, CSRF", 0)
-
-	// One request answers "what does this app do with a path it has never
-	// seen", which is what tells a real page from an SPA or JSON catch-all.
-	s.probeFallback(ctx)
-	s.sampleAPIs(ctx)
-	s.checkForcedBrowsing(ctx)
-	s.checkOpenAPI(ctx)
-	s.checkGraphQL(ctx)
-	s.checkIDOR(ctx)
-	s.checkSSRF(ctx)
-	s.checkBlindSQLi(ctx)
-	s.checkHostHeader(ctx)
-	s.checkCRLF(ctx)
-	s.checkJWT()
-	s.checkCSRF()
-
-	s.step(AgentExploit, "Active checks complete",
-		fmt.Sprintf("%d new finding(s)", len(s.findings)-before), len(s.findings)-before)
-}
-
 // apiRoutes returns up to limit API routes in a stable order.
 func apiRoutes(m map[string]map[string]bool, limit int) []string {
 	var out []string
@@ -953,80 +925,6 @@ func (s *sim) checkCRLF(ctx context.Context) {
 	}
 }
 
-// checkJWT reads any token the app issued, then tries the handful of signing
-// secrets that show up in real deployments.
-func (s *sim) checkJWT() {
-	seen := map[string]bool{}
-	var tokens []string
-	add := func(t string) {
-		if len(tokens) >= 3 || seen[t] {
-			return
-		}
-		seen[t] = true
-		tokens = append(tokens, t)
-	}
-	for _, v := range s.rootHeader.Values("Set-Cookie") {
-		for _, m := range jwtRe.FindAllString(v, -1) {
-			add(m)
-		}
-	}
-	for _, d := range s.samples {
-		for _, m := range jwtRe.FindAllString(string(d.Body), -1) {
-			add(m)
-		}
-	}
-
-	candidates := []string{"secret", "changeme", "change-me", "password", "jwt", "dev", "development", "supersecret", "sentinel", "test", "123456", "secretkey", "mysecret"}
-	if s.base != nil {
-		candidates = append([]string{s.base.Hostname()}, candidates...)
-	}
-
-	for _, tok := range tokens {
-		parts := strings.Split(tok, ".")
-		if len(parts) != 3 {
-			continue
-		}
-		header, err := base64.RawURLEncoding.DecodeString(parts[0])
-		if err != nil {
-			continue
-		}
-		var h struct {
-			Alg string `json:"alg"`
-		}
-		if json.Unmarshal(header, &h) != nil {
-			continue
-		}
-		switch strings.ToUpper(h.Alg) {
-		case "NONE":
-			s.add(Finding{
-				Severity: Critical, Category: CatJWT, Title: "A token accepts the none algorithm",
-				Evidence: "a JWT in the response declares alg: none", Impact: "A token that needs no signature is a token anyone can mint.",
-				Fix: "Refuse alg none in the verifier and pin the algorithm the app issues.", Location: Location{URL: s.target.URL},
-				Confidence: "confirmed", CWE: "CWE-347",
-			})
-			return
-		case "HS256", "HS384", "HS512":
-			signing := strings.Join(parts[:2], ".")
-			for _, secret := range candidates {
-				if jwtSigns(h.Alg, signing, parts[2], secret) {
-					s.add(Finding{
-						Severity: Critical, Category: CatJWT, Title: "JWT signing secret is guessable",
-						Evidence:   fmt.Sprintf("a token signed %s verifies with the secret %q", h.Alg, secret),
-						Impact:     "Anyone who guesses the secret signs their own token with any role or user id they like.",
-						Fix:        "Rotate to a random 32-byte secret from the environment or a KMS, and reject tokens signed with the old one.",
-						Location:   Location{URL: s.target.URL},
-						Confidence: "confirmed", CWE: "CWE-798",
-					})
-					return
-				}
-			}
-		}
-	}
-	if len(tokens) > 0 {
-		s.note(fmt.Sprintf("exploit: %d JWT(s) read; none used alg none or a common secret", len(tokens)))
-	}
-}
-
 // jwtSigns checks one guessed secret against a token's signature.
 func jwtSigns(alg, signing, sig, secret string) bool {
 	var mac []byte
@@ -1250,7 +1148,10 @@ func (s *sim) leadJWT(ctx context.Context) {
 	if s.base == nil {
 		return
 	}
-	s.checkJWT()
+	// The suite supersedes checkJWT: it keeps the two cheap observations (none,
+	// a guessed secret) and adds the ones that get exploited in production -
+	// algorithm confusion, claim forgery and a verifier that ignores exp.
+	s.runJWTSuite(ctx)
 }
 
 func (s *sim) leadGraphQL(ctx context.Context) {

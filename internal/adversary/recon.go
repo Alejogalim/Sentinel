@@ -87,6 +87,12 @@ type sim struct {
 	runMarker string
 	// queue is the lead queue the run drained, when it ran as a team.
 	queue leadQueue
+	// scriptBodies is the text of every JS file recon read. A bundle carries the
+	// route table, the first token and sometimes a credential, and a check that
+	// has to re-fetch it is a check that forgot to look.
+	scriptBodies map[string][]byte
+	// inlineScripts is the page's own inline script text, for the same reason.
+	inlineScripts []string
 	// leadRows is every lead the run filed, as it closed. The report carries it
 	// so a reader can see which hypotheses were tested and which ran out of room.
 	leadRows []LeadRow
@@ -149,16 +155,17 @@ func newSim(t Target, opts Options) *sim {
 		}
 	}
 	s := &sim{
-		target:     t,
-		opts:       opts,
-		max:        max,
-		endpoints:  map[string]map[string]bool{},
-		pageBodies: map[string][]byte{},
-		samples:    map[string]jsonDoc{},
-		protected:  map[string]int{},
-		evidence:   map[string]Evidence{},
-		ledger:     NewLedger(max),
-		startedAt:  time.Now(),
+		target:       t,
+		opts:         opts,
+		max:          max,
+		endpoints:    map[string]map[string]bool{},
+		pageBodies:   map[string][]byte{},
+		samples:      map[string]jsonDoc{},
+		protected:    map[string]int{},
+		evidence:     map[string]Evidence{},
+		scriptBodies: map[string][]byte{},
+		ledger:       NewLedger(max),
+		startedAt:    time.Now(),
 	}
 	if strings.TrimSpace(t.URL) != "" {
 		if u, err := url.Parse(t.URL); err == nil {
@@ -339,14 +346,18 @@ func (s *sim) postJSON(ctx context.Context, target string, payload []byte) (int,
 // --- URL helpers -----------------------------------------------------------
 
 var (
-	linkRe     = regexp.MustCompile(`(?is)href\s*=\s*["']([^"'>]+)`)
-	scriptRe   = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc\s*=\s*["']([^"'>]+)`)
-	formRe     = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
-	actionRe   = regexp.MustCompile(`(?is)\baction\s*=\s*["']([^"']*)`)
-	methodRe   = regexp.MustCompile(`(?is)\bmethod\s*=\s*["']([^"']*)`)
-	inputRe    = regexp.MustCompile(`(?is)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']([^"']+)`)
-	quotedPath = regexp.MustCompile("[\"'`](/[A-Za-z0-9._~!$&'()*+,;=:@%/?{}-]{1,160})[\"'`]")
-	assetExt   = regexp.MustCompile(`(?i)\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm|pdf|zip|map)$`)
+	linkRe   = regexp.MustCompile(`(?is)href\s*=\s*["']([^"'>]+)`)
+	scriptRe = regexp.MustCompile(`(?is)<script\b[^>]*\bsrc\s*=\s*["']([^"'>]+)`)
+	// inlineScriptRe captures a page's own script text: a framework bootstrap
+	// puts the first token and the route table there, and a scanner that only
+	// reads .js files never sees them.
+	inlineScriptRe = regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
+	formRe         = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
+	actionRe       = regexp.MustCompile(`(?is)\baction\s*=\s*["']([^"']*)`)
+	methodRe       = regexp.MustCompile(`(?is)\bmethod\s*=\s*["']([^"']*)`)
+	inputRe        = regexp.MustCompile(`(?is)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']([^"']+)`)
+	quotedPath     = regexp.MustCompile("[\"'`](/[A-Za-z0-9._~!$&'()*+,;=:@%/?{}-]{1,160})[\"'`]")
+	assetExt       = regexp.MustCompile(`(?i)\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm|pdf|zip|map)$`)
 )
 
 // resolve turns a reference into an absolute same-origin URL, dropping the
@@ -490,6 +501,7 @@ func (s *sim) recon(ctx context.Context) {
 	}
 
 	seenScript := map[string]bool{}
+	seenInline := map[string]bool{}
 	var scripts []string
 	scanPage := func(pageURL string, pageBody []byte) {
 		for _, m := range linkRe.FindAllStringSubmatch(string(pageBody), -1) {
@@ -528,6 +540,31 @@ func (s *sim) recon(ctx context.Context) {
 					// Recorded for the transcript, never submitted: a POST could
 					// change data, and the simulation does not write.
 					s.endpoint(abs, nil)
+				}
+			}
+		}
+		for _, m := range inlineScriptRe.FindAllStringSubmatch(string(pageBody), -1) {
+			// m[1] is the attributes, m[2] the body. A tag with src has not loaded
+			// its text yet, and it is already queued as a file.
+			if strings.Contains(strings.ToLower(m[1]), "src") {
+				continue
+			}
+			text := strings.TrimSpace(m[2])
+			if len(text) < 24 {
+				continue
+			}
+			if !seenInline[pageURL] {
+				seenInline[pageURL] = true
+				s.inlineScripts = append(s.inlineScripts, text)
+			}
+			// The bootstrap's own literals are routes too. An SPA that loads its
+			// data with fetch("/api/keys") has named that route, and a scanner
+			// that only mines .js files never hears it.
+			for _, lit := range quotedPath.FindAllStringSubmatch(text, -1) {
+				clean := strings.ReplaceAll(lit[1], "${", "")
+				clean = strings.ReplaceAll(clean, "}", "")
+				if looksLikeEndpoint(clean) {
+					s.endpointFromLiteral(clean)
 				}
 			}
 		}
@@ -605,6 +642,7 @@ func (s *sim) recon(ctx context.Context) {
 		if err != nil || status != 200 {
 			continue
 		}
+		s.scriptBodies[u] = body
 		before := s.endpointCount()
 		for _, m := range quotedPath.FindAllStringSubmatch(string(body), -1) {
 			lit := strings.ReplaceAll(m[1], "${", "")

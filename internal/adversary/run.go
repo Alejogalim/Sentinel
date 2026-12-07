@@ -60,11 +60,6 @@ func Run(ctx context.Context, t Target, opts Options) (Report, error) {
 			s.depth = 2
 		}
 
-		// Identities before the queue, because whether one exists is what makes
-		// the authz lead worth filing at all. The check still runs inside the
-		// queue's loop, so it owns a lead, a budget line and a terminal state.
-		s.flow(ctx)
-
 		if opts.Intrusive {
 			s.breach(ctx)
 		}
