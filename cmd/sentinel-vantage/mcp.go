@@ -1,0 +1,79 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/mcp"
+	"github.com/Alejogalim/sentinel/internal/store"
+)
+
+// mcpInstructions is sent to the client on initialize. It says what the session
+// can and cannot change, so an agent does not have to guess.
+const mcpInstructions = "Sentinel, one install. Read the apps, their posture, the findings and the ordered fix plan. " +
+	"scan refreshes the Dragnet report for an app, and with live:true also runs a Red Team attack on its URL. " +
+	"Nothing here changes an app's code or sends source to a cloud model. The session has a call budget."
+
+// runMCPCLI handles `sentinel-vantage mcp`: the Sentinel tools and resources
+// over MCP on stdio, so any agent that speaks MCP can read the findings and the
+// fix plan. Stdout carries the protocol only; every diagnostic goes to stderr.
+func runMCPCLI(args []string) int {
+	fset := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fset.SetOutput(os.Stderr)
+	var writeRoots stringList
+	fset.Var(&writeRoots, "write", "folder a later write tool may change (repeatable; read-only in this version)")
+	if err := fset.Parse(args); err != nil {
+		return 2
+	}
+	if fset.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "usage: sentinel-vantage mcp [--write DIR]...")
+		return 2
+	}
+
+	log.SetOutput(os.Stderr)
+	st, err := store.Open(store.DefaultPath())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "mcp: open store:", err)
+		return 1
+	}
+	defer st.Close()
+
+	env := &mcpEnv{
+		st:         st,
+		h:          coreHandler(st, events.NewBus(), emptyFS{}),
+		writeRoots: writeRoots,
+	}
+	srv := &mcp.Server{
+		Name:         "sentinel",
+		Version:      version,
+		Instructions: mcpInstructions,
+		Tools:        env.tools(),
+		Resources:    env.resources(),
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := srv.Serve(ctx, os.Stdin, os.Stdout); err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "mcp:", err)
+		return 1
+	}
+	return 0
+}
+
+// stringList is a flag that may be repeated.
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}

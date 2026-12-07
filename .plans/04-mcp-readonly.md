@@ -150,3 +150,20 @@ temp dirs, never `demo/`.
 - `coreHandler` reused, not duplicated; `core.go` untouched.
 
 ## Notes
+- Built as specified; `configFindings` is the only unused piece found (below).
+- Surprise: `configFindings` in `internal/dragnet/scan.go` has no caller, so a config-only
+  `sourcemap: true` is never flagged. Outside this slice's allow-list, so not changed. The
+  fixture uses a built bundle with a `sourceMappingURL` instead.
+- Surprise: every scan route call starts a Witness auto-snapshot goroutine (external timestamp
+  services), as the UI does. An MCP session that ends right after `scan` abandons it; in tests it
+  can log "database is closed".
+- `RedTeamFinding` has no ID or Confidence field, so Red Team items carry empty `findingIds` and
+  `confidence`, and use the finding's title as `rootCause`.
+- Dragnet findings have no title, so an item title is the category label plus location
+  (`fixplan.DragnetTitle`).
+- `structuredContent` is set only when the output is a JSON object (MCP requires an object);
+  arrays appear in the text copy only.
+- Resource reads are redacted too, not only tool output.
+- A `tools/call` naming an unknown tool is a protocol error and is not counted against the budget.
+- `coreHandler` is reused with `emptyFS`; `core.go` is untouched.
+- Pre-existing: `TestVerifyClosesWhatTheFixRemoved` still fails; not related to this slice.
