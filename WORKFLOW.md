@@ -494,9 +494,9 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 // Sentinel MCP (stdio) — `sentinel-vantage mcp`. Register once in Claude Code:
 //   claude mcp add sentinel -- sentinel-vantage mcp
 // JSON-RPC 2.0 over stdin/stdout, one message per line. Stdout carries protocol only;
-// diagnostics go to stderr. Reads use the same store and routes as the screens; the
-// only write is scan, which stores a report exactly as the Dragnet screen does.
-// Read-only in this version; writes arrive with apply_fix.
+// diagnostics go to stderr. Reads use the same store and routes as the screens. scan
+// stores a report exactly as the Dragnet screen does. apply_fix is the only tool that
+// changes a folder: it does so only with "dryRun": false, only under a --write folder.
 // Tools (each answers structuredContent and a JSON text copy, both redacted):
 //   status        { appId? }                  -> { apps[], posture } or { app, posture }
 //   scan          { appId, live? }            -> { dragnet:{score,findings}, redteam?:{runId,status,score,findings} }
@@ -505,10 +505,34 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //   list_findings { appId, source?:"all|dragnet|redteam", minSeverity? } -> { appId, findings:[row] }
 //                 row = { key, source, severity, category, title, location, autofix }
 //   get_fix_plan  { appId, maxItems? (default 10, cap 25) } -> sentinel.fixplan/v1 plan
+//                 each item's status is open | applied | verified | needs_human
+//   preview_fix   { appId, itemId }  -> { itemId, kind, diff, files, diffHash, selfCheck }
+//                 selfCheck = { closed, findingsBefore, findingsAfter } from a scan of a scratch
+//                 copy of the folder, or { error }. D- items only. Changes nothing.
+//   apply_fix     { appId, itemId, diffHash, dryRun?=true, branch?=true }  (write)
+//                 dry run -> { applied:false, dryRun:true, diffHash, files }
+//                 applied -> { applied:true, branch?, from?, files, next, note? }  next is "verify_fix",
+//                 or "git switch <branch> (or merge it), then verify_fix" when branch:true
+//                 branch:true commits on sentinel/fix-<finding id> and leaves the folder on its
+//                 branch: check it out or merge it before verify_fix. branch:false writes in place.
+//                 Refusals, in this order: not_found, no_folder, read_only (no --write root),
+//                 needs_human, no_autofix, stale_diff (hash recomputed here), already_applied,
+//                 conflict (git or patch refused the write).
+//   verify_fix    { appId, itemId } -> { itemId, verdict: closed|still_open, detail, verifyCount, status }
+//                 D-: a fresh Dragnet scan. R-: the live verification (app needs a URL: no_url).
+//                 A D- item that was never in a scan and never applied is not_found.
+//                 verdict pending_checkout { branch, detail, status }: the fix branch is not in HEAD yet; no verdict recorded.
+// Ledger: migration 0015 table mcp_fix_ledger, UNIQUE (app_id, item_id, diff_hash). One diff is
+// applied to one item once. Verdicts are counted on the newest row. needs_human is two
+// still_open verdicts in a row, or two different diffs applied to one item.
+// Audit: every call appends one JSON line {ts,tool,appId,itemId,diffHash,dryRun,ok,error} to
+// $SENTINEL_MCP_AUDIT or ~/.local/share/sentinel/mcp-audit.jsonl (directory 0700, file 0600).
+// No diffs, file bodies or values are written.
 // Resources: sentinel://apps (JSON list of apps), sentinel://audit (last 50 lines of
 // $SENTINEL_MCP_AUDIT or ~/.local/share/sentinel/mcp-audit.jsonl; "" when absent).
 // Errors: a tool failure is a result with isError:true and structuredContent
-//   { error: not_found|invalid_input|conflict|unreachable|internal|budget_spent, message }.
+//   { error: not_found|invalid_input|conflict|unreachable|internal|budget_spent|no_folder|
+//     read_only|needs_human|stale_diff|already_applied|no_autofix|no_url, message }.
 //   Protocol errors: -32700 parse, -32601 unknown method, -32602 bad params or unknown tool.
 // Budget per session: 200 tool calls, 20 real writes (a call with "dryRun": false).
 // Item ids are stable across scans of the same tree:

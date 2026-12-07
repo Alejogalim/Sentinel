@@ -446,7 +446,15 @@ func (e *mcpEnv) toolFixPlan(ctx context.Context, args json.RawMessage) (any, er
 	if target == "" {
 		target = app.Root
 	}
-	return fixplan.Build(app.ID, target, items, a.MaxItems, time.Now().UTC()), nil
+	plan := fixplan.Build(app.ID, target, items, a.MaxItems, time.Now().UTC())
+	for i := range plan.Items {
+		status, err := e.state(ctx, app.ID, plan.Items[i].ItemID)
+		if err != nil {
+			return nil, err
+		}
+		plan.Items[i].Status = status
+	}
+	return plan, nil
 }
 
 // resources are the two documents an agent can read without a tool call.
