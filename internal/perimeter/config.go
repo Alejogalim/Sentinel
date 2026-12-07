@@ -16,7 +16,7 @@ type Config struct {
 	Ladder     Ladder       `yaml:"ladder" json:"ladder"`
 	Shield     ShieldConfig `yaml:"shield" json:"shield"`           // attack signatures and abuse limits
 	Budget     Budget       `yaml:"budget" json:"budget"`           // anti-copy budgets
-	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = built-in stub
+	MazeBundle string       `yaml:"maze_bundle" json:"maze_bundle"` // path to maze.bundle.json; "" = newest verifying bundle in the Maze dir, else honest notices
 	VouchPub   string       `yaml:"vouch_pub" json:"vouch_pub"`     // Ed25519 key for the verified-client tier; "" = gate off
 	Tripwire   Tripwire     `yaml:"tripwire" json:"tripwire"`       // canary/watermark ledger
 	// TrustedProxies lists the CIDR ranges of proxies whose X-Forwarded-For may be trusted.

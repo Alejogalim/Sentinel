@@ -19,17 +19,18 @@ const (
 // Rule slugs reported in Problem.Rule. They are stable so the UI can group
 // problems and the tests can name the rule that fired.
 const (
-	RuleDestructive    = "destructive"
-	RuleCredential     = "credential-path"
-	RuleForeignURL     = "foreign-url"
-	RuleA11yHidden     = "a11y-hidden"
-	RuleHiddenUnicode  = "hidden-unicode"
-	RuleNoCanary       = "no-canary"
-	RuleEmptyBody      = "empty-body"
-	RuleRouteCollision = "route-collision"
-	RuleUnknownKind    = "unknown-kind"
-	RuleEmptyRoute     = "empty-route"
-	RuleNonASCII       = "non-ascii"
+	RuleDestructive        = "destructive"
+	RuleCredential         = "credential-path"
+	RuleForeignURL         = "foreign-url"
+	RuleA11yHidden         = "a11y-hidden"
+	RuleHiddenUnicode      = "hidden-unicode"
+	RuleNoCanary           = "no-canary"
+	RuleEmptyBody          = "empty-body"
+	RuleRouteCollision     = "route-collision"
+	RuleUnknownKind        = "unknown-kind"
+	RuleEmptyRoute         = "empty-route"
+	RuleNonASCII           = "non-ascii"
+	RulePlaceholderContact = "placeholder-contact"
 )
 
 // AllowedURLHosts is the default allowlist for absolute URLs inside decoys. A
@@ -78,9 +79,22 @@ func lintFiles(files map[string]string) []Problem {
 	sort.Strings(names)
 
 	var out []Problem
+	placeholderReported := false
 	for _, name := range names {
 		field := "files/" + name
 		body := files[name]
+		// The honest files still name the placeholder address: a warning, never a
+		// block, so a draft can be approved on a dev machine and fixed before it
+		// matters. Reported once per bundle, on the first file in sorted order.
+		if !placeholderReported && strings.Contains(body, Contact) {
+			placeholderReported = true
+			out = append(out, Problem{
+				Field:    field,
+				Rule:     RulePlaceholderContact,
+				Severity: SeverityWarn,
+				Detail:   "Set SENTINEL_MAZE_CONTACT so an agent that wants a licence has a real address to ask.",
+			})
+		}
 		if hidden := HiddenUnicode(body); len(hidden) > 0 {
 			out = append(out, Problem{
 				Field:    field,

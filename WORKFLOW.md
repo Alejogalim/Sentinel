@@ -157,7 +157,7 @@ POST   /api/witness/snapshot { appId }    -> witness view (hashes, digest, TSA/R
 GET    /api/witness/bundles?appId=        -> [ witness view ]
 GET    /api/witness/bundle?appId=&bundleId= -> <app>.witness.json
 POST   /api/witness/verify { appId, bundleId } -> { ok, digest, tsa, rekor, problems?, changed? }
-POST   /api/maze/draft { appId }          -> { bundle, problems[] }
+POST   /api/maze/draft { appId }          -> { bundle, problems[] } (no Tripwire canaries → no decoys; SENTINEL_MAZE_CONTACT sets the honest-file contact)
 POST   /api/maze/approve { appId }        -> { bundle, problems[], approved } (signs it)
 GET    /api/maze/bundle?appId=            -> signed bundle (404 before approval)
 GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRequests } (relayed from
@@ -568,6 +568,7 @@ POST /__snt/b   { webdriver, headlessUA, outerZero, cdp, n } -> 204
 
 ```yaml
 # perimeter.yaml — the shield and budget blocks (both optional; defaults apply)
+# maze_bundle: "" → newest verifying bundle in ~/.local/share/sentinel/maze (PERIMETER_APP picks the app), else honest notices only; never the stub.
 trusted_proxies: []              # CIDRs of proxies whose X-Forwarded-For is believed; when the
                                  #   peer is trusted, the client is the rightmost untrusted hop
 shield:
