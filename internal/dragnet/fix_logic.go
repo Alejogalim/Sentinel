@@ -90,6 +90,63 @@ http.createServer(async (req, res) => {
 }).listen(PORT, '127.0.0.1')
 `
 
+// browserOnly are the browser globals a Node server does not have. Each pattern
+// matches a use in code; the name is what the refusal reports. location. is
+// matched only as a bare global, so this.location. and x.location. do not count.
+var browserOnly = []struct {
+	name string
+	re   *regexp.Regexp
+}{
+	{"localStorage", regexp.MustCompile(`\blocalStorage\b`)},
+	{"sessionStorage", regexp.MustCompile(`\bsessionStorage\b`)},
+	{"indexedDB", regexp.MustCompile(`\bindexedDB\b`)},
+	{"document", regexp.MustCompile(`\bdocument\.`)},
+	{"window", regexp.MustCompile(`\bwindow\.`)},
+	{"navigator", regexp.MustCompile(`\bnavigator\.`)},
+	{"location", regexp.MustCompile(`(?:^|[^.\w$])location\.`)},
+	{"alert", regexp.MustCompile(`\balert\(`)},
+	{"XMLHttpRequest", regexp.MustCompile(`\bXMLHttpRequest\b`)},
+}
+
+// browserOnlyAPIs returns the distinct browser globals the module uses in code,
+// in the order of browserOnly. A // comment is not code and is ignored.
+func browserOnlyAPIs(text string) []string {
+	code := stripLineComments(text)
+	var out []string
+	for _, b := range browserOnly {
+		if b.re.MatchString(code) {
+			out = append(out, b.name)
+		}
+	}
+	return out
+}
+
+// stripLineComments cuts each line at a // that is not inside a string literal.
+// Block comments are not cut.
+func stripLineComments(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		var quote byte
+		for j := 0; j < len(l); j++ {
+			c := l[j]
+			switch {
+			case quote != 0:
+				if c == '\\' {
+					j++
+				} else if c == quote {
+					quote = 0
+				}
+			case c == '"' || c == '\'' || c == '`':
+				quote = c
+			case c == '/' && j+1 < len(l) && l[j+1] == '/':
+				lines[i] = l[:j]
+				j = len(l)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // suggestMoveLogic builds the move for a logic finding in client code. Every
 // refusal is errNoFix. Nothing is written: Apply creates the two new files.
 func suggestMoveLogic(root string, f Finding) (Fix, error) {
@@ -121,6 +178,9 @@ func suggestMoveLogic(root string, f Finding) (Fix, error) {
 	split := splitLogic(text, blocks, path.Ext(rel))
 	if len(split.rules) == 0 {
 		return Fix{}, fmt.Errorf("%w: %s has no business rules to move", errNoFix, rel)
+	}
+	if apis := browserOnlyAPIs(text); len(apis) > 0 {
+		return Fix{}, fmt.Errorf("%w: %s uses browser-only APIs (%s); a server cannot run it, so moving it is a design change, not a patch", errNoFix, rel, strings.Join(apis, ", "))
 	}
 
 	base := strings.TrimSuffix(path.Base(rel), path.Ext(rel))

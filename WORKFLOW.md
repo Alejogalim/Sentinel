@@ -626,6 +626,7 @@ func Redact(s string) (string, []Redaction) // secrets, emails, keys → placeho
 // move_to_server moves a client module's exported functions behind server/sentinel-logic-<slug>.mjs
 // (127.0.0.1, allowlisted names, 64 KiB body) and writes a typed <base>.remote shim beside it.
 // Helpers with no business rules stay in the browser: they are copied verbatim into the shim, synchronous.
+// move_to_server is never offered for a module that uses browser-only APIs (localStorage, window, document, ...).
 // A fix may carry followups[] ("<file>:<line> imports {...} from '<spec>' ..."): the call sites the
 // caller must switch to the shim by hand; Sentinel never rewrites them. verify_fix on a logic finding
 // is proven by the code, not a re-scan: closed when no non-type import chain from a client entry
