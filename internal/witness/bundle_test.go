@@ -1,6 +1,8 @@
 package witness
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -113,5 +115,25 @@ func TestLegacyDigestStillVerifies(t *testing.T) {
 	res := CheckSubject(b, subj)
 	if !res.Digest {
 		t.Fatalf("legacy bundle did not verify: %+v", res.Problems)
+	}
+}
+
+// A wrong clock is a warning, not a failure: the stamp is still real.
+func TestVerifyFlagsADateThatDisagreesWithTheStamp(t *testing.T) {
+	subj := Subject{Kind: "folder", Name: "app", Files: []FileHash{{Path: "a.ts", SHA256: "00"}}}
+	b, err := NewWith(subj, nil, nil, nil, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.TSA = &TSA{URL: "http://timestamp.digicert.com", Token: "x", GenTime: "2026-12-08T10:00:00Z"}
+	res := Verify(context.Background(), b, subj)
+	found := false
+	for _, p := range res.Problems {
+		if strings.Contains(p, "claimed date") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("problems = %v, want the claimed-vs-attested warning", res.Problems)
 	}
 }

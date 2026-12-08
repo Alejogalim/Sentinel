@@ -287,7 +287,14 @@ func CheckSubject(b Bundle, current Subject) VerifyResult {
 	}
 	res.Digest = d == b.Digest
 	if !res.Digest {
-		res.Problems = append(res.Problems, "subject changed since it was witnessed")
+		// Under the v2 rule the digest also covers the date, the notes and the
+		// canary sitings, so naming only the subject would send a reader looking
+		// in the wrong place.
+		if b.DigestAlg == "" {
+			res.Problems = append(res.Problems, "subject changed since it was witnessed")
+		} else {
+			res.Problems = append(res.Problems, "the bundle no longer matches its digest: the subject, the date, the notes or the canary sitings were edited after it was stamped")
+		}
 	}
 
 	old := map[string]string{}
