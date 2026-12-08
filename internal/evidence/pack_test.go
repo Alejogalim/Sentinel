@@ -1,6 +1,7 @@
 package evidence
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/store"
+	"github.com/Alejogalim/sentinel/internal/witness"
 )
 
 // fixtureLedger writes a ledger in Perimeter's format for one session. Lines are
@@ -157,5 +159,54 @@ func TestBuildWithoutACanarySaysSo(t *testing.T) {
 	}
 	if len(pack.Manifest.Warnings) == 0 {
 		t.Fatal("no warning on a pack that cannot attribute anything")
+	}
+}
+
+// The pack must use the attested time and must not repeat a canary claim the
+// bundle itself could not support.
+func TestEvidenceUsesAttestedTimeAndFlagsUnplantedCanaries(t *testing.T) {
+	opts := fixtureOptions(t)
+	subj := witness.Subject{Kind: "folder", Name: "tradequote", Files: []witness.FileHash{{Path: "src/api.ts", SHA256: "00"}}}
+	checks := []witness.CanaryCheck{
+		{Value: "resolveTenantLedgerAliasV7", Found: false},
+		{Value: "otherMarkV2", File: "src/api.ts", Line: 4, Found: true},
+	}
+	b, err := witness.NewWith(subj, []string{"resolveTenantLedgerAliasV7", "otherMarkV2"}, checks, nil,
+		time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.TSA = &witness.TSA{URL: "http://timestamp.digicert.com", Token: "x", GenTime: "2026-12-08T10:00:01Z", Anchor: "system-roots"}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.BundleJSON = raw
+
+	pack, err := BuildText(opts, []byte(`{"name":"resolveTenantLedgerAliasV7-ABCDEFGH"}`))
+	if err != nil {
+		t.Fatalf("BuildText: %v", err)
+	}
+	if pack.Manifest.Witness == nil || pack.Manifest.Witness.AttestedTime != "2026-12-08T10:00:01Z" {
+		t.Fatalf("witness ref = %+v, want the attested time", pack.Manifest.Witness)
+	}
+	if len(pack.Manifest.Witness.CanariesMissing) != 1 {
+		t.Fatalf("canaries missing = %v, want the unplanted one", pack.Manifest.Witness.CanariesMissing)
+	}
+	warned := false
+	for _, w := range pack.Manifest.Warnings {
+		if strings.Contains(w, "declared, not planted") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("warnings = %v, want the unplanted-canary warning", pack.Manifest.Warnings)
+	}
+	if !strings.Contains(pack.Manifest.Summary, "2026-12-08T10:00:01Z") {
+		t.Fatalf("summary does not cite the attested time:\n%s", pack.Manifest.Summary)
+	}
+	if strings.Contains(pack.Manifest.Summary, "witnessed before this suspect was seen:\n  digest") &&
+		!strings.Contains(pack.Manifest.Summary, "BUT 1 of those marks") {
+		t.Fatalf("summary claims the marks without the caveat:\n%s", pack.Manifest.Summary)
 	}
 }

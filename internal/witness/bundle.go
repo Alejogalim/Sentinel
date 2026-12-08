@@ -17,14 +17,39 @@ import (
 
 // Bundle is the on-disk <app>.witness.json, per the WORKFLOW.md contract.
 type Bundle struct {
-	V        int      `json:"v"`
-	Subject  Subject  `json:"subject"`
-	Canaries []string `json:"canaries"`
-	Created  string   `json:"created"`
-	Digest   string   `json:"digest"`
-	TSA      *TSA     `json:"tsa,omitempty"`
-	Rekor    *Rekor   `json:"rekor,omitempty"`
+	V       int     `json:"v"`
+	Subject Subject `json:"subject"`
+	// DigestAlg names the digest rule. Empty means the original rule, which
+	// covered only the subject and the canary list; vouched marks a bundle that
+	// also commits to its version, its created time, its notes and whether each
+	// canary was found in the files. Old bundles keep verifying under the old
+	// rule; nothing is rewritten.
+	DigestAlg string `json:"digestAlg,omitempty"`
+	// Canaries are the marks this app claims. CanaryChecks says, per mark,
+	// whether it was actually found in the hashed files — declared is not the
+	// same as planted, and the bundle must not blur the two.
+	Canaries     []string      `json:"canaries"`
+	CanaryChecks []CanaryCheck `json:"canaryChecks,omitempty"`
+	// Notes record what the snapshot left out: files over the size cap, the file
+	// cap, unreadable directories, symlinks. A partial fingerprint that does not
+	// say it is partial is the worst kind of evidence.
+	Notes   []string `json:"notes,omitempty"`
+	Created string   `json:"created"`
+	Digest  string   `json:"digest"`
+	TSA     *TSA     `json:"tsa,omitempty"`
+	Rekor   *Rekor   `json:"rekor,omitempty"`
 }
+
+// CanaryCheck is one canary and where it was found, if it was.
+type CanaryCheck struct {
+	Value string `json:"value"`
+	File  string `json:"file,omitempty"`
+	Line  int    `json:"line,omitempty"`
+	Found bool   `json:"found"`
+}
+
+// DigestAlgV2 is the rule new bundles use.
+const DigestAlgV2 = "sha256-v2"
 
 // Subject is what was witnessed: a folder's files or a URL plus screenshots.
 type Subject struct {
@@ -48,9 +73,17 @@ type Screenshot struct {
 }
 
 // TSA is the RFC 3161 timestamp authority answer.
+//
+// GenTime is the authority's own attested time, copied out of the token when it
+// was stored. It is the only date in this bundle that a third party can check:
+// Created is a field the owner writes, so a reader must compare the two and
+// believe GenTime. Anchor names the trust set that proved the token's signing
+// chain, so "verified" never means "we happened to trust whatever answered".
 type TSA struct {
-	URL   string `json:"url"`
-	Token string `json:"token"` // base64 DER timestamp-reply
+	URL     string `json:"url"`
+	Token   string `json:"token"` // base64 DER timestamp-reply
+	GenTime string `json:"genTime,omitempty"`
+	Anchor  string `json:"anchor,omitempty"` // "freetsa-embedded" | "system-roots"
 }
 
 // Rekor is the transparency-log entry and its inclusion proof.
@@ -114,19 +147,95 @@ func Digest(subject Subject, canaries []string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// New fills in the version, creation time and digest.
+// New fills in the version, creation time and digest under the current rule.
 func New(subject Subject, canaries []string, now time.Time) (Bundle, error) {
-	d, err := Digest(subject, canaries)
+	return NewWith(subject, canaries, nil, nil, now)
+}
+
+// NewWith is New plus what the snapshot found: where each canary sits in the
+// files, and what the walk left out. Both are part of the digest, so a bundle
+// cannot quietly acquire or drop a claim after it was stamped.
+func NewWith(subject Subject, canaries []string, checks []CanaryCheck, notes []string, now time.Time) (Bundle, error) {
+	b := Bundle{
+		V:            1,
+		Subject:      subject,
+		DigestAlg:    DigestAlgV2,
+		Canaries:     canaries,
+		CanaryChecks: checks,
+		Notes:        notes,
+		Created:      now.UTC().Format(time.RFC3339),
+	}
+	d, err := payloadDigest(b)
 	if err != nil {
 		return Bundle{}, err
 	}
-	return Bundle{
-		V:        1,
-		Subject:  subject,
-		Canaries: canaries,
-		Created:  now.UTC().Format(time.RFC3339),
-		Digest:   d,
-	}, nil
+	b.Digest = d
+	return b, nil
+}
+
+// payloadDigest is the v2 rule: SHA-256 over the bundle's claims, including the
+// creation time and the canary sitings. It is deliberately over a small,
+// explicit struct rather than the whole Bundle, so adding a field that is not a
+// claim does not invalidate stored evidence.
+func payloadDigest(b Bundle) (string, error) {
+	files := make([]FileHash, len(b.Subject.Files))
+	copy(files, b.Subject.Files)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+
+	shots := make([]Screenshot, len(b.Subject.Screenshots))
+	copy(shots, b.Subject.Screenshots)
+	sort.Slice(shots, func(i, j int) bool { return shots[i].Name < shots[j].Name })
+
+	can := make([]string, len(b.Canaries))
+	copy(can, b.Canaries)
+	sort.Strings(can)
+
+	checks := make([]CanaryCheck, len(b.CanaryChecks))
+	copy(checks, b.CanaryChecks)
+	sort.Slice(checks, func(i, j int) bool { return checks[i].Value < checks[j].Value })
+
+	notes := make([]string, len(b.Notes))
+	copy(notes, b.Notes)
+	sort.Strings(notes)
+
+	canonical := struct {
+		V            int           `json:"v"`
+		DigestAlg    string        `json:"digestAlg"`
+		Created      string        `json:"created"`
+		Subject      Subject       `json:"subject"`
+		Canaries     []string      `json:"canaries"`
+		CanaryChecks []CanaryCheck `json:"canaryChecks,omitempty"`
+		Notes        []string      `json:"notes,omitempty"`
+	}{
+		V:         b.V,
+		DigestAlg: b.DigestAlg,
+		Created:   b.Created,
+		Subject: Subject{
+			Kind:        b.Subject.Kind,
+			Name:        b.Subject.Name,
+			Files:       files,
+			Screenshots: shots,
+		},
+		Canaries:     can,
+		CanaryChecks: checks,
+		Notes:        notes,
+	}
+	body, err := json.Marshal(canonical)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// expectedDigest recomputes what this bundle's digest should be, under the rule
+// it was written with. A bundle with no alg predates v2 and is checked the old
+// way, so stored evidence keeps verifying.
+func expectedDigest(b Bundle) (string, error) {
+	if b.DigestAlg == "" {
+		return Digest(b.Subject, b.Canaries)
+	}
+	return payloadDigest(b)
 }
 
 // Save writes the bundle next to the subject as <name>.witness.json.
@@ -166,7 +275,12 @@ func CheckSubject(b Bundle, current Subject) VerifyResult {
 		res.Problems = append(res.Problems, "bundle has no digest")
 		return res
 	}
-	d, err := Digest(current, b.Canaries)
+	// Recompute with the subject as it is now, under the rule the bundle was
+	// written with. The bundle's own claims (created, notes, canary sitings)
+	// come from the bundle, so editing any of them breaks the digest too.
+	fresh := b
+	fresh.Subject = current
+	d, err := expectedDigest(fresh)
 	if err != nil {
 		res.Problems = append(res.Problems, "cannot hash subject: "+err.Error())
 		return res

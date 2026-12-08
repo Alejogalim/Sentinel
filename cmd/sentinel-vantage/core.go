@@ -507,19 +507,30 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 
 	// witnessView is the timeline row; the full bundle stays in the store.
 	type witnessView struct {
-		ID          int64    `json:"id"`
-		Digest      string   `json:"digest"`
-		Created     string   `json:"created"`
-		SubjectName string   `json:"subjectName"`
-		Kind        string   `json:"kind"`
-		FileCount   int      `json:"fileCount"`
-		TSA         bool     `json:"tsa"`
-		Rekor       bool     `json:"rekor"`
-		Warnings    []string `json:"warnings,omitempty"`
+		ID          int64  `json:"id"`
+		Digest      string `json:"digest"`
+		Created     string `json:"created"`
+		SubjectName string `json:"subjectName"`
+		Kind        string `json:"kind"`
+		FileCount   int    `json:"fileCount"`
+		TSA         bool   `json:"tsa"`
+		Rekor       bool   `json:"rekor"`
+		// What the timestamp actually says, and which trust set proved it. The
+		// screen must show this rather than the bundle's own Created field,
+		// which is a claim the owner writes.
+		TSAURL     string `json:"tsaUrl,omitempty"`
+		TSAGenTime string `json:"tsaGenTime,omitempty"`
+		TSAAnchor  string `json:"tsaAnchor,omitempty"`
+		// Notes are what the snapshot left out; CanariesMissing are claims the
+		// bundle names but the files did not contain.
+		Notes           []string `json:"notes,omitempty"`
+		CanariesMissing []string `json:"canariesMissing,omitempty"`
+		DigestAlg       string   `json:"digestAlg,omitempty"`
+		Warnings        []string `json:"warnings,omitempty"`
 	}
 
 	viewOf := func(id int64, b witness.Bundle, warnings []string) witnessView {
-		return witnessView{
+		v := witnessView{
 			ID:          id,
 			Digest:      b.Digest,
 			Created:     b.Created,
@@ -528,41 +539,57 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			FileCount:   len(b.Subject.Files),
 			TSA:         b.TSA != nil,
 			Rekor:       b.Rekor != nil,
+			Notes:       b.Notes,
+			DigestAlg:   b.DigestAlg,
 			Warnings:    warnings,
 		}
+		if b.TSA != nil {
+			v.TSAURL, v.TSAGenTime, v.TSAAnchor = b.TSA.URL, b.TSA.GenTime, b.TSA.Anchor
+		}
+		for _, c := range b.CanaryChecks {
+			if !c.Found {
+				v.CanariesMissing = append(v.CanariesMissing, c.Value)
+			}
+		}
+		return v
 	}
 
 	// takeWitness snapshots the app and asks for both proofs. A failing proof is
 	// a warning, not a failure: an offline machine must still produce a bundle
 	// that says "FreeTSA pending" rather than refusing to witness anything.
 	takeWitness := func(ctx context.Context, app store.App) (witness.Bundle, []string, error) {
-		var subj witness.Subject
-		var err error
+		// Canaries are chosen before the walk, not after: a canary the snapshot
+		// cannot find in the files is a mark that was declared, not planted, and
+		// the bundle has to say which it is.
+		cans, err := tripwire.Ensure(ctx, st, app, 1)
+		if err != nil {
+			return witness.Bundle{}, nil, err
+		}
+		values := tripwire.Values(cans)
+
+		var (
+			subj   witness.Subject
+			notes  []string
+			checks []witness.CanaryCheck
+		)
 		// A folder is the stronger subject: it is the code itself, and it is
 		// what a claim of authorship is about. A URL-only app is snapshotted
-		// from its live bundle instead.
+		// from its live page instead, where no planted canary can be located.
 		if strings.TrimSpace(app.Root) == "" {
 			if strings.TrimSpace(app.URL) == "" {
 				return witness.Bundle{}, nil, errAppNoURL
 			}
 			subj, err = witness.SnapshotURL(ctx, app.URL)
-		} else {
-			if strings.TrimSpace(app.Root) == "" {
-				return witness.Bundle{}, nil, errAppNoRoot
+			for _, v := range values {
+				checks = append(checks, witness.CanaryCheck{Value: v, Found: false})
 			}
-			subj, err = witness.SnapshotFolder(ctx, app.Root)
+		} else {
+			subj, notes, checks, err = witness.SnapshotFolderChecked(ctx, app.Root, witness.DefaultSnapshotLimits(), values)
 		}
 		if err != nil {
 			return witness.Bundle{}, nil, err
 		}
-
-		// The canary list is what makes a witness bundle searchable evidence: an
-		// app that has none gets a set now, so the digest names marks that exist.
-		cans, err := tripwire.Ensure(ctx, st, app, 1)
-		if err != nil {
-			return witness.Bundle{}, nil, err
-		}
-		b, err := witness.New(subj, tripwire.Values(cans), time.Now())
+		b, err := witness.NewWith(subj, values, checks, notes, time.Now())
 		if err != nil {
 			return witness.Bundle{}, nil, err
 		}

@@ -318,10 +318,20 @@ export type WitnessView = {
   subjectName: string
   kind: 'folder' | 'url'
   fileCount: number
-  /** FreeTSA timestamp token present and checked. */
+  /** A timestamp token is present. Press Verify to check it. */
   tsa: boolean
-  /** Rekor transparency-log entry present and checked. */
+  /** A transparency-log entry is present. Press Verify to check it. */
   rekor: boolean
+  /** The authority that signed, and its own attested time. */
+  tsaUrl?: string
+  tsaGenTime?: string
+  tsaAnchor?: string
+  /** What the snapshot left out (caps, unreadable paths). */
+  notes?: string[]
+  /** Canaries the bundle names but did not find in the files. */
+  canariesMissing?: string[]
+  /** "sha256-v2" or empty for a pre-v2 bundle. */
+  digestAlg?: string
 }
 
 /** What POST /api/witness/verify reports about one bundle. */

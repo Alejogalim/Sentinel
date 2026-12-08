@@ -65,3 +65,53 @@ func TestDigestIgnoresOrder(t *testing.T) {
 		t.Errorf("digest depends on order: %s != %s", da, db)
 	}
 }
+
+// The displayed date must be part of what the digest covers, or editing it
+// leaves every check passing while the claim changes.
+func TestDigestV2CoversTheDateAndTheClaims(t *testing.T) {
+	subj := Subject{Kind: "folder", Name: "app", Files: []FileHash{{Path: "a.ts", SHA256: "00"}}}
+	checks := []CanaryCheck{{Value: "markV1", File: "a.ts", Line: 3, Found: true}}
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	b, err := NewWith(subj, []string{"markV1"}, checks, []string{"README.md: too large"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.DigestAlg != DigestAlgV2 {
+		t.Fatalf("alg = %q, want %q", b.DigestAlg, DigestAlgV2)
+	}
+	if want, _ := expectedDigest(b); want != b.Digest {
+		t.Fatal("a fresh bundle does not match its own digest")
+	}
+
+	for name, mutate := range map[string]func(*Bundle){
+		"created":      func(x *Bundle) { x.Created = "2025-01-01T00:00:00Z" },
+		"notes":        func(x *Bundle) { x.Notes = nil },
+		"canary check": func(x *Bundle) { x.CanaryChecks[0].Found = false },
+		"canary value": func(x *Bundle) { x.Canaries[0] = "other" },
+		"file hash":    func(x *Bundle) { x.Subject.Files[0].SHA256 = "ff" },
+	} {
+		edited := b
+		edited.Subject = Subject{Kind: b.Subject.Kind, Name: b.Subject.Name, Files: append([]FileHash(nil), b.Subject.Files...)}
+		edited.Canaries = append([]string(nil), b.Canaries...)
+		edited.CanaryChecks = append([]CanaryCheck(nil), b.CanaryChecks...)
+		edited.Notes = append([]string(nil), b.Notes...)
+		mutate(&edited)
+		if got, _ := expectedDigest(edited); got == b.Digest {
+			t.Errorf("editing %s left the digest unchanged", name)
+		}
+	}
+}
+
+// An old bundle has no alg and must keep verifying under the old rule.
+func TestLegacyDigestStillVerifies(t *testing.T) {
+	subj := Subject{Kind: "folder", Name: "app", Files: []FileHash{{Path: "a.ts", SHA256: "00"}}}
+	old, err := Digest(subj, []string{"markV1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Bundle{V: 1, Subject: subj, Canaries: []string{"markV1"}, Created: "2026-01-01T00:00:00Z", Digest: old}
+	res := CheckSubject(b, subj)
+	if !res.Digest {
+		t.Fatalf("legacy bundle did not verify: %+v", res.Problems)
+	}
+}

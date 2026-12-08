@@ -106,11 +106,19 @@ type SessionEvidence struct {
 }
 
 // WitnessRef cites the bundle that proves the marks predate the copy.
+//
+// AttestedTime is the timestamp authority's own time, which is the only date a
+// third party can check; Created is the bundle's claim. CanariesMissing lists
+// marks the bundle names but did not find in the witnessed files, so the pack
+// never repeats a claim the bundle itself could not support.
 type WitnessRef struct {
-	Digest  string `json:"digest"`
-	Created string `json:"created"`
-	TSA     bool   `json:"tsa"`
-	Rekor   bool   `json:"rekor"`
+	Digest          string   `json:"digest"`
+	Created         string   `json:"created"`
+	AttestedTime    string   `json:"attestedTime,omitempty"`
+	TSA             bool     `json:"tsa"`
+	Rekor           bool     `json:"rekor"`
+	CanariesMissing []string `json:"canariesMissing,omitempty"`
+	Notes           int      `json:"notes,omitempty"`
 }
 
 // Signer carries the Ed25519 signature over the manifest digest and the public
@@ -229,6 +237,13 @@ func buildWithDecoded(opts Options, decoded tripwire.Decoded) (Pack, error) {
 			return Pack{}, err
 		}
 		m.Witness = ref
+	}
+	if m.Witness != nil && len(m.Witness.CanariesMissing) > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d canar%s named by the witness bundle were not found in the witnessed files; they are declared, not planted",
+			len(m.Witness.CanariesMissing), plural(len(m.Witness.CanariesMissing), "y", "ies")))
+	}
+	if m.Witness != nil && m.Witness.AttestedTime == "" {
+		warnings = append(warnings, "the witness bundle carries no attested time (no trusted timestamp), so its date is a claim rather than a timestamp")
 	}
 	if len(decoded.Sessions) == 0 && len(decoded.Hits) > 0 {
 		warnings = append(warnings, "canaries were found but no mark or key order names a session; the hit is evidence of copying, not of who")
@@ -373,7 +388,16 @@ func parseBundle(raw []byte) (*WitnessRef, error) {
 	if b.Digest == "" {
 		return nil, errors.New("evidence: stored witness bundle has no digest")
 	}
-	return &WitnessRef{Digest: b.Digest, Created: b.Created, TSA: b.TSA != nil, Rekor: b.Rekor != nil}, nil
+	ref := &WitnessRef{Digest: b.Digest, Created: b.Created, TSA: b.TSA != nil, Rekor: b.Rekor != nil, Notes: len(b.Notes)}
+	if b.TSA != nil && b.TSA.GenTime != "" {
+		ref.AttestedTime = b.TSA.GenTime
+	}
+	for _, c := range b.CanaryChecks {
+		if !c.Found {
+			ref.CanariesMissing = append(ref.CanariesMissing, c.Value)
+		}
+	}
+	return ref, nil
 }
 
 // limitations is constant because it is the honest ceiling of the whole idea,
@@ -424,9 +448,17 @@ func summarize(m Manifest) string {
 	}
 
 	if m.Witness != nil {
-		fmt.Fprintf(&b, "The canary values were witnessed before this suspect was seen:\n  digest %s, created %s", m.Witness.Digest, m.Witness.Created)
+		when := m.Witness.AttestedTime
+		if when == "" {
+			when = m.Witness.Created + " (claimed, not attested)"
+		}
+		fmt.Fprintf(&b, "The canary values were witnessed before this suspect was seen:\n  digest %s, attested %s", m.Witness.Digest, when)
 		if m.Witness.TSA || m.Witness.Rekor {
 			b.WriteString(" (third-party timestamped)")
+		}
+		if len(m.Witness.CanariesMissing) > 0 {
+			fmt.Fprintf(&b, "\n  BUT %d of those marks were not found in the witnessed files: %s",
+				len(m.Witness.CanariesMissing), strings.Join(m.Witness.CanariesMissing, ", "))
 		}
 		b.WriteString("\n\n")
 	} else {
@@ -481,4 +513,13 @@ func mustJSON(v any) []byte {
 		return []byte("{}")
 	}
 	return append(b, '\n')
+}
+
+// plural is the smallest English helper in the codebase, kept here so the
+// warning reads like a sentence.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

@@ -22,17 +22,22 @@ import (
 
 // fixtureBundle is deterministic, so the digest in freetsaFixtureDigest can be
 // recomputed by anyone from the constants below, with no filesystem involved.
+// fixtureBundle is the bundle the pasted FreeTSA token was stamped over. It is
+// built with the legacy digest rule on purpose: the fixture predates the v2
+// rule, and this test is about the imprint, not about which fields are covered.
 func fixtureBundle(t *testing.T) Bundle {
 	t.Helper()
-	b, err := New(
-		Subject{
-			Kind:  "folder",
-			Name:  "witness-fixture",
-			Files: []FileHash{{Path: "app.ts", SHA256: strings.Repeat("a", 64)}},
-		},
-		[]string{"resolveTenantLedgerAliasV7"},
-		testTime(),
-	)
+	subj := Subject{
+		Kind:  "folder",
+		Name:  "witness-fixture",
+		Files: []FileHash{{Path: "app.ts", SHA256: strings.Repeat("a", 64)}},
+	}
+	canaries := []string{"resolveTenantLedgerAliasV7"}
+	legacy, err := Digest(subj, canaries)
+	if err != nil {
+		t.Fatalf("fixture digest: %v", err)
+	}
+	b := Bundle{V: 1, Subject: subj, Canaries: canaries, Created: testTime().UTC().Format(time.RFC3339), Digest: legacy}
 	if err != nil {
 		t.Fatalf("fixture bundle: %v", err)
 	}

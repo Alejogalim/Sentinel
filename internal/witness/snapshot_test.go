@@ -260,3 +260,65 @@ func hasNote(notes []string, substr string) bool {
 	}
 	return false
 }
+
+// A named canary is not evidence until the walk finds it. The bundle records
+// where it sits, and says plainly when it is not there at all.
+func TestSnapshotRecordsWhereCanariesWereFound(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "src/app.ts"), "// resolveTenantLedgerAliasV7 lives here\n")
+	writeFile(t, filepath.Join(root, "src/other.ts"), "export const x = 1\n")
+
+	subj, _, checks, err := SnapshotFolderChecked(context.Background(), root, DefaultSnapshotLimits(),
+		[]string{"resolveTenantLedgerAliasV7", "neverPlantedV2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subj.Files) != 2 {
+		t.Fatalf("files = %d, want 2", len(subj.Files))
+	}
+	found := map[string]CanaryCheck{}
+	for _, c := range checks {
+		found[c.Value] = c
+	}
+	got := found["resolveTenantLedgerAliasV7"]
+	if !got.Found || got.File != "src/app.ts" || got.Line != 1 {
+		t.Fatalf("planted canary = %+v, want src/app.ts:1", got)
+	}
+	if missing := found["neverPlantedV2"]; missing.Found {
+		t.Fatalf("absent canary reported as found: %+v", missing)
+	}
+}
+
+// A symlinked root used to walk to nothing: WalkDir does not follow the root
+// link, so the callback saw neither dir nor file and the bundle was an empty
+// tree with a perfectly valid digest.
+func TestSnapshotFollowsASymlinkedRoot(t *testing.T) {
+	real := t.TempDir()
+	writeFile(t, filepath.Join(real, "src/app.ts"), "export const a = 1\n")
+	link := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	subj, _, _, err := SnapshotFolderChecked(context.Background(), link, DefaultSnapshotLimits(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subj.Files) != 1 || subj.Files[0].Path != "src/app.ts" {
+		t.Fatalf("files = %+v, want the one file behind the link", subj.Files)
+	}
+}
+
+// What the walk left out must reach the caller: a partial fingerprint that does
+// not say it is partial is the worst kind of evidence.
+func TestSnapshotReportsOversizeNotes(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "big.bin"), strings.Repeat("x", 64))
+	_, notes, _, err := SnapshotFolderChecked(context.Background(), root, SnapshotLimits{MaxFileBytes: 32}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(notes, "\n")
+	if !strings.Contains(joined, "big.bin") || !strings.Contains(joined, "not witnessed") {
+		t.Fatalf("notes = %v, want the oversized file named", notes)
+	}
+}

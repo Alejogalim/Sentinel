@@ -370,16 +370,44 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
                           <span aria-hidden> · </span>
                           {b.fileCount} {b.fileCount === 1 ? 'file' : 'files'}
                         </p>
+                        {/* The attested time is the only date a third party can
+                            check; the date above is the bundle's own claim. */}
+                        {b.tsaGenTime && (
+                          <p className="mt-0.5 text-[11px] text-ash">
+                            Attested by {authorityOf(b)} at{' '}
+                            <time dateTime={b.tsaGenTime}>{stamp(b.tsaGenTime)}</time>
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge tone={b.tsa ? 'verdigris' : 'ash'}>
-                          FreeTSA {b.tsa ? 'signed' : 'pending'}
+                          {authorityOf(b)} {b.tsa ? 'recorded' : 'pending'}
                         </Badge>
                         <Badge tone={b.rekor ? 'verdigris' : 'ash'}>
                           Rekor {b.rekor ? 'logged' : 'pending'}
                         </Badge>
                       </div>
                     </div>
+
+                    {(b.canariesMissing?.length ?? 0) > 0 && (
+                      <p className="mt-3 rounded border border-ember/40 px-3 py-2 text-[11px] leading-snug text-ember">
+                        {b.canariesMissing!.length} canary {b.canariesMissing!.length === 1 ? 'mark is' : 'marks are'} named
+                        but were not found in the witnessed files: {b.canariesMissing!.join(', ')}. They are
+                        declared, not planted, so they do not prove the code carried them.
+                      </p>
+                    )}
+                    {(b.notes?.length ?? 0) > 0 && (
+                      <details className="mt-3 rounded border border-seam px-3 py-2 text-[11px] text-ash">
+                        <summary className="cursor-pointer text-ivory">
+                          Partial snapshot · {b.notes!.length} {b.notes!.length === 1 ? 'thing' : 'things'} left out
+                        </summary>
+                        <ul className="mt-1 list-disc pl-4">
+                          {b.notes!.map((n) => (
+                            <li key={n}>{n}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
 
                     <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-seam bg-void/60 px-3 py-2">
                       <span className="text-[10px] uppercase tracking-widest text-ash">
@@ -410,7 +438,7 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
                         {failed
                           ? 'Verification did not pass — see below'
                           : verified
-                            ? 'Verified · FreeTSA + Rekor recorded'
+                            ? `Verified · ${authorityOf(b)} + Rekor recorded`
                             : `${missing.join(' and ')} pending`}
                       </p>
                       <div className="flex flex-wrap items-center gap-2">
@@ -803,4 +831,16 @@ function BundleDialog({
       </DialogContent>
     </Dialog>
   )
+}
+
+/** The authority's host, so the badge never says "FreeTSA" for a DigiCert token. */
+function authorityOf(b: WitnessView): string {
+  const url = b.tsaUrl ?? ''
+  if (!url) return 'timestamp authority'
+  try {
+    const host = new URL(url).host
+    return host === 'freetsa.org' ? 'FreeTSA' : host
+  } catch {
+    return url
+  }
 }

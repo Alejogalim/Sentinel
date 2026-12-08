@@ -86,12 +86,23 @@ func Stamp(ctx context.Context, b Bundle) (TSA, error) {
 	var failures []string
 	for _, endpoint := range tsaURLs() {
 		tsa, err := stampAt(ctx, endpoint, b)
-		if err == nil {
-			return tsa, nil
+		if err != nil {
+			failures = append(failures, err.Error())
+			continue
 		}
-		failures = append(failures, err.Error())
+		// A token is evidence only if its signing chain can be checked. Verifying
+		// here is what stops the product storing a timestamp that its own verifier
+		// will call untrusted months later — which is exactly what a DigiCert token
+		// did on macOS before the root-store fix.
+		trial := b
+		trial.TSA = &tsa
+		if ok, problems := VerifyTSA(trial); !ok {
+			failures = append(failures, endpoint+": token did not verify: "+strings.Join(problems, "; "))
+			continue
+		}
+		return tsa, nil
 	}
-	return TSA{}, fmt.Errorf("stamp: no authority granted a timestamp: %s", strings.Join(failures, "; "))
+	return TSA{}, fmt.Errorf("stamp: no authority granted a verifiable timestamp: %s", strings.Join(failures, "; "))
 }
 
 // stampAt asks one authority for a token. It makes a single attempt: moving on
@@ -142,7 +153,16 @@ func stampAt(ctx context.Context, endpoint string, b Bundle) (TSA, error) {
 	if want := imprint(b.Digest); !bytes.Equal(ts.HashedMessage, want) {
 		return TSA{}, fmt.Errorf("%s: answered for a different digest", endpoint)
 	}
-	return TSA{URL: endpoint, Token: base64.StdEncoding.EncodeToString(der)}, nil
+	anchor := "system-roots"
+	if isFreeTSA(endpoint) {
+		anchor = "freetsa-embedded"
+	}
+	return TSA{
+		URL:     endpoint,
+		Token:   base64.StdEncoding.EncodeToString(der),
+		GenTime: ts.Time.UTC().Format(time.RFC3339),
+		Anchor:  anchor,
+	}, nil
 }
 
 // VerifyTSA checks a bundle's RFC 3161 token without touching the network. A
@@ -218,9 +238,9 @@ func verifyPublicTSA(der []byte, at time.Time, endpoint string) error {
 	if len(p7.Certificates) == 0 {
 		return fmt.Errorf("timestamp token carries no signing certificate (%s was asked to include one)", host)
 	}
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		return fmt.Errorf("no system certificate store to check a %s timestamp against: %w", host, err)
+	roots, why := systemRoots()
+	if roots == nil {
+		return fmt.Errorf("no certificate roots to check a %s timestamp against: %s", host, why)
 	}
 	inter := x509.NewCertPool()
 	for _, c := range p7.Certificates {
@@ -233,6 +253,9 @@ func verifyPublicTSA(der []byte, at time.Time, endpoint string) error {
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
 	})
 	if err != nil {
+		if why != "" {
+			return fmt.Errorf("timestamp is not signed by a trusted timestamp authority: %w (%s)", err, why)
+		}
 		return fmt.Errorf("timestamp is not signed by a trusted timestamp authority: %w", err)
 	}
 	return nil

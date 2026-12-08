@@ -1,6 +1,7 @@
 package witness
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -58,7 +59,7 @@ func (l SnapshotLimits) withDefaults() SnapshotLimits {
 // root and slash-separated, so the bundle never carries a machine-specific
 // absolute path and the same tree on two machines gives the same digest.
 func SnapshotFolder(ctx context.Context, root string) (Subject, error) {
-	subj, _, err := SnapshotFolderWith(ctx, root, DefaultSnapshotLimits())
+	subj, _, _, err := SnapshotFolderChecked(ctx, root, DefaultSnapshotLimits(), nil)
 	return subj, err
 }
 
@@ -67,21 +68,36 @@ func SnapshotFolder(ctx context.Context, root string) (Subject, error) {
 // are deliberately not part of the Subject, because a digest must only cover
 // what was actually witnessed.
 func SnapshotFolderWith(ctx context.Context, root string, lim SnapshotLimits) (Subject, []string, error) {
+	subj, notes, _, err := SnapshotFolderChecked(ctx, root, lim, nil)
+	return subj, notes, err
+}
+
+// SnapshotFolderChecked is SnapshotFolderWith plus the canaries the caller wants
+// located in the tree. A canary that is merely named is not evidence; the bundle
+// records where each one was actually found, and says plainly when one was not.
+func SnapshotFolderChecked(ctx context.Context, root string, lim SnapshotLimits, canaries []string) (Subject, []string, []CanaryCheck, error) {
 	lim = lim.withDefaults()
 	abs, err := filepath.Abs(root)
 	if err != nil {
-		return Subject{}, nil, fmt.Errorf("snapshot %s: %w", root, err)
+		return Subject{}, nil, nil, fmt.Errorf("snapshot %s: %w", root, err)
+	}
+	// Resolve a symlinked root before walking: WalkDir does not follow the root
+	// link, so the callback saw a non-dir non-file and the bundle came out with
+	// zero files and a "valid" digest of an empty tree.
+	if real, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+		abs = real
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return Subject{}, nil, fmt.Errorf("snapshot %s: %w", root, err)
+		return Subject{}, nil, nil, fmt.Errorf("snapshot %s: %w", root, err)
 	}
 	if !info.IsDir() {
-		return Subject{}, nil, fmt.Errorf("snapshot %s: not a folder", root)
+		return Subject{}, nil, nil, fmt.Errorf("snapshot %s: not a folder", root)
 	}
 
 	subj := Subject{Kind: "folder", Name: filepath.Base(abs), Files: []FileHash{}}
 	var notes []string
+	var checks []CanaryCheck
 	// Only the repo's own .gitignore is honoured, exactly like dragnet: nested
 	// ignore files would make the witness depend on whatever .gitignore a
 	// dependency happened to ship.
@@ -133,22 +149,38 @@ func SnapshotFolderWith(ctx context.Context, root string, lim SnapshotLimits) (S
 				rel, float64(fi.Size())/(1<<20), float64(lim.MaxFileBytes)/(1<<20)))
 			return nil
 		}
-		sum, err := hashFile(p)
+		sum, body, err := hashFileBytes(p)
 		if err != nil {
 			notes = append(notes, rel+": "+err.Error()+", not witnessed")
 			return nil
+		}
+		if len(canaries) > 0 {
+			checks = locate(body, rel, canaries, checks)
 		}
 		subj.Files = append(subj.Files, FileHash{Path: rel, SHA256: sum})
 		return nil
 	})
 	if err != nil {
-		return Subject{}, notes, fmt.Errorf("snapshot %s: %w", root, err)
+		return Subject{}, notes, nil, fmt.Errorf("snapshot %s: %w", root, err)
 	}
+
+	// A canary that never turned up is still reported, as not found: the bundle
+	// must not imply a mark is planted because it was named.
+	found := map[string]bool{}
+	for _, c := range checks {
+		found[c.Value] = true
+	}
+	for _, v := range canaries {
+		if !found[v] {
+			checks = append(checks, CanaryCheck{Value: v, Found: false})
+		}
+	}
+	sort.Slice(checks, func(i, j int) bool { return checks[i].Value < checks[j].Value })
 
 	// The digest sorts its own copy, but a stable Subject also makes the JSON on
 	// disk diffable and keeps CheckSubject's Changed list in path order.
 	sort.Slice(subj.Files, func(i, j int) bool { return subj.Files[i].Path < subj.Files[j].Path })
-	return subj, notes, nil
+	return subj, notes, checks, nil
 }
 
 // SnapshotURL witnesses one page: the HTML bytes are hashed as path "/", and
@@ -322,4 +354,49 @@ func gitignore(root string) func(string) bool {
 		}
 		return false
 	}
+}
+
+// locate appends the first occurrence of each canary in body, if any. One
+// occurrence per canary per file is enough: the question is "is it here", and a
+// second sighting in the same file adds nothing a reader can act on.
+func locate(body []byte, rel string, canaries []string, checks []CanaryCheck) []CanaryCheck {
+	for _, v := range canaries {
+		if v == "" || alreadyLocated(checks, v) {
+			continue
+		}
+		if at := bytes.Index(body, []byte(v)); at >= 0 {
+			checks = append(checks, CanaryCheck{
+				Value: v,
+				File:  rel,
+				Line:  1 + bytes.Count(body[:at], []byte{'\n'}),
+				Found: true,
+			})
+		}
+	}
+	return checks
+}
+
+func alreadyLocated(checks []CanaryCheck, value string) bool {
+	for _, c := range checks {
+		if c.Value == value && c.Found {
+			return true
+		}
+	}
+	return false
+}
+
+// hashFileBytes is hashFile with the bytes returned, so the walk can look for
+// canaries without reading every file twice.
+func hashFileBytes(p string) (string, []byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	var buf bytes.Buffer
+	if _, err := io.Copy(io.MultiWriter(h, &buf), f); err != nil {
+		return "", nil, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), buf.Bytes(), nil
 }
