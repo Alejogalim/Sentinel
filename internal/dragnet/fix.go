@@ -247,9 +247,16 @@ func fixFile(root, rel string) (string, error) {
 	if back, err := filepath.Rel(root, full); err != nil || back == ".." || strings.HasPrefix(back, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("fix: refusing path %q outside the scanned root", rel)
 	}
-	// A symlinked file inside the tree must not lead out of it.
+	// A symlinked file inside the tree must not lead out of it. Both sides are
+	// resolved before the comparison: on macOS a temp or project path under /var
+	// is a symlink to /private/var, so a resolved file path never shares a prefix
+	// with an unresolved root and every patch would be refused.
+	resolvedRoot := root
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		resolvedRoot = r
+	}
 	if real, err := filepath.EvalSymlinks(full); err == nil {
-		if back, err := filepath.Rel(root, real); err != nil || back == ".." || strings.HasPrefix(back, ".."+string(filepath.Separator)) {
+		if back, err := filepath.Rel(resolvedRoot, real); err != nil || back == ".." || strings.HasPrefix(back, ".."+string(filepath.Separator)) {
 			return "", fmt.Errorf("fix: refusing %q: it resolves outside the scanned root", rel)
 		}
 	}
