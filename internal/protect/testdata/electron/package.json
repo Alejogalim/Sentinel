@@ -1,0 +1,8 @@
+{
+  "name": "desktop-app",
+  "private": true,
+  "main": "electron/main.js",
+  "dependencies": {
+    "electron": "^33.0.0"
+  }
+}

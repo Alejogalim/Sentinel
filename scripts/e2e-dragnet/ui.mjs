@@ -22,8 +22,10 @@ const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3 }
 const DISMISS_REASON = 'Kept on purpose, reviewed' // exactly 25 chars
 const SCAN_MS = 90000 // a scan walks a whole fixture folder; every other wait is 15 s
 const TOAST_MS = 30000 // fix-all and agent-driven toasts follow real work, not a click
-// 404s the SPA legitimately gets before the first scan, plus the favicon.
-const NOT_FOUND_OK = new Set(['/api/dragnet/report', '/api/dragnet/history', '/favicon.ico'])
+// 404s the SPA legitimately gets before the first scan, plus the favicon. The plan
+// route is here for a core that predates Fortify: the panel then renders nothing,
+// and step 11 is what fails loudly if that core is the one under test.
+const NOT_FOUND_OK = new Set(['/api/dragnet/report', '/api/dragnet/history', '/api/fortify/plan', '/favicon.ico'])
 
 const ids = {} // app name -> id
 const pageErrors = []
@@ -734,8 +736,87 @@ await step('10. Remove Leaky: cancel keeps it, confirm removes it', async () => 
   check('Dragnet selection is not the removed app', !(await sel.innerText()).includes('Leaky'))
 })
 
-// ---------------------------------------------------------------- 11. Final: errors and requests
-section('11. Final: page errors, console errors, failed or error requests')
+// ---------------------------------------------------------------- 11. Fortify protections
+await step('11. Protections: three rows, honest-file preview, apply on a branch', async () => {
+  await pickApp('Tradequote')
+  const region = page.getByRole('region', { name: 'Protections' })
+  const shown = await until(() => visible(region), 20000)
+  check('Dragnet shows a "Protections" region', !!shown)
+  if (!shown) return
+
+  // The panel paints its heading first and the rows once the core answers the plan.
+  const rowList = region.getByRole('list', { name: 'Protections', exact: true })
+  const rows = rowList.locator(':scope > li')
+  const listed = await until(async () => (await rows.count()) === 3, 30000)
+  check('Protections lists the three protections', !!listed, `rows=${await rows.count()}`)
+  const text = await region.innerText()
+  for (const title of ['Tripwire marks', 'Tell agents the rules', 'Set a robots trap']) {
+    check(`Protections has a "${title}" row`, text.includes(title), text.slice(0, 200))
+  }
+  check('Protections says it is not scored', /Not scored\./.test(text), text.slice(0, 120))
+  check('Protections names the detected stack', /·/.test(text), text.split('\n').find((l) => l.includes('·')) ?? 'no profile line')
+  // The findings list reloads on the app switch, as it always has; wait for it before comparing.
+  const findingsKept = await until(async () => (await rowsText()).length > 0, 20000)
+  check('Protections leaves the findings list alone', !!findingsKept, (await rowsText()).slice(0, 200))
+  const chips = await rows.allInnerTexts()
+  check(
+    'every row carries a status chip with text',
+    chips.every((t) => /Missing|Applied|Partly done|Yours|Not for this app|Agent can do it/.test(t)),
+    chips.join(' | '),
+  )
+
+  // The plan decides what this fixture's profile allows; the rows must match it either way.
+  const planRes = await api('GET', `/api/fortify/plan?appId=${ids.Tradequote}`)
+  const planIds = (planRes.json?.items ?? []).map((i) => i.id)
+  eq('plan has the three item ids, in order', 'T-canaries,M-honest,M-trap', planIds.join(','))
+  const honestItem = (planRes.json?.items ?? []).find((i) => i.id === 'M-honest') ?? {}
+  const honest = rows.filter({ hasText: 'Tell agents the rules' }).first()
+  const before = await honest.innerText()
+
+  if (honestItem.status === 'not_applicable') {
+    check('"Not for this app" row spells out the reason', String(honestItem.detail ?? '').trim().length > 10, String(honestItem.detail ?? ''))
+    const said = String(honestItem.detail ?? '').trim()
+    check('the row shows that reason on screen', said === '' || before.includes(said), before.slice(0, 240))
+    return
+  }
+
+  const previewBtn = honest.getByRole('button', { name: /^Preview/ })
+  check('"Tell agents the rules" offers a Preview', (await previewBtn.count()) > 0, before.slice(0, 200))
+  if ((await previewBtn.count()) === 0) return
+  await previewBtn.click()
+  const dlg = page.getByRole('dialog')
+  await dlg.waitFor({ state: 'visible' })
+  check('preview diff mentions robots.txt', !!(await until(async () => (await dlg.innerText()).includes('robots.txt'), 15000)), (await dlg.innerText()).slice(0, 300))
+  // While the modal is open Radix hides the page from the ARIA tree, so the row is
+  // read once the dialog has closed: a preview alone must leave it unchanged.
+
+  const gitTry = (...args) => {
+    try {
+      return git(ctx.fixtures.tradequote, ...args)
+    } catch (e) {
+      return `(git failed: ${String(e?.message ?? e).split('\n')[0]})`
+    }
+  }
+  const prevBranch = gitTry('rev-parse', '--abbrev-ref', 'HEAD')
+  await dlg.getByRole('button', { name: 'Apply on a branch', exact: true }).click()
+  check('apply closes the preview', !!(await until(async () => !(await visible(dlg)), 60000)))
+  check('preview and apply wrote only the plan: the row is still the honest-files row', (await until(async () => (await honest.innerText()).includes('Tell agents the rules'), 20000)), before.slice(0, 120))
+  const line = await until(async () => {
+    const m = /Applied \d+ protection[^\n]*/.exec(await region.innerText())
+    return m ? m[0] : false
+  }, 60000)
+  check('result line says what was applied', !!line, (await region.innerText()).slice(-300))
+  const branch = gitTry('rev-parse', '--abbrev-ref', 'HEAD')
+  check('apply made a sentinel/fortify branch', /^sentinel\/fortify-/.test(branch) && branch !== prevBranch, `before=${prevBranch} after=${branch}`)
+  check('result line names that branch', !!line && line.includes(branch), `${line} / ${branch}`)
+  check('"Tell agents the rules" chip reads Applied', !!(await until(async () => /Applied/.test(await honest.innerText()), 20000)), (await honest.innerText().catch(() => '')).slice(0, 200))
+  const touched = gitTry('diff', '--name-only', `${prevBranch}..${branch}`).split('\n')
+  check('the branch writes robots.txt', touched.some((f) => f.endsWith('robots.txt')), touched.join(', '))
+  await shot('11-protections')
+})
+
+// ---------------------------------------------------------------- 12. Final: errors and requests
+section('12. Final: page errors, console errors, failed or error requests')
 check('no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 check('no console errors (whitelisted 404s and expected rejections excluded)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
 check('no failed or 4xx/5xx requests (whitelisted ones excluded)', badRequests.length === 0, badRequests.slice(0, 5).join(' | '))

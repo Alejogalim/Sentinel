@@ -10,18 +10,25 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/dragnet"
+	"github.com/Alejogalim/sentinel/internal/protect"
 )
 
 // Schema names this plan format. Additions are allowed; removals bump the version.
 const Schema = "sentinel.fixplan/v1"
 
 // Plan is one ordered fix list for one app.
+//
+// Protections is additive and out of the fix list on purpose: Fortify's items are
+// not findings. They carry no severity, take no priority, are never counted in
+// Exposure, and are not cut by maxItems — an agent working them needs the whole
+// set, not the worst ten. The schema stays v1 because nothing was removed.
 type Plan struct {
-	Schema      string    `json:"schema"`
-	AppID       int64     `json:"appId"`
-	Target      string    `json:"target"`
-	GeneratedAt time.Time `json:"generatedAt"`
-	Items       []Item    `json:"items"`
+	Schema      string         `json:"schema"`
+	AppID       int64          `json:"appId"`
+	Target      string         `json:"target"`
+	GeneratedAt time.Time      `json:"generatedAt"`
+	Items       []Item         `json:"items"`
+	Protections []protect.Item `json:"protections"`
 }
 
 // Item is one fix: one leak or weakness, with where it is and how to prove it closed.
@@ -257,12 +264,16 @@ func Build(appID int64, target string, items []Item, maxItems int, now time.Time
 		sorted[i].Priority = i + 1
 		sorted[i].Status = "open"
 	}
+	if sorted == nil {
+		sorted = []Item{}
+	}
 	return Plan{
 		Schema:      Schema,
 		AppID:       appID,
 		Target:      target,
 		GeneratedAt: now,
 		Items:       sorted,
+		Protections: []protect.Item{},
 	}
 }
 

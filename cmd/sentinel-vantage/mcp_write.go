@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +16,10 @@ import (
 
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/fixplan"
+	"github.com/Alejogalim/sentinel/internal/maze"
 	"github.com/Alejogalim/sentinel/internal/mcp"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
+	"github.com/Alejogalim/sentinel/internal/protect"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
@@ -357,8 +360,10 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 		verdict, detail, err = e.verifyCanaries(ctx, app)
 	case a.ItemID == itemPerimeter:
 		verdict, detail, err = verifyPerimeter(app, a.Upstream)
+	case a.ItemID == itemHonest, a.ItemID == itemTrap:
+		verdict, detail, err = e.verifyProtection(ctx, app, a.ItemID)
 	default:
-		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team), or are H-build, T-canaries or P-perimeter"}
+		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team), or are H-build, T-canaries, P-perimeter, M-honest or M-trap"}
 	}
 	if err != nil {
 		return nil, err
@@ -676,6 +681,10 @@ const (
 	itemHardenBuild = "H-build"
 	itemCanaries    = "T-canaries"
 	itemPerimeter   = "P-perimeter"
+	// Fortify's two protections. T-canaries is shared with plant_canaries above,
+	// so one id names one item wherever it is shown.
+	itemHonest = protect.ItemHonest
+	itemTrap   = protect.ItemTrap
 )
 
 // resolvedItem is one fix the fix tools can preview, check and apply, whatever
@@ -704,8 +713,10 @@ func (e *mcpEnv) resolveItem(ctx context.Context, app store.App, itemID, upstrea
 		return e.resolveCanaries(ctx, app)
 	case itemID == itemPerimeter:
 		return e.resolvePerimeter(ctx, app, upstream)
+	case itemID == itemHonest, itemID == itemTrap:
+		return e.resolveProtection(ctx, app, itemID)
 	}
-	return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "only Dragnet items (D-), H-build and T-canaries have an automatic fix; a Red Team item is fixed by hand and checked with verify_fix"}
+	return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "only Dragnet items (D-), H-build, T-canaries, M-honest and M-trap have an automatic fix; a Red Team item is fixed by hand and checked with verify_fix"}
 }
 
 // resolveDragnet is the D- item: the stored finding and the fix Suggest builds for it.
@@ -976,6 +987,156 @@ func verifyPerimeter(app store.App, upstream string) (string, string, error) {
 	return "closed", perimeterRel + " loads and fronts " + upstream, nil
 }
 
+// protectionInputs is the pair every Fortify answer is built from: the app as the
+// planner sees it, and the settings the plan is personalised with.
+func (e *mcpEnv) protectionInputs(ctx context.Context, app store.App) (protect.App, protect.Settings, error) {
+	row, _, err := e.st.FortifySettings(ctx, app.ID)
+	if err != nil {
+		return protect.App{}, protect.Settings{}, err
+	}
+	papp := protect.App{ID: app.ID, Name: app.Name, Root: app.Root, URL: app.URL, Kind: "url"}
+	if strings.TrimSpace(app.Root) != "" {
+		papp.Kind = "folder"
+	}
+	return papp, protect.Settings{
+		CanonicalURL: row.CanonicalURL,
+		Contact:      row.Contact,
+		License:      row.License,
+		TrapPrefix:   row.TrapPrefix,
+	}, nil
+}
+
+// resolveProtection is M-honest or M-trap: the patch protect builds from the tree
+// as it is now, made reviewable and applicable with the same shape every other
+// fix tool answers.
+//
+// Applying M-trap writes code only. The trap's content is signed content, and
+// publishing it is a human action in the Vantage screen: an agent that wrote its
+// own decoys would be putting words on the owner's server that no person read.
+func (e *mcpEnv) resolveProtection(ctx context.Context, app store.App, itemID string) (resolvedItem, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return resolvedItem{}, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is no source to patch"}
+	}
+	papp, settings, err := e.protectionInputs(ctx, app)
+	if err != nil {
+		return resolvedItem{}, err
+	}
+	cans, err := tripwire.List(ctx, e.st, app.ID)
+	if err != nil {
+		return resolvedItem{}, err
+	}
+	// The trap middleware embeds the install's public key, so a preview of M-trap
+	// needs one; generating it here is a step toward writing, and the key lives
+	// beside the database rather than in the app's folder.
+	pub := e.protectPublicOrCreate()
+	// The prefix the middleware embeds is generated once and saved, the same way
+	// the plan route resolves it, so the MCP tool and the screen never disagree.
+	if settings.TrapPrefix == "" {
+		plan, perr := protect.BuildPlan(ctx, papp, settings, cans, pub, nil)
+		if perr != nil {
+			return resolvedItem{}, perr
+		}
+		settings.TrapPrefix = plan.Trap.Prefix
+		row, _, rerr := e.st.FortifySettings(ctx, app.ID)
+		if rerr != nil {
+			return resolvedItem{}, rerr
+		}
+		row.TrapPrefix = settings.TrapPrefix
+		if rerr := e.st.SaveFortifySettings(ctx, app.ID, row); rerr != nil {
+			return resolvedItem{}, rerr
+		}
+	}
+
+	fx, err := protect.PatchFor(papp, settings, itemID, cans, pub)
+	switch {
+	case errors.Is(err, protect.ErrApplied):
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "this protection is already applied to this app: nothing to write; call verify_fix"}
+	case errors.Is(err, protect.ErrNotApplicable):
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "this protection does not apply to this app"}
+	case errors.Is(err, protect.ErrAgentOnly):
+		return resolvedItem{}, &mcp.ToolError{Code: "no_autofix", Message: "Sentinel has no generator for this stack; get_fix_plan's protections carry the spec for a coding agent"}
+	case err != nil:
+		return resolvedItem{}, err
+	}
+
+	files := fx.Files
+	if files == nil {
+		files = []string{}
+	}
+	return resolvedItem{
+		Kind:  fx.Kind,
+		Diff:  fx.Diff,
+		Files: files,
+		SelfCheck: func(ctx context.Context) (any, error) {
+			// The proof a protection gives is not a scratch-copy scan: it is
+			// whether the patch would still write something after itself. A
+			// scratch copy answers that for the code; the trap's published
+			// content is checked by verify_fix, once a person publishes it.
+			dir, cleanup, err := dragnet.CopyTree(app.Root)
+			if err != nil {
+				return nil, err
+			}
+			defer cleanup()
+			if err := dragnet.Apply(dir, fx); err != nil {
+				return nil, err
+			}
+			scratch := papp
+			scratch.Root = dir
+			_, perr := protect.PatchFor(scratch, settings, itemID, cans, pub)
+			return map[string]any{
+				"closed":     errors.Is(perr, protect.ErrApplied),
+				"writesCode": true,
+			}, nil
+		},
+		Apply: func(ctx context.Context, branch bool) (string, string, error) {
+			if branch {
+				return dragnet.ApplyOnBranch(app.Root, fx)
+			}
+			return "", "", dragnet.Apply(app.Root, fx)
+		},
+	}, nil
+}
+
+// verifyProtection asks protect whether one protection is closed, using the app
+// as it is on disk. M-trap stays open until its content is published and its
+// signature verifies: the code alone serves nothing.
+func (e *mcpEnv) verifyProtection(ctx context.Context, app store.App, itemID string) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is no source to check"}
+	}
+	papp, settings, err := e.protectionInputs(ctx, app)
+	if err != nil {
+		return "", "", err
+	}
+	verdict, detail := protect.Verify(papp, settings, itemID, e.protectPublic())
+	return verdict, detail, nil
+}
+
+// protectPublic is the install's Maze public key, which the trap middleware
+// embeds and every trap verification needs. A key is not created here: reading
+// whether a protection is in place must not write to the user's home.
+func (e *mcpEnv) protectPublic() ed25519.PublicKey {
+	if _, err := os.Stat(maze.KeyPath()); err != nil {
+		return nil
+	}
+	key, err := maze.LoadOrCreateKey()
+	if err != nil {
+		return nil
+	}
+	return key.Public().(ed25519.PublicKey)
+}
+
+// protectPublicOrCreate is protectPublic for a call that is about to build a
+// patch: without a key the generated middleware could never serve its content,
+// so the first preview makes one.
+func (e *mcpEnv) protectPublicOrCreate() ed25519.PublicKey {
+	key, err := maze.LoadOrCreateKey()
+	if err != nil {
+		return nil
+	}
+	return key.Public().(ed25519.PublicKey)
+}
+
 // fileExists reports whether p names an existing regular file.
 func fileExists(p string) bool {
 	if p == "" {
@@ -1112,7 +1273,7 @@ type auditLine struct {
 }
 
 var (
-	auditItemRe = regexp.MustCompile(`^(?:[DR]-[0-9a-f]{12}|H-build|T-canaries|P-perimeter)$`)
+	auditItemRe = regexp.MustCompile(`^(?:[DR]-[0-9a-f]{12}|H-build|T-canaries|P-perimeter|M-honest|M-trap)$`)
 	auditHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 

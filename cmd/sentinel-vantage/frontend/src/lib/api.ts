@@ -307,6 +307,109 @@ export type PendingRotation = {
 /** What GET /api/dragnet/rotations reports. Attested secrets are not listed. */
 export type RotationsResult = { pending: PendingRotation[] }
 
+/** What internal/protect.Detect reports about an app's stack. */
+export type FortifyProfile = {
+  framework: 'vite' | 'next' | 'cra' | 'astro' | 'sveltekit' | 'static' | 'go' | 'node' | 'unknown'
+  /** "" for a web app, else the desktop shell that wraps it. */
+  desktop: '' | 'electron' | 'tauri' | 'wails'
+  /** Root-relative public dir served at "/", "" when none; "." is the repo root. */
+  webRoot: string
+  server: 'go-mux' | 'express' | ''
+  /** Root-relative file holding the mux or the express app; "" when none. */
+  serverFile: string
+  deploy: 'vercel' | 'netlify' | 'fly' | 'docker' | ''
+  notes: string[]
+}
+
+/**
+ * missing = Sentinel can write it · applied = in place · partial = part of it is ·
+ * present = the user's own file, left alone · not_applicable = no reason to ·
+ * agent_only = no generator for this stack, a coding agent can do it.
+ */
+export type ProtectionStatus =
+  | 'missing'
+  | 'applied'
+  | 'partial'
+  | 'present'
+  | 'not_applicable'
+  | 'agent_only'
+
+/** One protection the plan offers. Not a finding: never scored, never in the report. */
+export type ProtectionItem = {
+  /** "T-canaries" | "M-honest" | "M-trap". */
+  id: string
+  title: string
+  /** One plain sentence: why this is worth doing. */
+  why: string
+  status: ProtectionStatus
+  /** The reason for the status, or what is left to do. */
+  detail: string
+  /** Files the patch writes, root-relative. */
+  files: string[]
+  /** True when Sentinel can write it itself. */
+  autofix: boolean
+}
+
+/** The app's trap content: the prefix, and whether signed content is shipped. */
+export type FortifyTrap = {
+  prefix: string
+  published: boolean
+  decoys: number
+  /** The date in trap.json; "" before the first publish. */
+  rotation: string
+  /** .sentinel/ is git-ignored (false when the folder is not a git repo). */
+  ignored: boolean
+}
+
+/** The knobs behind the honest files. Empty strings fall back to the core's defaults. */
+export type FortifySettings = {
+  canonicalUrl: string
+  contact: string
+  license: string
+  /** Stable, generated once by the core; the trap's URL stem. */
+  trapPrefix: string
+}
+
+/** What GET /api/fortify/plan answers: the profile, the three items, the trap, the settings. */
+export type FortifyPlan = {
+  profile: FortifyProfile
+  items: ProtectionItem[]
+  trap: FortifyTrap
+  settings: FortifySettings
+}
+
+/** What POST /api/fortify/preview answers: the patch, its hash, and the trap's decoys. */
+export type FortifyPreview = {
+  id: string
+  diff: string
+  files: string[]
+  /** Sent back with an apply so a patch built from a stale tree is refused. */
+  hash: string
+  /** Present for M-trap: the decoy routes the content serves. */
+  decoys?: MazeDecoy[]
+}
+
+/** What POST /api/fortify/apply reports: what was written, what was skipped, and the new plan. */
+export type FortifyApplyResult = {
+  applied: { id: string; title: string; files: string[] }[]
+  skipped: { id: string; reason: string }[]
+  /** Present only when the patches were committed on a branch of their own. */
+  branch?: string
+  /** The branch the user was on; the review diff is `from..branch`. */
+  from?: string
+  plan: FortifyPlan
+}
+
+/** What POST /api/fortify/trap/publish reports once the signed content is on disk. */
+export type TrapPublish = {
+  /** Root-relative path of trap.json. */
+  path: string
+  decoys: MazeDecoy[]
+  rotation: string
+  /** The linter's verdict; a 422 carries the same list. */
+  problems: MazeProblem[]
+}
+
 /** One snapshot in the Witness timeline. Halves are recorded, not implied. */
 export type WitnessView = {
   id: number
@@ -1362,6 +1465,46 @@ export const api = {
     request<void>('/api/dragnet/rotated', {
       method: 'POST',
       body: JSON.stringify({ appId, fingerprint, kind }),
+    }),
+  // Fortify routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). ProtectionsPanel renders nothing on a 404
+  // and says so for anything else.
+  fortifyPlan: (appId: number) => request<FortifyPlan>(`/api/fortify/plan?appId=${appId}`),
+  fortifySaveSettings: (
+    appId: number,
+    input: { canonicalUrl: string; contact: string; license: string },
+  ) =>
+    request<FortifyPlan>('/api/fortify/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ appId, ...input }),
+    }),
+  /** Read-only: what one protection would write, built from the tree as it is now. */
+  fortifyPreview: (appId: number, id: string) =>
+    request<FortifyPreview>('/api/fortify/preview', {
+      method: 'POST',
+      body: JSON.stringify({ appId, id }),
+    }),
+  fortifyApply: (appId: number, ids: string[], opts?: { branch?: boolean; hash?: string }) =>
+    request<FortifyApplyResult>('/api/fortify/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ids, ...opts }),
+    }),
+  /** A person publishes trap content here; the core lints it and answers 422 when it blocks. */
+  fortifyPublishTrap: (appId: number) =>
+    request<TrapPublish>('/api/fortify/trap/publish', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  /** Hands the selected protections to the user's own coding agent. */
+  agentLaunchProtections: (
+    appId: number,
+    ids: string[],
+    agent: AgentInfo['id'],
+    model?: string,
+  ) =>
+    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
+      method: 'POST',
+      body: JSON.stringify({ appId, protectionIds: ids, agent, model: model?.trim() || undefined }),
     }),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in

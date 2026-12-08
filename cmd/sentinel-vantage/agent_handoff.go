@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,10 @@ import (
 
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/handoff"
+	"github.com/Alejogalim/sentinel/internal/maze"
+	"github.com/Alejogalim/sentinel/internal/protect"
 	"github.com/Alejogalim/sentinel/internal/store"
+	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
 
 // registerAgentRoutes serves Fix with agent: which coding agents and terminal
@@ -30,26 +34,28 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 
 	mux.HandleFunc("POST /api/dragnet/agent/launch", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			AppID      int64    `json:"appId"`
-			FindingID  string   `json:"findingId"`
-			FindingIDs []string `json:"findingIds"`
-			All        bool     `json:"all"`
-			Agent      string   `json:"agent"`
-			Model      string   `json:"model"`
-			DryRun     bool     `json:"dryRun"`
+			AppID         int64    `json:"appId"`
+			FindingID     string   `json:"findingId"`
+			FindingIDs    []string `json:"findingIds"`
+			ProtectionIDs []string `json:"protectionIds"`
+			All           bool     `json:"all"`
+			Agent         string   `json:"agent"`
+			Model         string   `json:"model"`
+			DryRun        bool     `json:"dryRun"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		protectionIDs := dedupStrings(body.ProtectionIDs)
 		scopes := 0
-		for _, set := range []bool{body.FindingID != "", len(body.FindingIDs) > 0, body.All} {
+		for _, set := range []bool{body.FindingID != "", len(body.FindingIDs) > 0, body.All, len(protectionIDs) > 0} {
 			if set {
 				scopes++
 			}
 		}
 		if scopes != 1 {
-			writeError(w, http.StatusBadRequest, errors.New("choose one scope: findingId, findingIds, or all"))
+			writeError(w, http.StatusBadRequest, errors.New("choose one scope: findingId, findingIds, all, or protectionIds"))
 			return
 		}
 		if !handoff.KnownAgent(body.Agent) {
@@ -80,6 +86,12 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 		}
 		if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
 			writeError(w, http.StatusConflict, errors.New("this app's source folder is not an existing directory"))
+			return
+		}
+		// Protections are their own scope: they are not findings, so they are read
+		// from Fortify's plan and never from the Dragnet report.
+		if len(protectionIDs) > 0 {
+			writeProtectionHandoff(w, r, st, app, folder, protectionIDs, body.Agent, body.Model, body.DryRun)
 			return
 		}
 		findings, err := storedFindings(r.Context(), st, app.ID)
@@ -137,6 +149,102 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 			})
 		}
 	})
+}
+
+// writeProtectionHandoff answers the launch route when the scope is protections:
+// the plan's items, validated against the ids the caller named, reported to the
+// agent as one prompt. dryRun answers the prompt instead of opening a terminal,
+// exactly as the finding scopes do.
+func writeProtectionHandoff(w http.ResponseWriter, r *http.Request, st *store.Store, app store.App, folder string, ids []string, agent, model string, dryRun bool) {
+	row, _, err := st.FortifySettings(r.Context(), app.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	papp := protect.App{ID: app.ID, Name: app.Name, Root: app.Root, URL: app.URL, Kind: "folder"}
+	if strings.TrimSpace(app.Root) == "" {
+		papp.Kind = "url"
+	}
+	settings := protect.Settings{
+		CanonicalURL: row.CanonicalURL,
+		Contact:      row.Contact,
+		License:      row.License,
+		TrapPrefix:   row.TrapPrefix,
+	}
+	cans, err := tripwire.List(r.Context(), st, app.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	// The prompt names the trap spec, which embeds the install's public key: a
+	// preview is a step toward implementing it, so the key is created here.
+	var pub ed25519.PublicKey
+	if key, kerr := maze.LoadOrCreateKey(); kerr == nil {
+		pub = key.Public().(ed25519.PublicKey)
+	}
+	plan, err := protect.BuildPlan(r.Context(), papp, settings, cans, pub, fortifyHTTPClient)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if settings.TrapPrefix == "" && plan.Trap.Prefix != "" {
+		row.TrapPrefix = plan.Trap.Prefix
+		settings.TrapPrefix = plan.Trap.Prefix
+		if err := st.SaveFortifySettings(r.Context(), app.ID, row); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	// The ids are validated against the plan, so a typo is a 404 naming the item
+	// instead of a prompt that silently describes something else.
+	var covered []protect.Item
+	for _, id := range ids {
+		i := slices.IndexFunc(plan.Items, func(it protect.Item) bool { return it.ID == id })
+		if i < 0 {
+			writeError(w, http.StatusNotFound, fmt.Errorf("protection %s is not in this app's Fortify plan", id))
+			return
+		}
+		covered = append(covered, plan.Items[i])
+	}
+	prompt := handoff.BuildProtectionPrompt(handoff.ProtectionInput{
+		AppID: app.ID, AppName: app.Name, Folder: folder,
+		Profile: plan.Profile, Items: covered, Trap: plan.Trap, Settings: settings, PublicKey: pub,
+	})
+	count := len(covered)
+	if dryRun {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"launched": false, "agent": agent, "model": model, "prompt": prompt, "count": count,
+		})
+		return
+	}
+	res, err := handoff.Launch(handoff.LaunchOptions{Agent: agent, Model: model, Folder: folder, Prompt: prompt})
+	switch {
+	case errors.Is(err, handoff.ErrUnknownAgent), errors.Is(err, handoff.ErrBadModel):
+		writeError(w, http.StatusBadRequest, err)
+	case errors.Is(err, handoff.ErrBadFolder), errors.Is(err, handoff.ErrNotInstalled), errors.Is(err, handoff.ErrNoTerminal):
+		writeError(w, http.StatusConflict, err)
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"launched": true, "agent": res.Agent, "model": res.Model, "dir": res.Folder, "terminal": res.Terminal, "count": count,
+		})
+	}
+}
+
+// dedupStrings keeps the values once each, in the order given, dropping blanks.
+func dedupStrings(xs []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(xs))
+	for _, raw := range xs {
+		v := strings.TrimSpace(raw)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
 }
 
 // storedFindings lists the open findings of the app's last Dragnet report, or of

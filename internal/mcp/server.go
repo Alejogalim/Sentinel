@@ -276,10 +276,16 @@ func (s *Server) toolResult(v any, te *ToolError) map[string]any {
 	if isErr {
 		payload = map[string]string{"error": te.Code, "message": te.Message}
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		raw = []byte(`{"error":"internal","message":"result is not JSON"}`)
+	// HTML escaping is off: a redaction that matched across a \u003c escape
+	// (an email in <...>) would leave a lone backslash and break the JSON.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	raw := []byte(`{"error":"internal","message":"result is not JSON"}`)
+	if err := enc.Encode(payload); err != nil {
 		isErr = true
+	} else {
+		raw = bytes.TrimRight(buf.Bytes(), "\n")
 	}
 	text, _ := ai.Redact(string(raw))
 	res := map[string]any{

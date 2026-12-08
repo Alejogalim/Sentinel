@@ -1,0 +1,7 @@
+{
+  "name": "static-root",
+  "private": true,
+  "scripts": {
+    "start": "python3 -m http.server"
+  }
+}

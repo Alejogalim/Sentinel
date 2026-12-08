@@ -158,13 +158,17 @@ POST   /api/dragnet/fix/plan { appId } -> { fixes:[{findingId,title,kind,path,fi
 GET    /api/dragnet/history?appId=&limit= -> [ { scannedAt, score, findings, critical, high, medium, low } ]   oldest first, one row per stored report
                                          verify_fix (every item kind) ends with a fresh scan stored the same way, so the screen and the score follow the folder.
 GET    /api/agents                       -> { terminal:{found,name}, agents:[{id:"claude|codex|opencode",name,installed,models[]}] }
-POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? } -> { launched, agent, model, dir, terminal, prompt?, count? }
-                                         exactly one of findingId / findingIds[] / all:true (400 otherwise); many findings = one report, most
+POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? | protectionIds? } -> { launched, agent, model, dir, terminal, prompt?, count? }
+                                         exactly one of findingId / findingIds[] / all:true / protectionIds[] (400 otherwise);
+                                         protectionIds hands Fortify's protections over instead of findings: the prompt carries the profile,
+                                         each item's files and state, and the full middleware spec for an agent_only M-trap. An id not in the
+                                         plan is a 404. many findings = one report, most
                                          severe first, fixed one by one with verify_fix after each, on branch sentinel/agent-<appId>-<UTC time>
                                          Fix with agent: opens a terminal in the app's folder and starts the chosen coding agent
                                          with a report of the finding and the Sentinel MCP server (`sentinel-vantage mcp --write <folder>`).
                                          dryRun launches nothing and returns the report as `prompt`. 400 unknown agent / bad model,
-                                         404 finding not in the app's report, 409 no folder / agent not installed / no terminal.
+                                         404 finding not in the app's report or protection not in the plan,
+                                         409 no folder / agent not installed / no terminal.
                                          $SENTINEL_TERMINAL overrides the terminal command (the script path is appended).
 POST   /api/dragnet/dismiss { appId, findingId, reason?, source?:"user|agent" } -> { fingerprint, score, exposure, dismissed }
                                         "Not an issue": the finding leaves the stored report, the exposure is recomputed, and every
@@ -203,6 +207,29 @@ POST   /api/tripwire/decode { appId?, text } -> { hits:[{canary,kind,mark?,where
                                              skipped?:[...] }  (appId omitted: every stored canary;
                                              sessions assert only a unique, non-sorted watermark;
                                              candidates are ambiguous; a file or folder is CLI-only)
+GET    /api/fortify/plan?appId=          -> { profile, items[], trap, settings:{canonicalUrl,contact,license,trapPrefix} }
+                                         Fortify's app-specific protections. NOT findings: never in the report, never in Exposure,
+                                         never counted in "Fix N automatically". items is always T-canaries, M-honest, M-trap in that order,
+                                         each with {id,title,why,status,detail,files[],autofix}; status is missing | applied | partial | present |
+                                         not_applicable | agent_only. The trap prefix is generated once and stored, so it never moves.
+PUT    /api/fortify/settings { appId, canonicalUrl, contact, license } -> same as plan
+                                         400 when canonicalUrl is not empty or http(s) <= 200, contact is not empty or printable
+                                         ASCII <= 120, or license is not empty or printable ASCII <= 200 (each is written verbatim into
+                                         an ASCII file an agent reads). An empty trapPrefix is never sent and never clears the stored one.
+POST   /api/fortify/preview { appId, id } -> { id, diff, files, hash, decoys?[] }
+                                         409 { code:"applied"|"not_applicable"|"agent_only" } (the dialog reads the code);
+                                         decoys are listed for M-trap once the content is published. Writes nothing.
+POST   /api/fortify/apply { appId, ids[], branch? (default true), hash? } -> { applied:[{id,title,files}], skipped:[{id,reason}],
+                                         branch?, from?, plan }
+                                         ONE branch sentinel/fortify-<UTC time>, one commit per item "sentinel: <title>"; a file with
+                                         uncommitted changes skips that item with a reason; a single id applied with a hash that no longer
+                                         matches the rebuilt patch is a 409. T-canaries goes through Tripwire's own apply, so the Tripwire
+                                         screen shows what Fortify planted. After T-canaries lands in a GitHub repo, owner/repo joins the
+                                         Nightscope ignore list.
+POST   /api/fortify/trap/publish { appId } -> { path, decoys:[{route,kind,body,canary}], rotation, problems[] }
+                                         HUMAN ONLY: no MCP tool can publish it. maze.Lint gates it (422 with problems), 409 when the app
+                                         has no folder. Writes .sentinel/trap.json + .sentinel/trap.json.sig (Ed25519, the Maze key); the
+                                         generated middleware verifies it and fails closed with a 404.
 GET    /api/license                      -> { plan, email?, expires?, active, unlocked[], locked[] }
 POST   /api/license { token }             -> same; 422 on expired/tampered/malformed
 DELETE /api/license                      -> same, Free

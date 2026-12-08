@@ -507,6 +507,79 @@ async function main() {
     fs.rmSync(plain, { recursive: true, force: true })
     fs.rmSync(freshRoot, { recursive: true, force: true })
   })
+
+  // ---------------------------------------------------------------- fortify
+  section('Fortify protections')
+  await step('fortify plan, settings, preview and apply', async () => {
+    // A fresh copy of studyforge: the shared fixture was already fixed above, and a
+    // branch run needs a clean tree.
+    const os = await import('node:os')
+    const { makeFixtures } = await import('./fixtures.mjs')
+    const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fortify-'))
+    const fresh = await makeFixtures(freshRoot)
+    const c = await api('POST', '/api/apps', { name: 'Fortify E2E', kind: 'desktop', root: fresh.studyforge })
+    const id = c.json?.id
+    await scan(id)
+
+    const plan = await api('GET', `/api/fortify/plan?appId=${id}`)
+    eq('fortify plan -> 200', 200, plan.status)
+    const items = plan.json?.items ?? []
+    eq('fortify plan lists the three protections in the contract order', 'T-canaries,M-honest,M-trap', items.map((x) => x.id).join(','))
+    check('every protection carries a status and a title', items.every((x) => typeof x.status === 'string' && typeof x.title === 'string'), snip(JSON.stringify(items.map((x) => [x.id, x.status]))))
+    check('the plan detects a profile with a web root', typeof plan.json?.profile?.webRoot === 'string' && plan.json.profile.webRoot.length > 0, snip(JSON.stringify(plan.json?.profile)))
+    check('the trap prefix was generated and is stored', /^\/[a-z0-9/_.-]+$/.test(plan.json?.settings?.trapPrefix ?? ''), plan.json?.settings?.trapPrefix)
+    const again = await api('GET', `/api/fortify/plan?appId=${id}`)
+    eq('the trap prefix does not move between reads', plan.json?.settings?.trapPrefix, again.json?.settings?.trapPrefix)
+    check('a URL-only app offers nothing Sentinel can write', ((await api('GET', `/api/fortify/plan?appId=${A.leaky}`)).json?.items ?? []).every((x) => x.autofix === false), 'a url app offers an automatic write')
+    eq('fortify plan for an unknown app -> 404', 404, (await api('GET', '/api/fortify/plan?appId=999999')).status)
+
+    await step('fortify settings validation', async () => {
+      eq('settings with a non-ASCII contact -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, contact: 'caf\u00e9@example.com' })).status)
+      eq('settings with a canonical URL that is not http(s) -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, canonicalUrl: 'not a url' })).status)
+      eq('settings with a license over 200 bytes -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, license: 'x'.repeat(201) })).status)
+      eq('settings for an unknown app -> 404', 404, (await api('PUT', '/api/fortify/settings', { appId: 999999, contact: 'ops@example.com' })).status)
+      const ok = await api('PUT', '/api/fortify/settings', { appId: id, contact: 'ops@example.com', canonicalUrl: 'https://fortify.example.com/', license: 'All rights reserved.' })
+      eq('a valid settings PUT -> 200', 200, ok.status)
+      eq('the saved contact comes back', 'ops@example.com', ok.json?.settings?.contact)
+      eq('the trap prefix survives a settings save', plan.json?.settings?.trapPrefix, ok.json?.settings?.trapPrefix)
+    })
+
+    await step('fortify preview', async () => {
+      const prev = await api('POST', '/api/fortify/preview', { appId: id, id: 'M-honest' })
+      eq('preview M-honest -> 200', 200, prev.status)
+      check('the preview diff writes robots.txt into the web root', /\+\+\+ b\/\S*robots\.txt/.test(prev.json?.diff ?? ''), snip(prev.json?.diff))
+      check('the preview names the files and a hash', Array.isArray(prev.json?.files) && (prev.json.hash ?? '').length === 64, snip(JSON.stringify([prev.json?.files, prev.json?.hash])))
+      check('the preview writes nothing', !fs.existsSync(path.join(fresh.studyforge, prev.json.files[0])), prev.json.files?.[0])
+      const bad = await api('POST', '/api/fortify/preview', { appId: A.leaky, id: 'M-trap' })
+      eq('preview M-trap on a URL-only app -> 409', 409, bad.status)
+      eq('the 409 names why', 'not_applicable', bad.json?.code)
+      eq('preview with an id that is not a protection -> 400', 400, (await api('POST', '/api/fortify/preview', { appId: id, id: 'F-nope' })).status)
+    })
+
+    await step('fortify apply on a branch', async () => {
+      const planNow = (await api('GET', `/api/fortify/plan?appId=${id}`)).json
+      const honest = planNow?.items?.find((x) => x.id === 'M-honest')
+      check('M-honest is missing before the apply', honest?.status === 'missing' || honest?.status === 'present', honest?.status)
+      const r = await api('POST', '/api/fortify/apply', { appId: id, ids: ['M-honest'] })
+      eq('apply M-honest -> 200', 200, r.status)
+      eq('M-honest is applied', 'M-honest', r.json?.applied?.[0]?.id)
+      check('the apply landed on one fortify branch', /^sentinel\/fortify-/.test(r.json?.branch ?? ''), r.json?.branch)
+      eq('the folder is checked out on that branch', r.json?.branch, git(fresh.studyforge, 'rev-parse', '--abbrev-ref', 'HEAD'))
+      check('the commit names the protection', /sentinel: /.test(git(fresh.studyforge, 'log', '-1', '--pretty=%s')), git(fresh.studyforge, 'log', '-1', '--pretty=%s'))
+      check('robots.txt is in the web root now', fs.existsSync(path.join(fresh.studyforge, 'public', 'robots.txt')), 'no public/robots.txt')
+      check('no AGENTS.md at the repository root', !fs.existsSync(path.join(fresh.studyforge, 'AGENTS.md')), 'root AGENTS.md was written')
+      const after = (await api('GET', `/api/fortify/plan?appId=${id}`)).json
+      eq('the plan shows M-honest applied', 'applied', after?.items?.find((x) => x.id === 'M-honest')?.status)
+      const twice = await api('POST', '/api/fortify/apply', { appId: id, ids: ['M-honest'] })
+      eq('a second apply skips it with a reason', 200, twice.status)
+      check('the skip says why', /already/i.test(twice.json?.skipped?.[0]?.reason ?? ''), snip(JSON.stringify(twice.json?.skipped)))
+      eq('apply with no ids -> 400', 400, (await api('POST', '/api/fortify/apply', { appId: id, ids: [] })).status)
+      eq('apply for an unknown app -> 404', 404, (await api('POST', '/api/fortify/apply', { appId: 999999, ids: ['M-honest'] })).status)
+      eq('publish for an unknown app -> 404', 404, (await api('POST', '/api/fortify/trap/publish', { appId: 999999 })).status)
+      eq('publish on a URL-only app -> 409', 409, (await api('POST', '/api/fortify/trap/publish', { appId: A.leaky })).status)
+    })
+    fs.rmSync(freshRoot, { recursive: true, force: true })
+  })
 }
 
 try {

@@ -101,13 +101,17 @@ func ApplyOnBranch(root string, fx Fix) (branch, from string, err error) {
 // file the patch created is not in HEAD, so it is removed instead. Anything
 // staged for the commit that failed is unstaged first, or the index would keep
 // the patch alive after the file is gone.
+//
+// HEAD is read relative to root (`HEAD:./rel`), never to the repository top: a
+// folder below the top would otherwise look untracked and its tracked files
+// would be deleted rather than restored.
 func restoreFiles(root string, files []string) error {
 	if len(files) == 0 {
 		return nil
 	}
 	_, _ = gitOut(root, append([]string{"reset", "--quiet", "--"}, files...)...)
 	for _, rel := range files {
-		if _, err := gitOut(root, "cat-file", "-e", "HEAD:"+rel); err != nil {
+		if !inHead(root, rel) {
 			if err := os.Remove(filepath.Join(root, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
 				return err
 			}
@@ -118,6 +122,24 @@ func restoreFiles(root string, files []string) error {
 		}
 	}
 	return nil
+}
+
+// inHead reports whether rel exists in HEAD as seen from root.
+func inHead(root, rel string) bool {
+	if _, err := gitOut(root, "cat-file", "-e", "HEAD:./"+rel); err == nil {
+		return true
+	}
+	top, err := gitOut(root, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return false
+	}
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	fromTop, err := filepath.Rel(top, abs)
+	if err != nil {
+		return false
+	}
+	_, err = gitOut(root, "cat-file", "-e", "HEAD:"+filepath.ToSlash(fromTop))
+	return err == nil
 }
 
 // refuseDirty fails when any file the fix would rewrite has changes that are

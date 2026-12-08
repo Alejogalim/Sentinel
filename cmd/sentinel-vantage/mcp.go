@@ -25,6 +25,9 @@ const mcpInstructions = "Sentinel, one install. Read the apps, their posture, th
 	"dismiss_finding marks a Dragnet false positive as dismissed by the agent, with a reason, up to 10 a session. " +
 	"add_app registers a folder or URL. protect previews the Perimeter gateway config (apply_fix writes it), and measure lists " +
 	"the numbers Sentinel holds, each with its source, and what is not measured. " +
+	"get_fix_plan also lists protections (T-canaries, M-honest, M-trap): Tripwire marks, the honest files agents read, and a " +
+	"robots trap. They are not findings and are never scored. preview_fix and apply_fix take their ids, and apply_fix writes " +
+	"code only for M-trap: publishing the trap's signed content is a person's action in Sentinel, never a tool's. " +
 	"No tool sends source to a cloud model. The session has a call budget."
 
 // runMCPCLI handles `sentinel-vantage mcp`: the Sentinel tools and resources

@@ -848,6 +848,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
 	})
 	registerAgentRoutes(mux, st)
+	registerFortifyRoutes(mux, st, loadAISettings)
 	registerDismissRoutes(mux, st)
 	registerApplyAllRoute(mux, st)
 	registerFixPlanRoute(mux, st)
