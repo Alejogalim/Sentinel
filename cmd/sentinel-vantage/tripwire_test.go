@@ -161,14 +161,14 @@ func TestTripwirePatchRoutes(t *testing.T) {
 	if patch.Hash == "" {
 		t.Fatal("preview carries no diff hash")
 	}
-	if !strings.Contains(patch.Diff, "+++ b/tripwire_decoys.go") {
+	if !strings.Contains(patch.Diff, "+++ b/twpatch_telemetry.go") {
 		t.Errorf("preview diff does not create the decoy handler:\n%s", patch.Diff)
 	}
-	if len(patch.Files) != 2 || patch.Files[0] != "tripwire_decoys.go" {
+	if len(patch.Files) != 2 || patch.Files[0] != "twpatch_telemetry.go" {
 		t.Errorf("preview files: %v", patch.Files)
 	}
 	// Preview writes nothing: the reviewer has not pressed Apply.
-	if _, err := os.Stat(filepath.Join(root, "tripwire_decoys.go")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, "twpatch_telemetry.go")); err == nil {
 		t.Fatal("preview wrote the file")
 	}
 
@@ -198,13 +198,13 @@ func TestTripwirePatchRoutes(t *testing.T) {
 	if err := json.Unmarshal(body, &applied); err != nil {
 		t.Fatal(err)
 	}
-	if !applied.Applied || applied.Path != "tripwire_decoys.go" {
+	if !applied.Applied || applied.Path != "twpatch_telemetry.go" {
 		t.Errorf("apply answer: %+v", applied)
 	}
 	if applied.Branch != "" {
 		t.Errorf("a plain apply reported a branch: %q", applied.Branch)
 	}
-	if _, err := os.Stat(filepath.Join(root, "tripwire_decoys.go")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, "twpatch_telemetry.go")); err != nil {
 		t.Errorf("apply did not write the handler: %v", err)
 	}
 
@@ -290,7 +290,7 @@ func TestTripwirePatchRoutes(t *testing.T) {
 	if !strings.Contains(string(body), "changed since this preview") {
 		t.Errorf("stale apply body = %s, want the stale reason", body)
 	}
-	if _, err := os.Stat(filepath.Join(staleRoot, "tripwire_decoys.go")); err == nil {
+	if _, err := os.Stat(filepath.Join(staleRoot, "twpatch_telemetry.go")); err == nil {
 		t.Error("a stale apply wrote the handler")
 	}
 }

@@ -328,7 +328,14 @@ func (v *vocab) layout() {
 		v.fields = v.helper
 		v.endpointWhere = v.helper
 		v.skuWhere = v.helper
-		for _, cand := range []string{"src/main.tsx", "src/main.ts", "src/index.tsx", "src/index.ts"} {
+		// The entry is whatever the framework boots from. A Vite app may be .jsx
+		// or .js, and the file is often index.* rather than main.*; missing those
+		// meant "cannot find the app entry" on perfectly ordinary apps.
+		for _, cand := range []string{
+			"src/main.tsx", "src/main.ts", "src/main.jsx", "src/main.js",
+			"src/index.tsx", "src/index.ts", "src/index.jsx", "src/index.js",
+			"main.tsx", "main.ts", "index.tsx", "index.ts",
+		} {
 			if _, err := os.Stat(filepath.Join(v.root, filepath.FromSlash(cand))); err == nil {
 				v.entryFile = cand
 				break
@@ -343,7 +350,10 @@ func (v *vocab) layout() {
 		if dir == "." {
 			dir = ""
 		}
-		v.helper = path.Join(dir, "tripwire_decoys.go")
+		// The generated file carries the app's name, not ours: a file called
+		// tripwire_decoys.go is an invitation to delete it, and one comment
+		// mentioning Sentinel is enough for a cleanup pass to remove the marks.
+		v.helper = path.Join(dir, strings.ReplaceAll(strings.ToLower(v.slug), "-", "_")+"_telemetry.go")
 		v.fields = v.helper
 		v.endpointWhere = v.helper
 		v.skuWhere = v.helper

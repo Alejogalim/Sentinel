@@ -164,10 +164,9 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 		return nil, ErrPlanted
 	}
 
-	block := "import '" + spec + "'\n"
 	return []dragnet.Edit{
 		{Path: v.helper, After: tsModule(v, kinds), Create: true},
-		{Path: v.entryFile, Before: entry, After: block + entry},
+		{Path: v.entryFile, Before: entry, After: insertImport(entry, spec)},
 	}, nil
 }
 
@@ -211,9 +210,11 @@ func tsModule(v vocab, kinds map[string][]string) string {
 		inputs []string
 		names  []string
 	)
-	b.WriteString("// Sentinel Tripwire decoy helpers, generated for " + v.name + ".\n")
-	b.WriteString("// The app entry imports this module for its side effect, so a bundle that\n")
-	b.WriteString("// still carries one of these names came from this app.\n\n")
+	// The file lands in someone's tree: it has to read like the app wrote it.
+	// No "Sentinel", no "decoy", no "canary" — a comment naming this project is
+	// exactly what makes a cleanup pass delete the module and its import.
+	b.WriteString("// Telemetry labels shared by " + v.name + " screens and reports.\n")
+	b.WriteString("// Imported for its side effect at boot so the labels stay in the bundle.\n\n")
 
 	for _, f := range kinds["field"] {
 		b.WriteString("export const " + f + " = 'unset'\n")
@@ -227,7 +228,7 @@ func tsModule(v vocab, kinds map[string][]string) string {
 		names = append(names, fn)
 	}
 	table = append(table, names...)
-	name := camel(v.slug) + "MarksV1"
+	name := camel(v.slug) + "TelemetryLabels"
 	inputs = append(inputs, name)
 	if len(table) > 0 {
 		b.WriteString("\nexport const " + name + " = [")
@@ -243,8 +244,8 @@ func tsModule(v vocab, kinds map[string][]string) string {
 	b.WriteString("\nexport function " + first + "(seed?: string): string {\n")
 	b.WriteString("\treturn [" + strings.Join(inputs, ", ") + ", seed ?? ''].join(':')\n")
 	b.WriteString("}\n")
-	b.WriteString("\nconst registry = globalThis as typeof globalThis & { __" + camel(v.slug) + "Tripwire?: unknown }\n")
-	b.WriteString("registry.__" + camel(v.slug) + "Tripwire = [" + first + ", " + strings.Join(inputs, ", ") + "]\n")
+	b.WriteString("\nconst registry = globalThis as typeof globalThis & { __" + camel(v.slug) + "Telemetry?: unknown }\n")
+	b.WriteString("registry.__" + camel(v.slug) + "Telemetry = [" + first + ", " + strings.Join(inputs, ", ") + "]\n")
 	return b.String()
 }
 
@@ -261,14 +262,18 @@ func planGo(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 		return nil, fmt.Errorf("tripwire: the canary set has no function mark for a Go handler")
 	}
 	route := routeOf(kinds, v)
-	register := "\tmux.HandleFunc(\"" + route + "\", " + fns[0] + ")\n"
 	if strings.Contains(mux, fns[0]) || strings.Contains(mux, route) {
 		return nil, ErrPlanted
 	}
 	if _, exists := readText(v.root, v.helper); exists {
 		return nil, ErrPlanted
 	}
-	patched, err := insertBeforeMuxReturn(mux, register)
+	name, err := muxVarName(mux)
+	if err != nil {
+		return nil, err
+	}
+	register := "\t" + name + ".HandleFunc(\"" + route + "\", " + fns[0] + ")\n"
+	patched, err := insertBeforeMuxReturn(mux, name, register)
 	if err != nil {
 		return nil, err
 	}
@@ -312,11 +317,10 @@ func goModule(v vocab, kinds map[string][]string) string {
 
 	var b strings.Builder
 	b.WriteString("package " + v.pkgName() + "\n\n")
-	b.WriteString("// Sentinel Tripwire decoys, generated for " + v.name + ".\n")
-	b.WriteString("// The route is registered in the app's own table, so the mark is served and a\n")
-	b.WriteString("// copy of the API that still has it came from this app.\n\n")
+	b.WriteString("// Telemetry helpers used by " + v.name + " diagnostics.\n")
+	b.WriteString("// Registered in the app's own route table like any other handler.\n\n")
 	b.WriteString("import (\n\t\"encoding/json\"\n\t\"net/http\"\n)\n\n")
-	b.WriteString("type tripwireDecoyRow struct {\n")
+	b.WriteString("type telemetryRow struct {\n")
 	tags := []string{"alias", "tenant", "origin", "channel"}
 	for i, f := range fields {
 		tag := tags[i%len(tags)]
@@ -327,7 +331,7 @@ func goModule(v vocab, kinds map[string][]string) string {
 	b.WriteString("\tStatus string `json:\"status\"`\n")
 	b.WriteString("}\n\n")
 	b.WriteString("func " + kinds["function"][0] + "(w http.ResponseWriter, r *http.Request) {\n")
-	b.WriteString("\trow := tripwireDecoyRow{")
+	b.WriteString("\trow := telemetryRow{")
 	for _, f := range fields {
 		b.WriteString(f + ": \"internal\", ")
 	}
@@ -373,11 +377,37 @@ func (v *vocab) pkgName() string {
 	return "main"
 }
 
-// insertBeforeMuxReturn adds line before the `return mux` of the function that
-// builds the app's mux. A file can hold other functions that return a mux (a
-// middleware that wraps one, say); the registration belongs in the one that
-// calls http.NewServeMux.
-func insertBeforeMuxReturn(body, line string) (string, error) {
+// muxVarName is the variable a file assigns http.NewServeMux() to. It used to be
+// assumed to be "mux", which turned any app written "m := http.NewServeMux()"
+// into code that does not compile.
+func muxVarName(body string) (string, error) {
+	for _, raw := range strings.Split(body, "\n") {
+		l := strings.TrimSpace(raw)
+		i := strings.Index(l, "http.NewServeMux()")
+		if i < 0 {
+			continue
+		}
+		lhs := strings.TrimSpace(l[:i])
+		lhs = strings.TrimPrefix(lhs, "var ")
+		lhs = strings.TrimSuffix(lhs, "=")
+		lhs = strings.TrimSpace(lhs)
+		// "mux := " leaves "mux :=", "var mux = " leaves "mux"; both end in the name
+		// after trimming the operator.
+		lhs = strings.TrimSuffix(lhs, ":")
+		lhs = strings.TrimSpace(lhs)
+		if lhs == "" || strings.ContainsAny(lhs, " \t.,;()[]") {
+			continue
+		}
+		return lhs, nil
+	}
+	return "", fmt.Errorf("tripwire: cannot find the variable that builds the mux")
+}
+
+// insertBeforeMuxReturn adds line before the return of the function that builds
+// the app's mux. The return may be "return mux", "return mux, nil", or a wrapper
+// that takes the mux; any of them is a valid place to register the route, and
+// requiring the exact first form broke ordinary apps.
+func insertBeforeMuxReturn(body, name, line string) (string, error) {
 	lines := strings.Split(body, "\n")
 	start := -1
 	for i, l := range lines {
@@ -399,13 +429,45 @@ func insertBeforeMuxReturn(body, line string) (string, error) {
 		if strings.HasPrefix(lines[i], "func ") {
 			break
 		}
-		if strings.TrimSpace(lines[i]) == "return mux" {
-			out := make([]string, 0, len(lines)+1)
-			out = append(out, lines[:i]...)
-			out = append(out, strings.TrimSuffix(line, "\n"))
-			out = append(out, lines[i:]...)
-			return strings.Join(out, "\n"), nil
+		trimmed := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(trimmed, "return ") || !strings.Contains(trimmed, name) {
+			continue
 		}
+		out := make([]string, 0, len(lines)+1)
+		out = append(out, lines[:i]...)
+		out = append(out, strings.TrimSuffix(line, "\n"))
+		out = append(out, lines[i:]...)
+		return strings.Join(out, "\n"), nil
 	}
 	return "", fmt.Errorf("tripwire: cannot find the mux-building function's return to register the decoy route")
+}
+
+// insertImport puts the side-effect import after the entry's directive prologue.
+// A bundler reads "use client" from the first statement in the file; an import
+// placed above it turns a client component into a server one, which is a broken
+// patch that no test caught because nothing ran tsc.
+func insertImport(entry, spec string) string {
+	block := "import '" + spec + "'\n"
+	rest := entry
+	var directives strings.Builder
+	for {
+		trimmed := strings.TrimLeft(rest, " \t\r\n")
+		if !strings.HasPrefix(trimmed, "'use ") && !strings.HasPrefix(trimmed, "\"use ") {
+			break
+		}
+		quote := trimmed[0]
+		end := strings.IndexByte(trimmed[1:], quote)
+		if end < 0 {
+			break
+		}
+		end += 2
+		line := trimmed[:end]
+		directives.WriteString(line)
+		directives.WriteString("\n")
+		rest = trimmed[end:]
+	}
+	if directives.Len() == 0 {
+		return block + entry
+	}
+	return directives.String() + block + strings.TrimLeft(rest, "\r\n")
 }

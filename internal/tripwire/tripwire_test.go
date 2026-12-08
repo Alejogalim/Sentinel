@@ -226,7 +226,7 @@ func TestPreviewAndApplyTS(t *testing.T) {
 	}
 	// The import is the module's side effect, so every mark has to be reachable
 	// from the module body itself: a copy that drops the import drops the marks.
-	if !strings.Contains(string(module), "registry.__studyforgeTripwire") {
+	if !strings.Contains(string(module), "registry.__studyforgeTelemetry") {
 		t.Errorf("module has no side effect to keep it in the bundle:\n%s", module)
 	}
 
@@ -245,7 +245,7 @@ func TestPreviewAndApplyGo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
-	if !strings.Contains(patch.Diff, "+++ b/tripwire_decoys.go") {
+	if !strings.Contains(patch.Diff, "+++ b/tradequote_api_telemetry.go") {
 		t.Errorf("diff does not create the decoy handler:\n%s", patch.Diff)
 	}
 	if !strings.Contains(patch.Diff, "+++ b/main.go") {
@@ -255,7 +255,7 @@ func TestPreviewAndApplyGo(t *testing.T) {
 	if _, err := Apply(app, cans); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	decoys, err := os.ReadFile(filepath.Join(root, "tripwire_decoys.go"))
+	decoys, err := os.ReadFile(filepath.Join(root, "tradequote_api_telemetry.go"))
 	if err != nil {
 		t.Fatalf("handler not written: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestPreviewAndApplyGo(t *testing.T) {
 	// worse than no canary at all. A full compile is the demo's `make build`;
 	// this catches the mistakes a template makes (a bad package clause, an
 	// unterminated block, a stray quote).
-	for _, name := range []string{"tripwire_decoys.go", "main.go"} {
+	for _, name := range []string{"tradequote_api_telemetry.go", "main.go"} {
 		full := filepath.Join(root, name)
 		if _, err := parser.ParseFile(token.NewFileSet(), full, nil, parser.AllErrors); err != nil {
 			t.Errorf("%s does not parse after the patch: %v", name, err)
@@ -310,7 +310,7 @@ func newMux() *http.ServeMux {
 	return mux
 }
 `
-	got, err := insertBeforeMuxReturn(body, "\tmux.HandleFunc(\"/decoy\", decoy)\n")
+	got, err := insertBeforeMuxReturn(body, "mux", "\tmux.HandleFunc(\"/decoy\", decoy)\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,4 +412,68 @@ func copyTree(t *testing.T, src string) string {
 		t.Fatalf("copy %s: %v", src, err)
 	}
 	return dst
+}
+
+// An app that names its mux something else must still compile. The old patch
+// hardcoded "mux", so "m := http.NewServeMux()" produced code that referenced an
+// undefined variable.
+func TestGoPatchUsesTheAppsMuxVariable(t *testing.T) {
+	body := `package main
+
+import "net/http"
+
+func newMux() (*http.ServeMux, error) {
+	m := http.NewServeMux()
+	m.HandleFunc("/api/healthz", func(http.ResponseWriter, *http.Request) {})
+	return m, nil
+}
+`
+	name, err := muxVarName(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "m" {
+		t.Fatalf("mux variable = %q, want m", name)
+	}
+	got, err := insertBeforeMuxReturn(body, name, "\tm.HandleFunc(\"/decoy\", decoy)\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "m.HandleFunc(\"/decoy\", decoy)\n\treturn m, nil") {
+		t.Fatalf("registration not inserted before the return:\n%s", got)
+	}
+}
+
+// A "use client" directive must stay the first statement: an import above it
+// turns a client component into a server one and breaks the build.
+func TestTSImportKeepsTheDirectiveFirst(t *testing.T) {
+	entry := "\"use client\"\n\nimport React from 'react'\n"
+	got := insertImport(entry, "./lib/app-telemetry")
+	if !strings.HasPrefix(got, "\"use client\"\nimport './lib/app-telemetry'\n") {
+		t.Fatalf("import moved above the directive:\n%s", got)
+	}
+	plain := insertImport("import React from 'react'\n", "./lib/app-telemetry")
+	if !strings.HasPrefix(plain, "import './lib/app-telemetry'\n") {
+		t.Fatalf("plain entry = %q", plain)
+	}
+}
+
+// The planted files must not announce what they are: one mention of Sentinel or
+// "decoy" is what makes a cleanup pass delete them.
+func TestPlantedFilesReadLikeTheAppsOwnCode(t *testing.T) {
+	root := copyTree(t, "../../demo/studyforge")
+	app := store.App{Name: "StudyForge", Kind: "desktop", Root: root}
+	cans := Generate(app, 6)
+	if _, err := Apply(app, cans); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	module, err := os.ReadFile(filepath.Join(root, "src/lib/studyforge-telemetry.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, banned := range []string{"Sentinel", "tripwire", "Tripwire", "decoy", "Decoy", "canary", "Canary"} {
+		if strings.Contains(string(module), banned) {
+			t.Errorf("module names %q, which is what a cleanup pass deletes:\n%s", banned, module)
+		}
+	}
 }
