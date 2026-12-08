@@ -47,11 +47,12 @@ func TestScanHistoryAppendsOnePointPerReportOldestFirst(t *testing.T) {
 	if !got[0].ScannedAt.Equal(historyT0) || !got[1].ScannedAt.Equal(historyT0.Add(time.Hour)) {
 		t.Fatalf("times = %v, %v; want oldest first", got[0].ScannedAt, got[1].ScannedAt)
 	}
-	want := ScanPoint{ScannedAt: historyT0, Score: dragnet.Score(first.Findings), Findings: 2, Critical: 1, High: 1}
-	if got[0] != want {
+	want := scanPointOf(first)
+	if got[0].Score != want.Score || got[0].Findings != 2 || got[0].Critical != 1 || got[0].High != 1 ||
+		!equalIntPtr(got[0].Exposure, want.Exposure) || got[0].Model != want.Model || !got[0].ScannedAt.Equal(historyT0) {
 		t.Fatalf("first point = %+v, want %+v", got[0], want)
 	}
-	if got[1].Score != dragnet.Score(second.Findings) || got[1].Low != 1 || got[1].Findings != 1 {
+	if got[1].Score != scanPointOf(second).Score || got[1].Low != 1 || got[1].Findings != 1 {
 		t.Fatalf("second point = %+v", got[1])
 	}
 }

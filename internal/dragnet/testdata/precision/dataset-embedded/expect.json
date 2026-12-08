@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/data/regions.ts","category":"logic_in_client"}],"mustNotFind":[{"file":"src/data/tiers.ts","category":"logic_in_client"},{"file":"src/data/mixed.ts","category":"logic_in_client"}]}

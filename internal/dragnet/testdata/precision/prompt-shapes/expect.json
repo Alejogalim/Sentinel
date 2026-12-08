@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/chat.ts","category":"prompt_leak"}],"mustNotFind":[{"file":"src/cfg.ts","category":"prompt_leak"},{"file":"src/status.ts","category":"prompt_leak"}]}

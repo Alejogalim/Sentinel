@@ -576,19 +576,30 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return
 		}
 
+		// The atoms are what verify_fix searches the built output for; they are
+		// stored with the findings they came from, so they follow the report.
+		if err := st.SaveAtoms(r.Context(), target.ID, rep); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+
 		// Findings are persisted by SaveReport in the same transaction as the
 		// report; a second writer here made findings.created drift from
 		// reports.scanned_at and turned a NULL line into 0.
 
-		// The shell watches this stream; a scan is a score event.
-		bus.Publish(events.Event{
-			TS:      time.Now().UTC(),
-			Session: "dragnet",
-			Kind:    events.KindScore,
-			Path:    target.URL,
-			Risk:    float64(100-rep.Score) / 100,
-			Reason:  fmt.Sprintf("dragnet: %s scored %d/100 with %d findings", target.Name, rep.Score, len(rep.Findings)),
-		})
+		// The shell watches this stream; a scan is a score event. Risk is the
+		// exposure (lower is better). A scan that measured nothing publishes no
+		// event: the stream carries a float, so it cannot say "not measured".
+		if rep.Exposure != nil {
+			bus.Publish(events.Event{
+				TS:      time.Now().UTC(),
+				Session: "dragnet",
+				Kind:    events.KindScore,
+				Path:    target.URL,
+				Risk:    float64(*rep.Exposure) / 100,
+				Reason:  fmt.Sprintf("dragnet: %s exposure %d/100 with %d findings", target.Name, *rep.Exposure, len(rep.Findings)),
+			})
+		}
 
 		writeJSON(w, http.StatusOK, rep)
 
@@ -715,7 +726,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 				writeError(w, http.StatusNotFound, errors.New("no scan for this app yet"))
 				return
 			}
-			rep = dragnet.Report{Findings: findings, Score: dragnet.Score(findings)}
+			rep = dragnet.Assess(dragnet.Report{Findings: findings})
 			writeJSON(w, http.StatusOK, rep)
 			return
 		}
@@ -840,6 +851,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	registerDismissRoutes(mux, st)
 	registerApplyAllRoute(mux, st)
 	registerFixPlanRoute(mux, st)
+	registerRotationRoutes(mux, st)
 	registerHistoryRoutes(mux, st)
 	mux.HandleFunc("POST /api/witness/snapshot", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

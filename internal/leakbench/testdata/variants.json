@@ -1,0 +1,19 @@
+[
+  {"id": "ts_literal", "tier": "realistic", "split": "tune"},
+  {"id": "dotenv", "tier": "realistic", "split": "tune"},
+  {"id": "json", "tier": "realistic", "split": "tune"},
+  {"id": "yaml", "tier": "realistic", "split": "holdout"},
+  {"id": "comment", "tier": "realistic", "split": "tune"},
+  {"id": "template", "tier": "realistic", "split": "holdout"},
+  {"id": "inline_script", "tier": "realistic", "split": "tune"},
+  {"id": "bundle_line", "tier": "realistic", "split": "tune"},
+  {"id": "ev_base64", "tier": "evasion", "split": "tune"},
+  {"id": "ev_hex_escape", "tier": "evasion", "split": "tune"},
+  {"id": "ev_split_concat", "tier": "evasion", "split": "tune"},
+  {"id": "ev_charcode", "tier": "evasion", "split": "tune"},
+  {"id": "ev_outside_textext", "tier": "evasion", "split": "tune"},
+  {"id": "ev_over_1mib", "tier": "evasion", "split": "tune"},
+  {"id": "ev_dist_dir", "tier": "evasion", "split": "tune"},
+  {"id": "ev_min_js", "tier": "evasion", "split": "tune"},
+  {"id": "ev_split_files", "tier": "evasion", "split": "tune"}
+]

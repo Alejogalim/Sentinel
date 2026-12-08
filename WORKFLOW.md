@@ -166,8 +166,8 @@ POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | f
                                          dryRun launches nothing and returns the report as `prompt`. 400 unknown agent / bad model,
                                          404 finding not in the app's report, 409 no folder / agent not installed / no terminal.
                                          $SENTINEL_TERMINAL overrides the terminal command (the script path is appended).
-POST   /api/dragnet/dismiss { appId, findingId, reason?, source?:"user|agent" } -> { fingerprint, score, dismissed }
-                                         "Not an issue": the finding leaves the stored report, the score is recomputed, and every
+POST   /api/dragnet/dismiss { appId, findingId, reason?, source?:"user|agent" } -> { fingerprint, score, exposure, dismissed }
+                                        "Not an issue": the finding leaves the stored report, the exposure is recomputed, and every
                                          later scan (core, MCP, verify) drops that fingerprint for this app. 404 unknown finding; 400 reason > 300.
 POST   /api/dragnet/restore { appId, fingerprint } -> { restored, dismissed }   (404 no such dismissal; the finding returns on the next scan)
 GET    /api/dragnet/dismissed?appId=      -> [ { fingerprint, category, file?, url?, line?, evidence, reason?, source, created } ]
@@ -213,7 +213,7 @@ DELETE /api/license                      -> same, Free
 // canary = { value, kind:"function|field|endpoint|sku", where, created }
 //   value is shaped like the app's own naming (a function name, a field, a route, a SKU code); where is the
 //   file or route the patch plants it in. Canaries live only in SQLite, never in a committed file.
-// report = { target, kind:"url|folder", score, findings[], scannedAt, files, bytes, duration, notes? }
+// report = { target, kind:"url|folder", exposure (null = not measured; lower is better), score, structural, findings[], scannedAt, files, bytes, duration, notes? }
 ```
 
 ```go
@@ -526,7 +526,7 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 // changes a folder: it does so only with "dryRun": false, only under a --write folder.
 // Tools (each answers structuredContent and a JSON text copy, both redacted):
 //   status        { appId? }                  -> { apps[], posture } or { app, posture }
-//   scan          { appId, live? }            -> { dragnet:{score,findings}, redteam?:{runId,status,score,findings} }
+//   scan          { appId, live? }            -> { dragnet:{exposure,structural,findings}, redteam?:{runId,status,score,findings} }
 //                 ai is always false: no source leaves the machine. live:true with a URL runs
 //                 a Red Team attack and waits up to 300 s.
 //   list_findings { appId, source?:"all|dragnet|redteam", minSeverity? } -> { appId, findings:[row] }
@@ -544,7 +544,7 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 Changes nothing. An existing sentinel/perimeter.yaml with other content is no_autofix.
 //                 protect writes coverage_per_hour: 600 (bare installs stay 0).
 //   measure       { appId } -> { numbers:[{name,value,unit?,source,at}], missing:[string] }
-//                 only stored or live-read values: dragnet.score and dragnet.findings (last scan, at =
+//                 only stored or live-read values: dragnet.exposure, dragnet.structural and dragnet.findings (last scan, at =
 //                 its time), redteam.score and redteam.findings (last run), tripwire.canaries, fixes.applied,
 //                 fixes.verified, fixes.needs_human (the ledger), and perimeter.* from the gateway's
 //                 /sessions (one gateway for all apps, live). A source with nothing stored is named in

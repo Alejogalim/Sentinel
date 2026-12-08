@@ -17,22 +17,32 @@ import (
 // maxDismissReason is the longest reason a dismissal keeps, in characters.
 const maxDismissReason = 300
 
+// Bounds of an accepted_risk: its reason length, and how many days it lasts.
+const (
+	minAcceptedReason = 10
+	defaultAcceptDays = 30
+	maxAcceptDays     = 365
+)
+
 // registerDismissRoutes serves "Not an issue": a finding the user dismisses leaves
 // the stored report and stays out of every later scan until it is restored.
 func registerDismissRoutes(mux *http.ServeMux, st *store.Store) {
 	mux.HandleFunc("POST /api/dragnet/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			AppID     int64  `json:"appId"`
-			FindingID string `json:"findingId"`
-			Reason    string `json:"reason"`
-			Source    string `json:"source"`
+			AppID       int64  `json:"appId"`
+			FindingID   string `json:"findingId"`
+			Reason      string `json:"reason"`
+			Source      string `json:"source"`
+			Kind        string `json:"kind"`
+			ExpiresDays *int   `json:"expiresDays"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		reason := strings.TrimSpace(body.Reason)
-		if utf8.RuneCountInString(reason) > maxDismissReason {
+		reasonLen := utf8.RuneCountInString(reason)
+		if reasonLen > maxDismissReason {
 			writeError(w, http.StatusBadRequest, errors.New("reason is longer than 300 characters"))
 			return
 		}
@@ -42,6 +52,11 @@ func registerDismissRoutes(mux *http.ServeMux, st *store.Store) {
 		}
 		if source != store.DismissedByUser && source != store.DismissedByAgent {
 			writeError(w, http.StatusBadRequest, errors.New(`source must be "user" or "agent"`))
+			return
+		}
+		kind, expires, err := dismissKind(body.Kind, body.ExpiresDays, reasonLen, time.Now().UTC())
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		app, err := st.GetApp(r.Context(), body.AppID)
@@ -78,6 +93,8 @@ func registerDismissRoutes(mux *http.ServeMux, st *store.Store) {
 			Reason:      reason,
 			Source:      source,
 			Created:     time.Now().UTC(),
+			Kind:        kind,
+			Expires:     expires,
 		}); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -97,6 +114,7 @@ func registerDismissRoutes(mux *http.ServeMux, st *store.Store) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"fingerprint": fp,
 			"score":       next.Score,
+			"exposure":    next.Exposure,
 			"dismissed":   len(dismissed),
 		})
 	})
@@ -150,6 +168,38 @@ func registerDismissRoutes(mux *http.ServeMux, st *store.Store) {
 		}
 		writeJSON(w, http.StatusOK, list)
 	})
+}
+
+// dismissKind checks a dismissal's kind and expiry, and returns the kind to store
+// and its expiry (nil when the kind never ends). An accepted_risk needs a reason
+// of 10 to 300 characters; it lasts 30 days unless expiresDays says otherwise. The
+// other kinds take no expiry.
+func dismissKind(kind string, expiresDays *int, reasonLen int, now time.Time) (string, *time.Time, error) {
+	switch kind {
+	case "", store.DismissKindFalsePositive, store.DismissKindStructural:
+		if expiresDays != nil {
+			return "", nil, errors.New("expiresDays applies only to accepted_risk")
+		}
+		if kind == "" {
+			kind = store.DismissKindFalsePositive
+		}
+		return kind, nil, nil
+	case store.DismissKindAcceptedRisk:
+		if reasonLen < minAcceptedReason {
+			return "", nil, errors.New("accepted_risk needs a reason of 10 to 300 characters")
+		}
+		days := defaultAcceptDays
+		if expiresDays != nil {
+			days = *expiresDays
+		}
+		if days < 1 || days > maxAcceptDays {
+			return "", nil, errors.New("expiresDays must be between 1 and 365")
+		}
+		expires := now.Add(time.Duration(days) * 24 * time.Hour)
+		return kind, &expires, nil
+	default:
+		return "", nil, errors.New(`kind must be "false_positive", "structural" or "accepted_risk"`)
+	}
 }
 
 // storedReport is the app's last Dragnet report as the store holds it. An app

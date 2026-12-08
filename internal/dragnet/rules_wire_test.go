@@ -81,17 +81,20 @@ func TestWireEndpointSegments(t *testing.T) {
 	}
 }
 
-func TestWireDebugPenaltyCapped(t *testing.T) {
+// TestWireDebugCapped: debug noise cannot dominate the exposure. Ten low debug
+// findings stay under the debug ceiling, and a high secret still moves it.
+func TestWireDebugCapped(t *testing.T) {
 	var debug []Finding
 	for range 10 {
 		debug = append(debug, Finding{Severity: Low, Category: CatDebug})
 	}
-	if got := Score(debug); got != 91 {
-		t.Errorf("Score(10 debug) = %d, want 91", got)
+	noise := Assess(Report{Coverage: Coverage{Files: 1}, Findings: debug})
+	if *noise.Exposure > 5 {
+		t.Errorf("Exposure(10 debug) = %d, want at most 5 (the debug ceiling)", *noise.Exposure)
 	}
-	mixed := append(debug, Finding{Severity: High, Category: CatSecret})
-	if got := Score(mixed); got != 75 {
-		t.Errorf("Score(10 debug + high secret) = %d, want 75", got)
+	mixed := Assess(Report{Coverage: Coverage{Files: 1}, Findings: append(debug, Finding{Severity: High, Category: CatSecret})})
+	if *mixed.Exposure <= *noise.Exposure {
+		t.Errorf("Exposure(10 debug + high secret) = %d, want above %d", *mixed.Exposure, *noise.Exposure)
 	}
 }
 

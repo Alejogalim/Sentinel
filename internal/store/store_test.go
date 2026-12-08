@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -415,12 +416,16 @@ func TestSaveReportFindingsPerApp(t *testing.T) {
 		if len(got.Findings) != 1 || got.Findings[0].ID != "F-001" {
 			t.Fatalf("findings(%d) = %+v, want the one F-001", c.id, got.Findings)
 		}
-		if got.Findings[0] != c.want.Findings[0] {
-			t.Fatalf("finding(%d) = %+v, want %+v", c.id, got.Findings[0], c.want.Findings[0])
+		// Score, exposure and the findings' class come from Assess, never from the
+		// stored row, so the loaded report must match an assessed copy of what was saved.
+		want := dragnet.Assess(c.want)
+		gotF, wantF := got.Findings[0], want.Findings[0]
+		gotF.Atoms, wantF.Atoms = nil, nil
+		if !reflect.DeepEqual(gotF, wantF) {
+			t.Fatalf("finding(%d) = %+v, want %+v", c.id, gotF, wantF)
 		}
-		// Score is recomputed, never stored, so it always matches the findings.
-		if got.Score != dragnet.Score(c.want.Findings) {
-			t.Fatalf("score(%d) = %d, want %d", c.id, got.Score, dragnet.Score(c.want.Findings))
+		if got.Score != want.Score || !equalIntPtr(got.Exposure, want.Exposure) {
+			t.Fatalf("score/exposure(%d) = %d/%v, want %d/%v", c.id, got.Score, got.Exposure, want.Score, want.Exposure)
 		}
 	}
 }
@@ -453,7 +458,7 @@ func TestSaveReportReplacesPrevious(t *testing.T) {
 	// behind, or "scan again to verify" would still show it.
 	clean := dragnet.Report{
 		Target: "/srv/rescan", Kind: "folder", ScannedAt: time.Unix(20, 0).UTC(), Files: 2,
-		Findings: []dragnet.Finding{},
+		Coverage: dragnet.Coverage{Files: 2, Rules: 1}, Findings: []dragnet.Finding{},
 	}
 	if err := s.SaveReport(ctx, app.ID, clean); err != nil {
 		t.Fatalf("SaveReport clean: %v", err)
@@ -594,8 +599,14 @@ func TestMigrateRepairsMissingReports(t *testing.T) {
 		got.Bytes != want.Bytes || got.Duration != want.Duration || !got.ScannedAt.Equal(want.ScannedAt) {
 		t.Fatalf("report after repair = %+v, want %+v", got, want)
 	}
-	if len(got.Findings) != 1 || got.Findings[0] != want.Findings[0] {
-		t.Fatalf("findings after repair = %+v, want %+v", got.Findings, want.Findings)
+	if len(got.Findings) != 1 {
+		t.Fatalf("findings after repair = %+v, want the one finding", got.Findings)
+	}
+	wantAssessed := dragnet.Assess(want)
+	gotF, wantF := got.Findings[0], wantAssessed.Findings[0]
+	gotF.Atoms, wantF.Atoms = nil, nil
+	if !reflect.DeepEqual(gotF, wantF) {
+		t.Fatalf("findings after repair = %+v, want %+v", got.Findings, wantAssessed.Findings)
 	}
 
 	// UpdateApp touches reports when the target moves; the healed install must

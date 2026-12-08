@@ -7,7 +7,7 @@ endif
 WAILS_FLAGS := $(if $(WAILS_TAGS),-tags $(WAILS_TAGS))
 -include .env   # local secrets (gitignored); exported to every target
 export
-.PHONY: dev build test demo tradequote studyforge vantage-lab clean hooks release-carbon stop
+.PHONY: dev build test demo tradequote studyforge vantage-lab clean hooks release-carbon stop bench-dragnet
 
 # Ports `make dev` owns. A second `make dev` over a live one fails half-way
 # (the new core loses :7710 and the window says "core is not running").
@@ -22,6 +22,9 @@ stop:       # kill whatever a previous make dev left behind
 
 test:       # live AI test runs only when SENTINEL_AI_KEY is set in .env
 	go test ./...
+
+bench-dragnet:  # dragnet recall benchmark at seed 1; records docs/results/dragnet
+	go run ./cmd/sentinel-vantage dragnet-bench --seed 1 --out docs/results/dragnet
 
 hooks:      # secret guard; dev and build enable it automatically
 	@git config core.hooksPath .githooks

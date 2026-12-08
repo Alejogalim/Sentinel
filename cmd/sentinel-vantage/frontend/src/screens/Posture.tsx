@@ -105,9 +105,9 @@ export function Posture({
         <>
           <div className="mb-4 grid gap-4 sm:grid-cols-2">
             <ScoreCard
-              label="Exposure"
+              label="Resilience"
               value={snap.exposure ?? null}
-              what="What the app gives away: the inverse of the last Red Team run's score, less the leaks a static scan found."
+              what="Higher is better. Starts from the inverse of the last Red Team run's score, less the leaks a source scan found. Not the same number as Dragnet's Exposure (lower is better)."
               missing="No attack and no source scan yet. Nothing has measured what this app gives away."
               action={snap.exposure === null ? { label: 'Run the Red Team', go: 'vantage' } : null}
               onGoTo={onGoTo}

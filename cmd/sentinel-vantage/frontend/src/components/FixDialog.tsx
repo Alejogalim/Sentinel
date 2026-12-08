@@ -196,7 +196,7 @@ export function FixDialog({
               </>
             )}
             <p className="mt-1 text-sm text-ash">
-              Scan again to verify: Dragnet re-reads the app, and the copyability score should move
+              Scan again to verify: Dragnet re-reads the app, and the exposure score should move
               if the leak is gone.
             </p>
           </div>

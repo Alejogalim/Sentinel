@@ -186,7 +186,7 @@ func TestApplyOnBranchRollsBackWhenCommitFails(t *testing.T) {
 // leave neither the file nor a staged entry behind.
 func TestApplyOnBranchRollsBackCreatedFile(t *testing.T) {
 	root := gitRepo(t)
-	write(t, filepath.Join(root, "src", "config.ts"), "export const API_KEY = \"sk-proj-preview-demo-0123456789abcdef\"\n")
+	write(t, filepath.Join(root, "server", "config.ts"), "export const API_KEY = \"sk-proj-preview-demo-0123456789abcdef\"\n")
 	git(t, root, "add", ".")
 	git(t, root, "commit", "--quiet", "-m", "secret")
 	fx := fixOfKind(t, suggest(t, root, scan(t, root)), KindSecretEnv)

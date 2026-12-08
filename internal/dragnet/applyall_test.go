@@ -63,7 +63,7 @@ func TestApplyAllAutofixSkipsDismissed(t *testing.T) {
 		}
 	}
 
-	out, err := ApplyAllAutofix(dir, false, map[string]bool{fp: true})
+	out, err := ApplyAllAutofix(dir, false, map[string]Dismissal{fp: {Kind: DismissFalsePositive}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -43,10 +43,11 @@ import (
 type Snapshot struct {
 	AppID   int64  `json:"appId"`
 	AppName string `json:"appName"`
-	// Exposure is 100 for an app that proved nothing and leaks nothing in its
-	// source, lower as findings accumulate. It is the inverse of the Red Team
-	// score, and it is nil when no run has measured it: "not measured" and
-	// "perfect" are different answers.
+	// Exposure is 100 for an app the Red Team got nothing from and Dragnet found no
+	// leaks in, and it falls as findings accumulate: higher is better. It starts
+	// from the latest Red Team score and subtracts the leak penalty. It is nil
+	// when nothing has measured the app: "not measured" and "perfect" are
+	// different answers.
 	Exposure *int `json:"exposure"`
 	// Defense is 100 minus what the defenses took, or nil when nothing has
 	// defended yet (no gateway traffic, no canary, no clone named).
@@ -146,8 +147,8 @@ type Reader interface {
 	ListVantageFindings(ctx context.Context, appID int64, status string) ([]store.VantageFinding, error)
 	ListCanaries(ctx context.Context, appID int64) ([]store.Canary, error)
 	ListNightscopeHits(ctx context.Context, appID int64, limit int) ([]store.NightscopeHit, error)
-	// ListFindings is Dragnet's stored report: what the shipped code leaks.
-	ListFindings(ctx context.Context, appID int64) ([]dragnet.Finding, error)
+	// LoadReport is Dragnet's stored report: what the shipped code leaks.
+	LoadReport(ctx context.Context, appID int64) (dragnet.Report, bool, error)
 	// LoadVantageRun is one stored report, for its mode.
 	LoadVantageRun(ctx context.Context, id int64) (store.VantageRecord, error)
 }
@@ -193,7 +194,7 @@ func Build(ctx context.Context, r Reader, appID int64, gateway GatewayCounts) (S
 	}
 
 	// Dragnet's stored findings: what the shipped code leaks.
-	leaks, err := r.ListFindings(ctx, appID)
+	leaks, err := leakFindings(ctx, r, appID)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("posture: dragnet findings: %w", err)
 	}
@@ -352,7 +353,7 @@ func Timeline(ctx context.Context, r Reader, appID int64, limit int) ([]Timeline
 		})
 	}
 
-	leaks, err := r.ListFindings(ctx, appID)
+	leaks, err := leakFindings(ctx, r, appID)
 	if err != nil {
 		return nil, fmt.Errorf("posture: timeline leaks: %w", err)
 	}
@@ -419,4 +420,22 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// leakFindings returns the stored Dragnet findings that count as leaks. The store
+// drops false positives when it loads a report. The stored findings do not carry
+// their class, so the report is assessed again here, which keeps a structural
+// finding (a route map entry) from counting as a leak.
+func leakFindings(ctx context.Context, r Reader, appID int64) ([]dragnet.Finding, error) {
+	rep, ok, err := r.LoadReport(ctx, appID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var out []dragnet.Finding
+	for _, f := range dragnet.Assess(rep).Findings {
+		if f.Class != "structural" {
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }

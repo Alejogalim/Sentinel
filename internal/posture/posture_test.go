@@ -36,7 +36,9 @@ func (f fixture) ListCanaries(context.Context, int64) ([]store.Canary, error) { 
 func (f fixture) ListNightscopeHits(context.Context, int64, int) ([]store.NightscopeHit, error) {
 	return f.hits, nil
 }
-func (f fixture) ListFindings(context.Context, int64) ([]dragnet.Finding, error) { return f.leaks, nil }
+func (f fixture) LoadReport(context.Context, int64) (dragnet.Report, bool, error) {
+	return dragnet.Report{Findings: f.leaks}, true, nil
+}
 func (f fixture) LoadVantageRun(context.Context, int64) (store.VantageRecord, error) {
 	if f.report.ID == 0 {
 		return store.VantageRecord{}, errors.New("no report")
@@ -118,6 +120,27 @@ func TestExposureFloorsAtZero(t *testing.T) {
 	s, _ := Build(context.Background(), f, 1, GatewayCounts{})
 	if s.Exposure == nil || *s.Exposure != 0 {
 		t.Errorf("exposure = %v, want 0", s.Exposure)
+	}
+}
+
+// An accepted leak still costs exposure, and a structural finding (a route map
+// entry, not a leak) costs nothing.
+func TestLeaksCountAcceptedAndSkipStructural(t *testing.T) {
+	f := baseFixture()
+	f.leaks = []dragnet.Finding{
+		{ID: "F-1", Severity: dragnet.Critical, Accepted: true},
+		{ID: "F-2", Severity: dragnet.High, Class: "structural"},
+	}
+	s, err := Build(context.Background(), f, 1, GatewayCounts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Inputs.Leaks.Total != 1 || s.Inputs.Leaks.Critical != 1 {
+		t.Fatalf("leaks = %+v, want one critical", s.Inputs.Leaks)
+	}
+	// 60 - 18 = 42
+	if s.Exposure == nil || *s.Exposure != 42 {
+		t.Errorf("exposure = %v, want 42", s.Exposure)
 	}
 }
 

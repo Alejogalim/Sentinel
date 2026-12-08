@@ -9,7 +9,7 @@ import { api } from '../lib/api'
 import { openExternal } from '../lib/openExternal'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
-import { copyabilityBand, copyabilityOf } from '../lib/score'
+import { exposureBand, exposureOf, type ExposureBand } from '../lib/score'
 import { cn } from '../lib/utils'
 
 type Filter = 'all' | 'attention' | 'unscanned'
@@ -76,7 +76,8 @@ export function Apps({
             return [
               app.id,
               {
-                score: report.score,
+                exposure: exposureOf(report),
+                band: exposureBand(report),
                 scannedAt: report.scannedAt,
                 critical,
                 high,
@@ -214,9 +215,9 @@ export function Apps({
             {shown.map((app) => {
               const summary = summaries[app.id]
               const open = summary ? summary.critical + summary.high : 0
-              const band = summary ? copyabilityBand(copyabilityOf(summary.score)) : null
+              const band = summary ? summary.band : null
               const tone = band
-                ? (band.tone.replace('text-', '') as 'ember' | 'gold' | 'verdigris')
+                ? (band.tone.replace('text-', '') as 'ember' | 'gold' | 'ash')
                 : 'ash'
               const stateLabel = band ? band.label : 'Not scanned'
               return (
@@ -243,19 +244,21 @@ export function Apps({
                       <div
                         className={cn(
                           'font-mono text-[22px] leading-none tabular-nums',
-                          summary ? copyabilityBand(copyabilityOf(summary.score)).tone : 'text-ivory',
+                          summary ? summary.band.tone : 'text-ivory',
                         )}
                       >
-                        {summary ? copyabilityOf(summary.score) : '—'}
+                        {summary ? (summary.exposure ?? 'Not measured') : '—'}
                       </div>
                       <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                        {summary ? 'copyability' : 'not scored'}
+                        {summary ? (summary.exposure === null ? 'nothing readable' : 'exposure') : 'not scanned'}
                       </div>
                       <div className="mt-1 text-[11px] text-ash">
                         {summary
-                          ? open > 0
-                            ? `${open} to review · ${summary.total} findings`
-                            : `No critical findings · ${summary.total} total`
+                          ? summary.exposure === null
+                            ? 'Nothing readable to score'
+                            : open > 0
+                              ? `${open} to review · ${summary.total} findings`
+                              : `No critical findings · ${summary.total} total`
                           : 'Never scanned'}
                         {summary && (
                           <span className="text-ash-dim"> · Scanned {ago(summary.scannedAt)}</span>
@@ -349,7 +352,8 @@ export function Apps({
 }
 
 type ScanSummary = {
-  score: number
+  exposure: number | null
+  band: ExposureBand
   scannedAt: string
   critical: number
   high: number

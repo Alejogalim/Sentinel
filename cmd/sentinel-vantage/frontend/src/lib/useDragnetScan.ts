@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { api, type Consent, type ScanReport } from './api'
-import { copyabilityOf } from './score'
+import { exposureOf } from './score'
 import { useAIStatus } from './useAIStatus'
 import type { CoreStatus } from './useCore'
 
@@ -59,10 +59,11 @@ export function useDragnetScan({
         return null
       }
       onReport(next)
+      const exposure = exposureOf(next)
       setAnnouncement(
         `Scan finished. ${next.findings.length} ${
           next.findings.length === 1 ? 'finding' : 'findings'
-        }. Copyability ${copyabilityOf(next.score)} out of 100 — higher is easier to clone.`,
+        }. ${exposure === null ? 'Exposure not measured.' : `Exposure ${exposure} out of 100 — lower is better.`}`,
       )
       return next
     } catch (e) {

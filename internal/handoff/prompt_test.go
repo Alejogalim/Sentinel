@@ -68,3 +68,29 @@ func TestBuildBatchPromptCoversEveryFinding(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretsSectionOnlyForSecretFindings(t *testing.T) {
+	secret := dragnet.Finding{
+		ID:       "S-001",
+		Severity: dragnet.Critical,
+		Category: dragnet.CatSecret,
+		Location: dragnet.Location{File: "server/config.ts", Line: 3},
+		Evidence: "key: redacted",
+		Why:      "A live key ships in the bundle.",
+	}
+	plain := dragnet.Finding{ID: "F-009", Severity: dragnet.Low, Category: dragnet.CatPrompt, Why: "Minor."}
+	const marker = "## Secrets"
+
+	if out := BuildPrompt(PromptInput{AppID: 7, AppName: "Demo", Folder: "/src", Finding: secret}); !strings.Contains(out, marker) || !strings.Contains(out, "closed_pending_rotation") {
+		t.Errorf("single prompt for a secret lacks the SECRETS section")
+	}
+	if out := BuildPrompt(PromptInput{AppID: 7, AppName: "Demo", Folder: "/src", Finding: plain}); strings.Contains(out, marker) {
+		t.Errorf("single prompt for a non-secret has a SECRETS section")
+	}
+	if out := BuildBatchPrompt(BatchPromptInput{AppID: 7, AppName: "Demo", Folder: "/src", Findings: []dragnet.Finding{plain}}); strings.Contains(out, marker) {
+		t.Errorf("batch prompt with no secrets has a SECRETS section")
+	}
+	if out := BuildBatchPrompt(BatchPromptInput{AppID: 7, AppName: "Demo", Folder: "/src", Findings: []dragnet.Finding{plain, secret}}); !strings.Contains(out, marker) {
+		t.Errorf("batch prompt with a secret lacks the SECRETS section")
+	}
+}

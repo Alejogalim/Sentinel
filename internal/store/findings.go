@@ -30,11 +30,11 @@ func (s *Store) SaveFindings(ctx context.Context, appID int64, findings []dragne
 			file = f.Location.File
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO findings (id, app_id, severity, category, url, file, line, evidence, why, fix, autofix, created)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO findings (id, app_id, severity, category, url, file, line, evidence, why, fix, autofix, created, rule)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			f.ID, appID, string(f.Severity), string(f.Category),
 			nullIfEmpty(url), nullIfEmpty(file), f.Location.Line,
-			f.Evidence, f.Why, f.Fix, boolInt(f.Autofix), now,
+			f.Evidence, f.Why, f.Fix, boolInt(f.Autofix), now, nullIfEmpty(f.Rule),
 		); err != nil {
 			return fmt.Errorf("store: insert finding %s: %w", f.ID, err)
 		}
@@ -48,7 +48,7 @@ func (s *Store) SaveFindings(ctx context.Context, appID int64, findings []dragne
 // ListFindings returns an app's stored findings, worst first.
 func (s *Store) ListFindings(ctx context.Context, appID int64) ([]dragnet.Finding, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, severity, category, url, file, line, evidence, why, fix, autofix
+		`SELECT id, severity, category, url, file, line, evidence, why, fix, autofix, COALESCE(rule, '')
 		 FROM findings WHERE app_id = ?
 		 ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, id`,
 		appID)
@@ -65,7 +65,7 @@ func (s *Store) ListFindings(ctx context.Context, appID int64) ([]dragnet.Findin
 			line     int
 			autofix  int
 		)
-		if err := rows.Scan(&f.ID, &f.Severity, &f.Category, &url, &fil, &line, &f.Evidence, &f.Why, &f.Fix, &autofix); err != nil {
+		if err := rows.Scan(&f.ID, &f.Severity, &f.Category, &url, &fil, &line, &f.Evidence, &f.Why, &f.Fix, &autofix, &f.Rule); err != nil {
 			return nil, fmt.Errorf("store: scan finding: %w", err)
 		}
 		f.Location.URL = deref(url)

@@ -62,6 +62,15 @@ func (e *mcpEnv) toolDismissFinding(ctx context.Context, args json.RawMessage) (
 		return nil, &mcp.ToolError{Code: "not_found", Message: fmt.Sprintf(
 			"no open Dragnet finding has item %q; list_findings shows the open ones", a.ItemID)}
 	}
+	// An agent may not dismiss what only a person can decide: a leaked credential
+	// stays real until it is rotated, and a source map stays exposed until the
+	// build stops shipping it.
+	switch f.Category {
+	case dragnet.CatSecret:
+		return nil, &mcp.ToolError{Code: "invalid_input", Message: "a leaked credential is real until rotated, so a person must decide"}
+	case dragnet.CatSourcemap:
+		return nil, &mcp.ToolError{Code: "invalid_input", Message: "only fixing the build closes it"}
+	}
 	if e.dismissed >= dismissSessionBudget {
 		return nil, &mcp.ToolError{Code: "budget_spent", Message: fmt.Sprintf(
 			"this session has dismissed %d findings, its limit; a person can dismiss the rest in Sentinel", dismissSessionBudget)}
@@ -69,7 +78,7 @@ func (e *mcpEnv) toolDismissFinding(ctx context.Context, args json.RawMessage) (
 
 	var res struct {
 		Fingerprint string `json:"fingerprint"`
-		Score       int    `json:"score"`
+		Exposure    *int   `json:"exposure"`
 	}
 	if err := e.call(ctx, http.MethodPost, "/api/dragnet/dismiss", map[string]any{
 		"appId":     app.ID,
@@ -84,6 +93,6 @@ func (e *mcpEnv) toolDismissFinding(ctx context.Context, args json.RawMessage) (
 		"dismissed":   true,
 		"itemId":      a.ItemID,
 		"fingerprint": res.Fingerprint,
-		"score":       res.Score,
+		"exposure":    res.Exposure,
 	}, nil
 }

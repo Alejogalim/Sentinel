@@ -1,12 +1,24 @@
-import { useId, useMemo } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Search } from 'lucide-react'
-import type { Finding } from '../../lib/api'
-import { SEVERITIES, categoryLabel, findingKey, plainTitle, shortLocation } from '../../lib/findings'
+import { ChevronDown, Search } from 'lucide-react'
+import type { Coverage, Finding } from '../../lib/api'
+import {
+  SEVERITIES,
+  categoryLabel,
+  coverageLine,
+  findingKey,
+  plainTitle,
+  shortLocation,
+  skippedLines,
+} from '../../lib/findings'
+import { cn } from '../../lib/utils'
 import { FindingRow, FixedRow } from './FindingRow'
 
 export function FindingList(p: {
-  findings: Finding[]                 // open, already filtered by the screen
+  findings: Finding[]                 // open exposure findings, already filtered by the screen
+  structural: Finding[]               // structural findings, already filtered by the screen
+  structuralTotal: number             // all structural findings, for the count
+  coverage?: Coverage                 // what the last scan covered, for the zero-findings line
   fixed: Finding[]                    // closed since the previous report, shown first with a check
   hasFolder: boolean
   query: string
@@ -16,18 +28,22 @@ export function FindingList(p: {
   onCopyFix: (f: Finding) => void
   onDismiss: (f: Finding) => void
 }) {
-  const { findings, fixed, query, onQuery, hasFolder } = p
+  const { findings, structural, structuralTotal, coverage, fixed, query, onQuery, hasFolder } = p
   const reduce = useReducedMotion()
   const fixedHeadingId = useId()
+  const structuralHeadingId = useId()
+  const structuralPanelId = useId()
+  const [structuralOpen, setStructuralOpen] = useState(false)
   const q = query.trim().toLowerCase()
 
   const openRows = useMemo(() => arrange(findings, q), [findings, q])
   const fixedRows = useMemo(() => arrange(fixed, q), [fixed, q])
-  const nothingVisible = openRows.length === 0 && fixedRows.length === 0
+  const structuralRows = useMemo(() => arrange(structural, q), [structural, q])
+  const noOpen = openRows.length === 0 && fixedRows.length === 0
 
   return (
     <div className="flex flex-col gap-4">
-      {(findings.length > 6 || query !== '') && (
+      {(findings.length + structuralTotal > 6 || query !== '') && (
         <div className="relative">
           <Search
             aria-hidden
@@ -92,17 +108,66 @@ export function FindingList(p: {
         </ul>
       )}
 
-      {nothingVisible &&
+      {structuralTotal > 0 && (structuralRows.length > 0 || !q) && (
+        <section aria-labelledby={structuralHeadingId} className="rounded-lg bg-panel">
+          <button
+            type="button"
+            aria-expanded={structuralOpen}
+            aria-controls={structuralPanelId}
+            onClick={() => setStructuralOpen((o) => !o)}
+            className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40 focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold"
+          >
+            <span
+              id={structuralHeadingId}
+              className="flex-1 text-[10px] font-medium uppercase tracking-[0.08em] text-ash"
+            >
+              {`Structural, not scored (${structuralTotal})`}
+            </span>
+            <ChevronDown
+              aria-hidden
+              strokeWidth={1.5}
+              className={cn('size-4 shrink-0 text-ash transition-transform', structuralOpen && 'rotate-180')}
+            />
+          </button>
+          {structuralOpen && (
+            <div id={structuralPanelId} className="border-t border-seam/60 px-4 pb-3 pt-3">
+              <p className="m-0 text-[13px] text-ash">
+                {`Structural, not scored: ${structuralTotal} ${structuralTotal === 1 ? 'route or surface' : 'routes and surfaces'} anyone who loads the app gets. Sentinel can make them less useful, not invisible.`}
+              </p>
+              <ul aria-label="Structural findings" className="mt-3 divide-y divide-seam rounded-md">
+                {structuralRows.map((f) => (
+                  <FindingRow
+                    key={f.id}
+                    finding={f}
+                    structural
+                    hasFolder={hasFolder}
+                    onFixWithAgent={p.onFixWithAgent}
+                    onFixAuto={p.onFixAuto}
+                    onCopyFix={p.onCopyFix}
+                    onDismiss={p.onDismiss}
+                  />
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
+      {noOpen &&
         (q ? (
-          <p role="status" className="m-0 rounded-lg bg-panel px-6 py-8 text-center text-[13px] text-ash">
-            {`No finding matches "${query.trim()}"`}
-          </p>
+          structuralRows.length === 0 && (
+            <p role="status" className="m-0 rounded-lg bg-panel px-6 py-8 text-center text-[13px] text-ash">
+              {`No finding matches "${query.trim()}"`}
+            </p>
+          )
         ) : (
           <div className="rounded-lg bg-panel px-6 py-10 text-center">
-            <p className="m-0 text-[15px] text-ivory">Nothing to fix. Your app looks well hidden.</p>
-            <p className="m-0 mt-1 text-[13px] text-ash">
-              Scan again after you ship changes to keep it that way.
-            </p>
+            <p className="m-0 text-[15px] text-ivory">{coverageLine(coverage)}</p>
+            {skippedLines(coverage).map((line) => (
+              <p key={line} className="m-0 mt-1 text-[13px] text-ash">
+                {line}
+              </p>
+            ))}
           </div>
         ))}
     </div>

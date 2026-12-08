@@ -28,6 +28,9 @@ type folderRead struct {
 	bytes    int64
 	// movable marks the modules a move_to_server fix can carry, by file.
 	movable map[string]bool
+	// skipped and ignoredFiles feed Report.Coverage.
+	skipped      []Skip
+	ignoredFiles int
 }
 
 // walkedFile is one text file the walk kept. Bodies are read after the walk, so
@@ -58,7 +61,10 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 	out.notes = append(out.notes, "stack: "+detectStack(abs))
 
 	var listed []walkedFile
+	var asars []walkedFile
 	ignoredFiles := 0
+	oversized := 0
+	unreadable := 0
 	notShipped := map[PathClass]int{}
 	err = filepath.WalkDir(abs, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -71,6 +77,10 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 		slash := filepath.ToSlash(rel)
 		if d.IsDir() {
 			if rel == "." {
+				return nil
+			}
+			// Build output is skipped for text, but a packaged app.asar inside it ships.
+			if asarBuildDirs[d.Name()] && !ignore(rel+"/") {
 				return nil
 			}
 			if shouldSkipDir(d.Name(), rel, ignore) {
@@ -89,10 +99,21 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 			ignoredFiles++
 			return nil
 		}
+		if underAsarBuildDir(slash) && !isAsarFile(slash) {
+			return nil
+		}
+		if isAsarFile(slash) {
+			asars = append(asars, walkedFile{abs: path, rel: slash})
+			return nil
+		}
 		// Keys and certificates are reported by name and size alone; their
 		// contents are never read.
 		out.findings = append(out.findings, sensitiveFileFindings(slash, st.Size(), false)...)
-		if isLockfile(slash) || !scannable(d.Name()) || st.Size() > maxFileBytes {
+		if isLockfile(slash) || !scannable(d.Name()) {
+			return nil
+		}
+		if st.Size() > maxFileBytes {
+			oversized++
 			return nil
 		}
 		if cls := classifyPath(slash); cls == ClassGenerated || cls == ClassVendored {
@@ -106,22 +127,46 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 		return out, err
 	}
 
+	// Packaged apps ship their code inside app.asar. Each archive's text is read as
+	// shipped client code, and its findings name the archive as their file.
+	for _, a := range asars {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		res, err := scanAsar(a.abs, a.rel)
+		if err != nil {
+			out.skipped = append(out.skipped, Skip{What: a.rel, Why: "archive not read: " + err.Error(), Count: 1})
+			continue
+		}
+		for i := range res.findings {
+			res.findings[i].Autofix = false
+		}
+		out.findings = append(out.findings, res.findings...)
+		out.files += res.files
+		out.bytes += res.bytes
+		if res.skipped > 0 {
+			out.skipped = append(out.skipped, Skip{What: a.rel + " entries", Why: "unpacked or linked, so their bytes are not in the archive", Count: res.skipped})
+		}
+	}
+
 	// One pass over the listed files settles which are terminal tooling; the rules
 	// below then read each body once.
 	marked := toolingMarks(listed)
+	desktop := detectDesktop(abs)
 	for _, f := range listed {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
 		body, err := os.ReadFile(f.abs)
 		if err != nil {
+			unreadable++
 			continue
 		}
 		out.files++
 		out.bytes += int64(len(body))
 
 		text := string(body)
-		cls := classifyPath(f.rel)
+		cls := desktopShipped(desktop, f.rel, classifyPath(f.rel))
 		if cls == ClassClient && isToolingFile(f.rel, body, marked) {
 			cls = ClassTooling
 		}
@@ -154,7 +199,34 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 	if note := notShippedNote(notShipped); note != "" {
 		out.notes = append(out.notes, note)
 	}
+	out.skipped = append(out.skipped, notShippedSkips(notShipped)...)
+	if oversized > 0 {
+		out.skipped = append(out.skipped, Skip{What: "files over the size limit", Why: "larger than the scan reads, so never opened", Count: oversized})
+	}
+	if unreadable > 0 {
+		out.skipped = append(out.skipped, Skip{What: "unreadable files", Why: "could not be opened, so not scanned", Count: unreadable})
+	}
+	out.ignoredFiles = ignoredFiles
 	return out, nil
+}
+
+// notShippedSkips turns the walk's set-aside counts into Coverage skips. Test,
+// server and tooling files were read for secrets only; generated and vendored
+// files were not read at all.
+func notShippedSkips(counts map[PathClass]int) []Skip {
+	var out []Skip
+	for _, c := range []PathClass{ClassTest, ClassServer, ClassTooling, ClassGenerated, ClassVendored} {
+		n := counts[c]
+		if n == 0 {
+			continue
+		}
+		why := "read for secrets only, not shipped to a browser"
+		if c == ClassGenerated || c == ClassVendored {
+			why = "build or dependency output, not read"
+		}
+		out = append(out, Skip{What: c.String() + " files", Why: why, Count: n})
+	}
+	return out
 }
 
 // npmrcMaxBytes bounds the .npmrc files read for tokens; a real one is a few lines.
@@ -401,6 +473,7 @@ func mergeConsent(merged *Consent, next Consent) {
 // bodies than the scan sends.
 func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, error) {
 	started := time.Now()
+	inlineBefore := inlineSuppressed.Load()
 	read, err := readFolder(ctx, root)
 	if err != nil {
 		return Report{}, err
@@ -415,17 +488,21 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 		Notes:     read.notes,
 		Findings:  read.findings,
 	}
+	rep.Coverage.Skipped = read.skipped
+	rep.Coverage.Suppressed.IgnoreFile = read.ignoredFiles
 
 	if opts.AI != nil || opts.Collect != nil {
 		for _, src := range triagePlan(read.abs, rep.Findings) {
-			extra, note := triageText(ctx, opts, src.text, "", src.rel, rep.Findings)
+			extra, note, ran := triageText(ctx, opts, src.text, "", src.rel, rep.Findings)
 			rep.Findings = append(rep.Findings, extra...)
 			if note != "" {
 				rep.Notes = append(rep.Notes, note)
 			}
+			rep.Coverage.AITriage = rep.Coverage.AITriage || ran
 		}
 	}
 
+	rep.Coverage.Suppressed.Inline = int(inlineSuppressed.Load() - inlineBefore)
 	finish(&rep, started)
 	settleAutofix(read.abs, rep.Findings)
 	return rep, nil

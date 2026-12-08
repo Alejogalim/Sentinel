@@ -485,7 +485,10 @@ func TestRunRefusesPublicTargetWithoutOptIn(t *testing.T) {
 
 func TestRunFolderOnly(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "config.ts"),
+	if err := os.MkdirAll(filepath.Join(root, "server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "server", "config.ts"),
 		[]byte(`export const KEY = "sk-proj-go-demo-0123456789abcdef"`), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -147,7 +147,13 @@ func storedFindings(ctx context.Context, st *store.Store, appID int64) ([]dragne
 		return nil, err
 	}
 	if cached {
-		return rep.Findings, nil
+		var open []dragnet.Finding
+		for _, f := range rep.Findings {
+			if !f.Accepted {
+				open = append(open, f)
+			}
+		}
+		return open, nil
 	}
 	return st.ListFindings(ctx, appID)
 }

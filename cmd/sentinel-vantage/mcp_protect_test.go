@@ -251,8 +251,8 @@ func TestMCPMeasureReportsWhatIsStoredAndWhatPerimeterSays(t *testing.T) {
 	if ap := f.callTool(t, "apply_fix", map[string]any{"appId": f.app.ID, "itemId": item, "diffHash": hash, "dryRun": false, "branch": false}); ap.isError {
 		t.Fatalf("apply_fix failed: %s", ap.raw)
 	}
-	if v := f.callTool(t, "verify_fix", f.fixArgsFor(item)); v.structured["verdict"] != "closed" {
-		t.Fatalf("verify = %s, want closed", v.raw)
+	if v := f.callTool(t, "verify_fix", f.fixArgsFor(item)); v.structured["verdict"] != "closed_source_only" {
+		t.Fatalf("verify = %s, want closed_source_only", v.raw)
 	}
 
 	got := f.callTool(t, "measure", map[string]any{"appId": f.app.ID})
@@ -273,8 +273,8 @@ func TestMCPMeasureReportsWhatIsStoredAndWhatPerimeterSays(t *testing.T) {
 			t.Errorf("number %s lacks a source or at: %v", name, n)
 		}
 	}
-	if values["fixes.verified"] != float64(1) || values["fixes.applied"] != float64(0) {
-		t.Errorf("fix counts = verified %v applied %v, want 1 and 0", values["fixes.verified"], values["fixes.applied"])
+	if values["fixes.verified"] != float64(0) || values["fixes.applied"] != float64(1) {
+		t.Errorf("fix counts = verified %v applied %v, want 0 and 1 (no build ran, so the verdict is closed_source_only)", values["fixes.verified"], values["fixes.applied"])
 	}
 	// verify_fix re-scanned the folder and stored that report, so the stored count
 	// is the post-fix one: the finding is gone.

@@ -6,12 +6,13 @@ import (
 )
 
 // validSourceMapBody reports whether body is a source map (v3 JSON with
-// mappings and sources). hasSourcesContent is true when at least one original
-// file is embedded; sources counts the listed originals.
-func validSourceMapBody(body []byte) (ok bool, hasSourcesContent bool, sources int) {
+// mappings and sources). embedded counts the original files whose source the
+// map carries (non-null sourcesContent entries); sources counts the listed
+// originals.
+func validSourceMapBody(body []byte) (ok bool, embedded, sources int) {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 || body[0] != '{' {
-		return false, false, 0
+		return false, 0, 0
 	}
 	var m struct {
 		Mappings       *string           `json:"mappings"`
@@ -19,16 +20,15 @@ func validSourceMapBody(body []byte) (ok bool, hasSourcesContent bool, sources i
 		SourcesContent []json.RawMessage `json:"sourcesContent"`
 	}
 	if err := json.Unmarshal(body, &m); err != nil {
-		return false, false, 0
+		return false, 0, 0
 	}
 	if m.Mappings == nil || m.Sources == nil {
-		return false, false, 0
+		return false, 0, 0
 	}
 	for _, c := range m.SourcesContent {
 		if !bytes.Equal(bytes.TrimSpace(c), []byte("null")) {
-			hasSourcesContent = true
-			break
+			embedded++
 		}
 	}
-	return true, hasSourcesContent, len(m.Sources)
+	return true, embedded, len(m.Sources)
 }

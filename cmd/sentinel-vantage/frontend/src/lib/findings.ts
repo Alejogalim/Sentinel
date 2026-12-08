@@ -1,4 +1,4 @@
-import type { Finding } from './api'
+import type { Coverage, Finding } from './api'
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
 
@@ -121,4 +121,49 @@ export const plainTitle: Record<Finding['category'], string> = {
 /** How a finding gets fixed, as the user thinks about it. */
 export function effortOf(f: Finding): 'auto' | 'agent' {
   return f.autofix ? 'auto' : 'agent'
+}
+
+/** What a copier gets from this finding, as a plain sentence for the row. */
+export const gainLine: Record<Finding['category'], string> = {
+  secret: 'A copier can spend your account',
+  logic_in_client: 'A copier reads your rules',
+  sourcemap: 'A copier reads your source',
+  prompt_leak: 'A copier reuses your prompt',
+  endpoint_map: 'A copier sees your API surface',
+  debug_artifact: 'Internals leak',
+}
+
+/** How sure the scanner is, with a hint for the chip's tooltip. */
+export const confidenceLabel: Record<NonNullable<Finding['confidence']>, { label: string; hint: string }> = {
+  confirmed: { label: 'Confirmed', hint: 'Proved: a request or an exact match in the code confirmed it.' },
+  likely: { label: 'Likely', hint: 'A strong match. Sentinel is confident but did not prove it.' },
+  possible: { label: 'Possible', hint: 'A pattern that may or may not be a real leak. Check it before you act.' },
+}
+
+/** Structural findings are routes and surfaces the app must ship; they are not scored or closable. */
+export function isStructural(f: Finding): boolean {
+  return f.class === 'structural'
+}
+
+/** Splits a report's findings into the closable exposure list and the structural list. */
+export function splitFindings(findings: Finding[]): { open: Finding[]; structural: Finding[] } {
+  const open: Finding[] = []
+  const structural: Finding[] = []
+  for (const f of findings) (isStructural(f) ? structural : open).push(f)
+  return { open, structural }
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+/** The zero-findings line: what the scan covered. Coverage comes from the core. */
+export function coverageLine(c?: Coverage): string {
+  if (!c) return 'Nothing found in this scan.'
+  return `Nothing found by ${plural(c.rules, 'rule', 'rules')} across ${plural(c.files, 'file', 'files')}.`
+}
+
+/** One line per skipped group, so a clean result never hides what was not read. */
+export function skippedLines(c?: Coverage): string[] {
+  return (c?.skipped ?? []).map((s) => `Skipped ${s.count} ${s.what}: ${s.why}.`)
 }

@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/plans.ts","category":"logic_in_client"},{"file":"src/gate.ts","category":"logic_in_client"}],"mustNotFind":[{"file":"src/pricing.ts","category":"logic_in_client"},{"file":"src/form.ts","category":"logic_in_client"}]}

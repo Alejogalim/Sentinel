@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"public/prompts/booking.txt","category":"prompt_leak"}],"mustNotFind":[{"file":"docs/prompts/booking.txt","category":"prompt_leak"}]}

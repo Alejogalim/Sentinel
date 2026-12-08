@@ -1,7 +1,7 @@
 // A simulated coding agent for the handoff tests. The fake `claude` shim (bin/claude) calls runAgent():
 // it talks to the REAL `sentinel-vantage mcp` server over stdio JSON-RPC, parses the finding table
 // out of the prompt it was given, and acts like a careful agent would:
-//   debug_artifact  remove the console.log line at the reported location, then verify_fix (expects closed)
+//   debug_artifact  remove the console.log line at the reported location, then verify_fix (no build: expects closed_source_only)
 //   first prompt_leak or endpoint_map  dismiss_finding with a reason (a false positive)
 //   everything else  nothing
 // It edits files only under its cwd. Each step waits STEP_DELAY_MS first.

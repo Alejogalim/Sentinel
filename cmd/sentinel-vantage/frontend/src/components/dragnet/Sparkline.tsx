@@ -14,11 +14,14 @@ export function Sparkline({
   width = 200,
   height = 48,
   className,
+  modelBreak,
 }: {
   values: number[]
   width?: number
   height?: number
   className?: string
+  /** Index of the first value from the current scoring model. Earlier values are drawn muted, with a dashed marker at the change. */
+  modelBreak?: number
 }) {
   const gradientId = `sparkline-${useId().replace(/:/g, '')}`
   if (values.length === 0) return null
@@ -33,10 +36,14 @@ export function Sparkline({
     y: flat ? height / 2 : PAD + ((max - v) / span) * innerH,
   }))
   const end = points[points.length - 1]
-  const line = points
-    .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
-    .join('')
-  const area = `${line}L${end.x.toFixed(2)} ${height}L${points[0].x.toFixed(2)} ${height}Z`
+  const pathOf = (ps: { x: number; y: number }[]) =>
+    ps.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join('')
+  // Values before the break are a previous scoring model: drawn muted, and the
+  // gold fill starts at the break. The segment across the break joins the two.
+  const cut = modelBreak !== undefined && modelBreak > 0 && modelBreak < values.length ? modelBreak : 0
+  const main = cut ? points.slice(cut - 1) : points
+  const mainLine = pathOf(main)
+  const area = `${mainLine}L${end.x.toFixed(2)} ${height}L${main[0].x.toFixed(2)} ${height}Z`
 
   return (
     <svg
@@ -56,8 +63,31 @@ export function Sparkline({
             </linearGradient>
           </defs>
           <path d={area} fill={`url(#${gradientId})`} />
+          {cut > 0 && (
+            <>
+              <path
+                d={pathOf(points.slice(0, cut))}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.5}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                className="text-ash-dim"
+              />
+              <line
+                x1={(points[cut - 1].x + points[cut].x) / 2}
+                x2={(points[cut - 1].x + points[cut].x) / 2}
+                y1={PAD}
+                y2={height - PAD}
+                stroke="currentColor"
+                strokeWidth={1}
+                strokeDasharray="2 2"
+                opacity={0.5}
+              />
+            </>
+          )}
           <path
-            d={line}
+            d={mainLine}
             fill="none"
             stroke="currentColor"
             strokeWidth={1.5}

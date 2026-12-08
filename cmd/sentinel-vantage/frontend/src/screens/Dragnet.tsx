@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, type ApplyAllResult, type DismissResult, type Finding } from '../lib/api'
+import { api, type ApplyAllResult, type DismissKind, type Finding } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { AiTriageToggle } from '../components/AiTriageToggle'
 import { AgentFixDialog } from '../components/AgentFixDialog'
 import { ConsentDialog } from '../components/ConsentDialog'
-import { DismissFindingDialog } from '../components/DismissFindingDialog'
+import { DismissFindingDialog, dismissNote as noteForDismiss } from '../components/DismissFindingDialog'
 import { DismissedList } from '../components/DismissedList'
 import { FixDialog } from '../components/FixDialog'
 import { FindingList } from '../components/dragnet/FindingList'
 import { AutoFixDialog } from '../components/dragnet/AutoFixDialog'
 import { NextStep, type AgentChoice } from '../components/dragnet/NextStep'
 import { ScoreHero } from '../components/dragnet/ScoreHero'
+import { RotationPanel } from '../components/dragnet/RotationPanel'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
@@ -20,8 +21,8 @@ import { copyText } from '../lib/clipboard'
 import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
 import { splitNotes, useDragnetReport, useDragnetWork } from '../lib/useDragnetReport'
-import { copyabilityOf } from '../lib/score'
-import { countTotals, filterGroups, groupFindings, shortLocation } from '../lib/findings'
+import { exposureOf } from '../lib/score'
+import { countTotals, filterGroups, groupFindings, shortLocation, splitFindings } from '../lib/findings'
 
 type UiState = 'never' | 'scanning' | 'ready' | 'working' | 'clean'
 
@@ -42,8 +43,8 @@ export function Dragnet({
   const { choice, setChoice, agents } = useAgentChoice()
 
   const [autoOpen, setAutoOpen] = useState(false)
-  /** Copyability when the automatic fixes were opened, for the result toast's "before → after". */
-  const autoFrom = useRef(0)
+  /** Exposure when the automatic fixes were opened, for the result toast's "before → after". */
+  const autoFrom = useRef<number | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
 
@@ -114,6 +115,11 @@ export function Dragnet({
     onReport: applyReport,
   })
 
+  /** Closable findings drive the score and the list; structural ones are listed and never scored. */
+  const split = useMemo(() => splitFindings(report?.findings ?? []), [report])
+  const closable = split.open
+  const structural = split.structural
+
   useEffect(() => {
     selectedRef.current = selected
   }, [selected])
@@ -129,12 +135,12 @@ export function Dragnet({
     setActionError(null)
   }, [selected])
 
-  // A stored report that is already clean ends a working state (a reload, or a
+  // A stored report with no closable findings ends a working state (a reload, or a
   // watch tick that saw the fixes land).
   useEffect(() => {
-    if (selected === null || working === null || report === null || report.findings.length > 0) return
-    finishWork(selected, copyabilityOf(report.score))
-  }, [report, working, selected, finishWork])
+    if (selected === null || working === null || report === null || closable.length > 0) return
+    finishWork(selected, exposureOf(report))
+  }, [report, closable, working, selected, finishWork])
 
   const isWorking = working !== null
 
@@ -157,46 +163,48 @@ export function Dragnet({
       pushToast(`Your agent marked ${grew} ${grew === 1 ? 'finding' : 'findings'} as not an issue. Review them under Dismissed.`)
   }, [isWorking, dismissedCount, pushToast])
 
-  /** A dismissal leaves the stored report: re-read it so findings and score match the core. */
-  function afterDismiss(appId: number, result: DismissResult) {
+  /** A dismissal leaves the stored report: re-read it so findings and exposure match the core. */
+  function afterDismiss(appId: number, kind: DismissKind) {
     dismissDone.current = true
     setDismissVersion((v) => v + 1)
-    const said = `Marked as not an issue. ${result.dismissed} dismissed for this app.`
+    const said = noteForDismiss(kind)
     setDismissNote(said)
     window.requestAnimationFrame(() => dismissNoteRef.current?.focus())
     refresh().catch(() => {
       if (selectedRef.current === appId)
-        setDismissNote(`${said} The report did not refresh; scan again to see the new score.`)
+        setDismissNote(`${said} The report did not refresh; scan again to see the new exposure.`)
     })
   }
 
   /** Opens the automatic fixes for review. Nothing is written until the dialog's Apply. */
   function openAutoFix() {
     if (selected === null || !report) return
-    autoFrom.current = copyabilityOf(report.score)
+    autoFrom.current = exposureOf(report)
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setAutoOpen(true)
   }
 
-  /** The dialog applied the fixes: say what happened, then re-read the report. */
+  /** The dialog applied the fixes: re-read the report first, then say what moved. */
   async function autoApplied(appId: number, res: ApplyAllResult) {
     if (appId !== selectedRef.current) return
     const before = autoFrom.current
-    const after = copyabilityOf(res.score)
+    let after: number | null = null
+    try {
+      const next = await refresh()
+      after = next ? exposureOf(next) : null
+    } catch {
+      if (appId === selectedRef.current)
+        setActionError('The fixes applied, but the report did not refresh. Scan again to see the new exposure.')
+    }
     const n = res.applied.length
     const word = n === 1 ? 'fix' : 'fixes'
+    const moved = before !== null && after !== null ? ` Exposure ${before} → ${after}.` : ''
     if (n === 0) pushToast('No automatic fix was applied.')
     else if (res.mode === 'branch' && res.branch)
-      pushToast(
-        `Applied ${n} ${word} on ${res.branch}. Copyability ${before} → ${after}. Review: git diff ${res.from ?? 'HEAD'}..${res.branch}`,
-      )
-    else pushToast(`Applied ${n} ${word} in place. Copyability ${before} → ${after}.`)
+      pushToast(`Applied ${n} ${word} on ${res.branch}.${moved} Review: git diff ${res.from ?? 'HEAD'}..${res.branch}`)
+    else pushToast(`Applied ${n} ${word} in place.${moved}`)
     const k = res.skipped.length
     if (k > 0) pushToast(`${k} ${k === 1 ? 'fix' : 'fixes'} skipped: ${res.skipped[0].reason}`)
-    await refresh().catch(() => {
-      if (appId === selectedRef.current)
-        setActionError('The fixes applied, but the report did not refresh. Scan again to see the new score.')
-    })
   }
 
   async function launchAgent(c: AgentChoice) {
@@ -216,7 +224,7 @@ export function Dragnet({
         setActionError('No terminal opened. Install a terminal the app can use, then try again.')
         return
       }
-      setWork(appId, { since: Date.now(), from: copyabilityOf(report.score) })
+      setWork(appId, { since: Date.now(), from: exposureOf(report) })
       pushToast(`Opened a terminal in ${res.dir || app?.root || 'the app folder'}`)
     } catch (e) {
       if (appId === selectedRef.current) setActionError((e as Error).message)
@@ -229,7 +237,7 @@ export function Dragnet({
     if (selected === null) return
     const appId = selected
     const next = await runScan()
-    if (next && appId === selectedRef.current) finishWork(appId, copyabilityOf(next.score))
+    if (next && appId === selectedRef.current) finishWork(appId, exposureOf(next))
   }
 
   async function copyFix(f: Finding) {
@@ -251,20 +259,20 @@ export function Dragnet({
     window.requestAnimationFrame(() => returnFocus.current?.focus())
   }
 
-  const grouped = useMemo(() => groupFindings(report?.findings ?? []), [report])
+  const grouped = useMemo(() => groupFindings(closable), [closable])
   const counts = useMemo(() => countTotals(grouped), [grouped])
   const shown = useMemo(
     () => filterGroups(grouped, 'all', query).flatMap((g) => g.findings),
     [grouped, query],
   )
-  const autofixable = report?.findings.filter((f) => f.autofix).length ?? 0
+  const autofixable = closable.filter((f) => f.autofix).length
   const uiState: UiState = scanning
     ? 'scanning'
     : report === null
       ? 'never'
       : working
         ? 'working'
-        : report.findings.length === 0
+        : closable.length === 0
           ? 'clean'
           : 'ready'
 
@@ -372,14 +380,21 @@ export function Dragnet({
           )}
 
           <ScoreHero
-            hardening={report?.score ?? null}
+            report={report}
             history={history}
-            counts={counts}
-            autofixable={autofixable}
             scanning={scanning}
-            scannedAt={report?.scannedAt}
             agentWorking={uiState === 'working'}
           />
+
+          {selected !== null && (
+            <RotationPanel
+              key={selected}
+              appId={selected}
+              enabled={status === 'online'}
+              reportStamp={report?.scannedAt ?? null}
+              onToast={pushToast}
+            />
+          )}
 
           <NextStep
             state={uiState}
@@ -411,9 +426,36 @@ export function Dragnet({
             </p>
           )}
 
-          {report && (
+          {report && exposureOf(report) === null && report.findings.length === 0 && (
+            <Card className="py-10 text-center">
+              <CardTitle className="text-[15px]">Not measured</CardTitle>
+              <CardBody className="mx-auto mt-2 max-w-[46ch] text-[13px]">
+                Sentinel could not read anything in this app, so there is no exposure to show. Scan again once the
+                app or its folder is reachable.
+              </CardBody>
+              <Button
+                variant="secondary"
+                className="mt-5"
+                onClick={() => void startScan()}
+                disabled={status !== 'online' || selected === null || scanning}
+              >
+                Scan again
+              </Button>
+            </Card>
+          )}
+
+          {report && exposureOf(report) === null && report.findings.length > 0 && (
+            <p className="text-[12px] text-ash">
+              Partly read: some assets could not be fetched, so the number is not shown.
+            </p>
+          )}
+
+          {report && (exposureOf(report) !== null || report.findings.length > 0) && (
             <FindingList
               findings={shown}
+              structural={structural}
+              structuralTotal={structural.length}
+              coverage={report.coverage}
               fixed={fixed}
               hasFolder={hasFolder}
               query={query}
@@ -506,7 +548,7 @@ export function Dragnet({
             }}
             appId={selected}
             finding={dismissFor}
-            onDismissed={(result) => afterDismiss(selected, result)}
+            onDismissed={(_result, kind) => afterDismiss(selected, kind)}
           />
         </>
       )}

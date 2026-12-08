@@ -56,6 +56,8 @@ func secretsOnLine(line, prev string, loc Location, docs bool) ([]Finding, []spa
 			Evidence: redactEvidence("-----BEGIN " + "PRIVATE KEY----- [SECRET_1]"),
 			Why:      "A private key in a shipped file compromises everything it signs.",
 			Fix:      "Remove the key from the repo, rotate it, and load it from a secret store.",
+			Rule:     "pem",
+			Atoms:    []Atom{secretAtom(strings.TrimSpace(line))},
 		})
 	}
 	for i := range secretRules {
@@ -89,6 +91,8 @@ func secretsOnLine(line, prev string, loc Location, docs bool) ([]Finding, []spa
 			out = append(out, Finding{
 				Severity: sev, Category: CatSecret, Location: loc,
 				Evidence: secretEvidence(line, vs, ve),
+				Rule:     r.name,
+				Atoms:    []Atom{secretAtom(val)},
 				Why:      r.why, Fix: r.fix, Autofix: r.autofix,
 			})
 		}
@@ -275,6 +279,8 @@ func scanEnvLine(line string, loc Location) []Finding {
 	return []Finding{{
 		Severity: High, Category: CatSecret, Location: loc,
 		Evidence: redactEvidence(line[m[2]:m[3]] + "=[SECRET_1]"),
+		Rule:     "env",
+		Atoms:    []Atom{secretAtom(val)},
 		Why:      "A secret written in an env file ships with the build when the folder is published.",
 		Fix:      "Keep env files out of the shipped folder and load the value from the server environment.",
 	}}

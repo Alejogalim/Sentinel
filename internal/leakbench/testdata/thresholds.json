@@ -1,0 +1,7 @@
+{
+  "seed": 1,
+  "realisticRecallMin": 0.95,
+  "variantRecallMin": 0.95,
+  "realisticFPRMax": 0.01,
+  "realisticYoudenMin": 0.95
+}

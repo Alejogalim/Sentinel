@@ -61,7 +61,7 @@ func TestDragnetHistoryReturnsNewestPointsOldestFirst(t *testing.T) {
 		t.Fatalf("points = %+v, want the last two scans oldest first", got)
 	}
 	high := []dragnet.Finding{{ID: "F-1", Severity: dragnet.High, Category: dragnet.CatLogic}}
-	if got[1].High != 1 || got[1].Findings != 1 || got[1].Score != dragnet.Score(high) {
+	if got[1].High != 1 || got[1].Findings != 1 || got[1].Score != dragnet.Assess(dragnet.Report{Findings: high}).Score {
 		t.Fatalf("newest point = %+v", got[1])
 	}
 }

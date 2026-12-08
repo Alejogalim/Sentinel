@@ -74,6 +74,7 @@ func registerApplyAllRoute(mux *http.ServeMux, st *store.Store) {
 			"remaining": len(rep.Findings),
 			"mode":      out.Mode,
 			"score":     rep.Score,
+			"exposure":  rep.Exposure,
 		}
 		if out.ModeReason != "" {
 			resp["modeReason"] = out.ModeReason

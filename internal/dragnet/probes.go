@@ -55,11 +55,12 @@ var probeSpecs = []probeSpec{
 
 // probeAPIDocPaths are API description documents. They are reported together,
 // once, as an endpoint map.
-var probeAPIDocPaths = []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/api-docs"}
+var probeAPIDocPaths = []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/api-docs", "/api/docs"}
 
 var (
 	probeAPIDocRe = regexp.MustCompile(`"openapi"\s*:\s*"3|"swagger"\s*:\s*"2`)
 	probeHTMLRe   = regexp.MustCompile(`(?i)<html|<!doctype|<body|<head`)
+	probeSlugRe   = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
 // probeFindings checks the origin root of a deployed site for paths it should
@@ -86,6 +87,7 @@ func probeFindings(ctx context.Context, base *url.URL, get func(ctx context.Cont
 		out = append(out, Finding{
 			Severity: spec.sev,
 			Category: spec.cat,
+			Rule:     probeRule(spec.path),
 			Location: Location{URL: full},
 			Evidence: redactEvidence(fmt.Sprintf("%s returned 200 with %s", spec.path, spec.kind)),
 			Why:      spec.why,
@@ -94,6 +96,9 @@ func probeFindings(ctx context.Context, base *url.URL, get func(ctx context.Cont
 		})
 	}
 	if f, ok := probeAPIDocs(ctx, origin, get); ok {
+		out = append(out, f)
+	}
+	if f, ok := probeGraphQL(ctx, origin, get); ok {
 		out = append(out, f)
 	}
 	return out
@@ -134,10 +139,49 @@ func probeAPIDocs(ctx context.Context, origin url.URL, get func(ctx context.Cont
 	return Finding{
 		Severity: Medium,
 		Category: CatEndpoints,
+		Rule:     "probe.apidocs",
 		Location: Location{URL: first},
 		Evidence: redactEvidence(ev),
 		Why:      "Public API docs list every endpoint, including the ones the UI never calls.",
 		Fix:      "Serve API docs only in development, or put them behind auth.",
+		Autofix:  false,
+	}, true
+}
+
+// probeRule names a probe's finding by its path, so a rule id stays stable when
+// the wording changes: /.git/HEAD is probe.git-head.
+func probeRule(p string) string {
+	return "probe." + strings.Trim(probeSlugRe.ReplaceAllString(strings.ToLower(p), "-"), "-")
+}
+
+// probeGraphQL asks /graphql for __typename and nothing else. A JSON answer with
+// data.__typename means the endpoint answers anonymous queries. Introspection is
+// never sent.
+func probeGraphQL(ctx context.Context, origin url.URL, get func(ctx context.Context, u string) (int, []byte, error)) (Finding, bool) {
+	u := origin
+	u.Path = "/graphql"
+	u.RawQuery = url.Values{"query": {"{__typename}"}}.Encode()
+	full := u.String()
+	status, body, err := get(ctx, full)
+	if err != nil || status != 200 || probeIsHTML(body) {
+		return Finding{}, false
+	}
+	var doc struct {
+		Data struct {
+			Typename *string `json:"__typename"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &doc) != nil || doc.Data.Typename == nil {
+		return Finding{}, false
+	}
+	return Finding{
+		Severity: Low,
+		Category: CatEndpoints,
+		Rule:     "probe.graphql",
+		Location: Location{URL: full},
+		Evidence: redactEvidence("GraphQL answers a __typename query at /graphql"),
+		Why:      "A GraphQL endpoint that answers anonymous queries shows its schema surface to anyone, and introspection is often left on.",
+		Fix:      "Require auth on the GraphQL endpoint and turn introspection off in production.",
 		Autofix:  false,
 	}, true
 }

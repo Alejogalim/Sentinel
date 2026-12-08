@@ -75,8 +75,9 @@ type FixPlan struct {
 }
 
 // ApplyAllAutofix applies the automatic fixes of the folder at root, one per
-// rescan, until a rescan offers none that applies. Findings in dismissed are
-// left alone, and each fix is tried once.
+// rescan, until a rescan offers none that applies. Findings the dismissals in
+// ds drop, findings the user accepted, and structural findings are left alone,
+// and each fix is tried once.
 //
 // With branch set and the folder a git repository with a branch checked out
 // and commits, every fix is committed on its own, on a fresh branch cut right
@@ -88,7 +89,7 @@ type FixPlan struct {
 //
 // A fix that no longer applies cleanly, or cannot be committed, is skipped with
 // its reason; the run goes on.
-func ApplyAllAutofix(root string, branch bool, dismissed map[string]bool) (ApplyAllOutcome, error) {
+func ApplyAllAutofix(root string, branch bool, ds map[string]Dismissal) (ApplyAllOutcome, error) {
 	var out ApplyAllOutcome
 	abs, err := fixRoot(root)
 	if err != nil {
@@ -110,7 +111,7 @@ func ApplyAllAutofix(root string, branch bool, dismissed map[string]bool) (Apply
 		if err != nil {
 			return out, err
 		}
-		fixes, err := Suggest(abs, ApplyDismissals(rep, dismissed))
+		fixes, err := Suggest(abs, actionable(rep, ds))
 		if err != nil {
 			return out, err
 		}
@@ -135,11 +136,26 @@ func ApplyAllAutofix(root string, branch bool, dismissed map[string]bool) (Apply
 	return out, nil
 }
 
+// actionable applies the dismissals and drops the findings the user accepted or
+// marked structural: no fix is offered for them.
+func actionable(rep Report, ds map[string]Dismissal) Report {
+	rep = ApplyDismissals(rep, ds)
+	kept := make([]Finding, 0, len(rep.Findings))
+	for _, f := range rep.Findings {
+		if f.Accepted || f.Class == classStructural {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	rep.Findings = kept
+	return rep
+}
+
 // PlanAllAutofix says which fixes ApplyAllAutofix would try on the folder at
 // root, in order, and where they would be written, without writing anything.
 // The fixes are the ones Suggest offers on a fresh scan with dismissed findings
 // left out; the plan is for a branch run.
-func PlanAllAutofix(root string, dismissed map[string]bool) (FixPlan, error) {
+func PlanAllAutofix(root string, ds map[string]Dismissal) (FixPlan, error) {
 	var plan FixPlan
 	abs, err := fixRoot(root)
 	if err != nil {
@@ -149,7 +165,7 @@ func PlanAllAutofix(root string, dismissed map[string]bool) (FixPlan, error) {
 	if err != nil {
 		return plan, err
 	}
-	fixes, err := Suggest(abs, ApplyDismissals(rep, dismissed))
+	fixes, err := Suggest(abs, actionable(rep, ds))
 	if err != nil {
 		return plan, err
 	}

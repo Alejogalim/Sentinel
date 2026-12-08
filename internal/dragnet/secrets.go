@@ -215,9 +215,37 @@ var secretRules = []secretRule{
 	},
 	{
 		name: "Slack token", severity: Critical, autofix: true, bound: true,
-		re:       regexp.MustCompile(`(xox[bpe]-[0-9]{8,13}-[0-9]{8,13}[A-Za-z0-9-]*|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-z0-9]+)`),
+		re:       regexp.MustCompile(`(xox[bpe]-(?:[0-9]{8,13}-[0-9]{8,13}[A-Za-z0-9-]*|[A-Za-z0-9]{32,})|xapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-z0-9]+)`),
 		keywords: []string{"xoxb-", "xoxp-", "xoxe-", "xapp-"},
 		why:      "A Slack token reads and posts in the workspace it belongs to.",
+		fix:      fixRotateKey,
+	},
+	{
+		name: "Linear API key", severity: High, autofix: false, bound: true,
+		re:       regexp.MustCompile(`(lin_api_[A-Za-z0-9]{40})`),
+		keywords: []string{"lin_api_"},
+		why:      "A Linear key reads and edits every issue the owner can see.",
+		fix:      fixRotateKey,
+	},
+	{
+		name: "Telegram bot token", severity: High, autofix: false, bound: true,
+		re:       regexp.MustCompile(`([0-9]{5,10}:[A-Za-z0-9_-]{35})`),
+		keywords: []string{":"},
+		why:      "A Telegram bot token lets anyone act as the bot and read its messages.",
+		fix:      fixRotateKey,
+	},
+	{
+		name: "Doppler personal token", severity: High, autofix: false, bound: true,
+		re:       regexp.MustCompile(`(dp\.(?:pt|st|sa)\.[A-Za-z0-9]{40,50})`),
+		keywords: []string{"dp.pt.", "dp.st.", "dp.sa."},
+		why:      "A Doppler token reads every secret in the projects it can reach.",
+		fix:      fixRotateKey,
+	},
+	{
+		name: "PyPI upload token", severity: High, autofix: false, bound: true,
+		re:       regexp.MustCompile(`(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,})`),
+		keywords: []string{"pypi-AgEI"},
+		why:      "A PyPI token publishes releases of the package it is scoped to.",
 		fix:      fixRotateKey,
 	},
 	{
@@ -256,6 +284,13 @@ var secretRules = []secretRule{
 		keywords: []string{"mailgun"}, fold: true,
 		why: "A Mailgun private key sends mail and reads event logs.",
 		fix: fixRotateKey,
+	},
+	{
+		name: "Mailgun API key", severity: High, autofix: false, bound: true,
+		re:       regexp.MustCompile(`(key-[0-9a-f]{32})\b`),
+		keywords: []string{"key-"},
+		why:      "A Mailgun private key sends mail and reads event logs.",
+		fix:      fixRotateKey,
 	},
 	{
 		name: "Private key", severity: Critical, autofix: true,
@@ -432,6 +467,9 @@ func jwtGrade(c secretCand) (Severity, bool) {
 
 func credentialGrade(c secretCand) (Severity, bool) {
 	v := c.val
+	if len(v) < 16 {
+		return "", false
+	}
 	digit, upper, lower := charClasses(v)
 	if !digit && !(upper && lower) {
 		return "", false

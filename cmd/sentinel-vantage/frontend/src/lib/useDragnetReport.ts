@@ -14,18 +14,21 @@ const FIXED_FOR_MS = 20_000
 export type Working = {
   /** Epoch ms of the launch. */
   since: number
-  /** Copyability at launch, for the "was X, now Y" line. */
-  from: number
+  /** Exposure at launch, for the "was X, now Y" line. Null when it was not measured. */
+  from: number | null
 }
 
-const workingKey = (appId: number) => `sentinel.dragnetWorking.${appId}`
+// v2: entries before the exposure model stored copyability and must not be read as exposure.
+const workingKey = (appId: number) => `sentinel.dragnetWorking.v2.${appId}`
 
 /** The working state of one app, kept across a reload of the window. */
 export function readWorking(appId: number | null): Working | null {
   if (appId === null) return null
   try {
     const v = JSON.parse(sessionStorage.getItem(workingKey(appId)) ?? 'null') as Partial<Working> | null
-    if (typeof v?.since === 'number' && typeof v.from === 'number') return { since: v.since, from: v.from }
+    if (typeof v?.since === 'number' && (typeof v.from === 'number' || v.from === null)) {
+      return { since: v.since, from: v.from }
+    }
   } catch {
     /* unreadable value: not working */
   }
@@ -191,11 +194,11 @@ export function useDragnetWork(appId: number | null, pushToast: (text: string) =
   }, [appId])
 
   const finish = useCallback(
-    (id: number, to: number) => {
+    (id: number, to: number | null) => {
       const w = workingRef.current
       if (!w) return
       set(id, null)
-      pushToast(`Done. Copyability ${w.from} → ${to}`)
+      pushToast(`Done. Exposure ${w.from ?? 'not measured'} → ${to ?? 'not measured'}`)
     },
     [set, pushToast],
   )

@@ -70,6 +70,25 @@ func dismissFinding(rep dragnet.Report, file string) (dragnet.Finding, bool) {
 	return dragnet.Finding{}, false
 }
 
+// storedFingerprint is the fingerprint of finding id as the store holds it. Read
+// it before the finding is dismissed: a dismissed finding leaves the stored
+// report. A scan response does not carry the value atoms a secret's fingerprint
+// hashes, so a finding taken from one would name a different leak.
+func storedFingerprint(t *testing.T, st *store.Store, appID int64, id string) string {
+	t.Helper()
+	rep, ok, err := st.LoadReport(context.Background(), appID)
+	if err != nil || !ok {
+		t.Fatalf("load stored report: ok=%v err=%v", ok, err)
+	}
+	for _, f := range rep.Findings {
+		if f.ID == id {
+			return dragnet.Fingerprint(f)
+		}
+	}
+	t.Fatalf("stored report has no finding %s", id)
+	return ""
+}
+
 func dismissPost(t *testing.T, srv *httptest.Server, path string, body any) (int, []byte) {
 	t.Helper()
 	res, b := call(t, srv, http.MethodPost, path, body)
@@ -92,7 +111,7 @@ func TestDragnetDismissStaysGoneAcrossScans(t *testing.T) {
 	if !ok {
 		t.Fatalf("scan found no finding in src/model.js: %+v", rep.Findings)
 	}
-	fp := dragnet.Fingerprint(aws)
+	fp := storedFingerprint(t, st, app.ID, aws.ID)
 
 	code, body := dismissPost(t, srv, "/api/dragnet/dismiss", map[string]any{
 		"appId": app.ID, "findingId": aws.ID, "reason": "  fixture key  ",
@@ -111,7 +130,9 @@ func TestDragnetDismissStaysGoneAcrossScans(t *testing.T) {
 	if got.Fingerprint != fp || got.Dismissed != 1 {
 		t.Fatalf("dismiss response = %+v, want fingerprint %s and dismissed 1", got, fp)
 	}
-	if want := dragnet.Score([]dragnet.Finding{sk}); got.Score != want {
+	surviving := rep
+	surviving.Findings = []dragnet.Finding{sk}
+	if want := dragnet.Assess(surviving).Score; got.Score != want {
 		t.Fatalf("score = %d, want %d (scored from the surviving finding)", got.Score, want)
 	}
 
@@ -227,17 +248,18 @@ func TestDragnetDismissedItemVerifiesClosed(t *testing.T) {
 	ctx := context.Background()
 	app := dismissApp(t, st, "Horus", dismissFolder(t))
 	aws, _ := dismissFinding(dismissScan(t, srv, app.ID), "src/config.js")
+	fp := storedFingerprint(t, st, app.ID, aws.ID)
 	if code, body := dismissPost(t, srv, "/api/dragnet/dismiss", map[string]any{"appId": app.ID, "findingId": aws.ID}); code != http.StatusOK {
 		t.Fatalf("dismiss: %d %s", code, body)
 	}
 
 	env := &mcpEnv{st: st, h: coreHandler(st, events.NewBus(), emptyFS{})}
-	verdict, _, err := env.verifyDragnet(ctx, app, "D-"+dragnet.Fingerprint(aws))
+	verdict, _, err := env.verifyDragnet(ctx, app, "D-"+fp, false)
 	if err != nil {
 		t.Fatalf("verify dismissed item: %v", err)
 	}
-	if verdict != "closed" {
-		t.Fatalf("verdict = %q, want closed", verdict)
+	if verdict != "closed_pending_rotation" {
+		t.Fatalf("verdict = %q, want closed_pending_rotation (a fixed secret, no build asked, rotation not attested)", verdict)
 	}
 }
 
@@ -253,6 +275,8 @@ func TestDragnetDismissSourceIsRecorded(t *testing.T) {
 	rep := dismissScan(t, srv, app.ID)
 	aws, _ := dismissFinding(rep, "src/config.js")
 	sk, _ := dismissFinding(rep, "src/model.js")
+	awsFP := storedFingerprint(t, st, app.ID, aws.ID)
+	skFP := storedFingerprint(t, st, app.ID, sk.ID)
 
 	if code, body := dismissPost(t, srv, "/api/dragnet/dismiss", map[string]any{"appId": app.ID, "findingId": aws.ID, "reason": "fixture, not shipped", "source": "agent"}); code != http.StatusOK {
 		t.Fatalf("agent dismiss: %d %s", code, body)
@@ -276,7 +300,7 @@ func TestDragnetDismissSourceIsRecorded(t *testing.T) {
 	for _, d := range got {
 		sources[d.Fingerprint] = d.Source
 	}
-	if sources[dragnet.Fingerprint(aws)] != store.DismissedByAgent || sources[dragnet.Fingerprint(sk)] != store.DismissedByUser {
-		t.Errorf("sources = %v; want the agent's dismissal marked agent and the other user", sources)
+	if sources[awsFP] != store.DismissedByAgent || sources[skFP] != store.DismissedByUser {
+		t.Errorf("sources = %v; want agent for %s and user for %s", sources, awsFP, skFP)
 	}
 }

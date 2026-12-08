@@ -532,13 +532,18 @@ func formatTime(t time.Time) string {
 //
 // The findings table holds one row per leak; the report's own numbers (target,
 // kind, file count, bytes, duration, notes) have no other home, so they live in
-// reports, one row per app. Score is not stored: dragnet.Score derives it from
-// the findings, so recomputing it cannot drift from what the UI is shown. The
-// report's point on the score trend is written in the same transaction.
+// reports, one row per app. Score is not stored: dragnet.Assess derives it, exposure
+// included, from the findings and the coverage kept here, so recomputing it cannot
+// drift from what the UI is shown. The report's point on the score trend is written
+// in the same transaction.
 func (s *Store) SaveReport(ctx context.Context, appID int64, rep dragnet.Report) error {
 	notes, err := json.Marshal(rep.Notes)
 	if err != nil {
 		return fmt.Errorf("store: encode notes: %w", err)
+	}
+	coverage, err := json.Marshal(rep.Coverage)
+	if err != nil {
+		return fmt.Errorf("store: encode coverage: %w", err)
 	}
 	created := formatTime(rep.ScannedAt)
 
@@ -549,14 +554,14 @@ func (s *Store) SaveReport(ctx context.Context, appID int64, rep dragnet.Report)
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO reports (app_id, target, kind, scanned_at, files, bytes, duration_ns, notes)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO reports (app_id, target, kind, scanned_at, files, bytes, duration_ns, notes, coverage)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (app_id) DO UPDATE SET
 			target = excluded.target, kind = excluded.kind, scanned_at = excluded.scanned_at,
 			files = excluded.files, bytes = excluded.bytes, duration_ns = excluded.duration_ns,
-			notes = excluded.notes`,
+			notes = excluded.notes, coverage = excluded.coverage`,
 		appID, rep.Target, rep.Kind, formatTime(rep.ScannedAt), rep.Files, rep.Bytes,
-		rep.Duration.Nanoseconds(), string(notes)); err != nil {
+		rep.Duration.Nanoseconds(), string(notes), string(coverage)); err != nil {
 		return fmt.Errorf("store: save report: %w", err)
 	}
 
@@ -565,11 +570,11 @@ func (s *Store) SaveReport(ctx context.Context, appID int64, rep dragnet.Report)
 	}
 	for _, f := range rep.Findings {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO findings (id, app_id, severity, category, url, file, line, evidence, why, fix, autofix, created)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO findings (id, app_id, severity, category, url, file, line, evidence, why, fix, autofix, created, rule, atom)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			f.ID, appID, string(f.Severity), string(f.Category), nullString(f.Location.URL),
 			nullString(f.Location.File), nullInt(f.Location.Line), f.Evidence, f.Why, f.Fix,
-			f.Autofix, created); err != nil {
+			f.Autofix, created, nullString(f.Rule), findingAtom(f)); err != nil {
 			return fmt.Errorf("store: save finding %s: %w", f.ID, err)
 		}
 	}
@@ -590,10 +595,11 @@ func (s *Store) LoadReport(ctx context.Context, appID int64) (dragnet.Report, bo
 		scannedAt  string
 		durationNS int64
 		notes      string
+		coverage   string
 	)
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT target, kind, scanned_at, files, bytes, duration_ns, notes FROM reports WHERE app_id = ?`,
-		appID).Scan(&rep.Target, &rep.Kind, &scannedAt, &rep.Files, &rep.Bytes, &durationNS, &notes)
+		`SELECT target, kind, scanned_at, files, bytes, duration_ns, notes, coverage FROM reports WHERE app_id = ?`,
+		appID).Scan(&rep.Target, &rep.Kind, &scannedAt, &rep.Files, &rep.Bytes, &durationNS, &notes, &coverage)
 	if errors.Is(err, sql.ErrNoRows) {
 		return dragnet.Report{}, false, nil
 	}
@@ -604,6 +610,13 @@ func (s *Store) LoadReport(ctx context.Context, appID int64) (dragnet.Report, bo
 		return dragnet.Report{}, false, fmt.Errorf("store: parse report time: %w", err)
 	}
 	rep.Duration = time.Duration(durationNS)
+	if coverage == "{}" {
+		// A report stored before the exposure model has no coverage. Its file count
+		// is the one the scan recorded, so the exposure can still be measured.
+		rep.Coverage.Files = rep.Files
+	} else if err := json.Unmarshal([]byte(coverage), &rep.Coverage); err != nil {
+		return dragnet.Report{}, false, fmt.Errorf("store: decode coverage: %w", err)
+	}
 	if notes != "" && notes != "null" {
 		if err := json.Unmarshal([]byte(notes), &rep.Notes); err != nil {
 			return dragnet.Report{}, false, fmt.Errorf("store: decode notes: %w", err)
@@ -612,7 +625,7 @@ func (s *Store) LoadReport(ctx context.Context, appID int64) (dragnet.Report, bo
 
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT id, severity, category, COALESCE(url, ''), COALESCE(file, ''), COALESCE(line, 0),
-			evidence, why, fix, autofix
+			evidence, why, fix, autofix, COALESCE(rule, '')
 		 FROM findings WHERE app_id = ? ORDER BY id`, appID)
 	if err != nil {
 		return dragnet.Report{}, false, fmt.Errorf("store: load findings: %w", err)
@@ -627,7 +640,7 @@ func (s *Store) LoadReport(ctx context.Context, appID int64) (dragnet.Report, bo
 			category string
 		)
 		if err := rows.Scan(&f.ID, &severity, &category, &f.Location.URL, &f.Location.File,
-			&f.Location.Line, &f.Evidence, &f.Why, &f.Fix, &f.Autofix); err != nil {
+			&f.Location.Line, &f.Evidence, &f.Why, &f.Fix, &f.Autofix, &f.Rule); err != nil {
 			return dragnet.Report{}, false, fmt.Errorf("store: scan finding: %w", err)
 		}
 		f.Severity = dragnet.Severity(severity)
@@ -637,8 +650,16 @@ func (s *Store) LoadReport(ctx context.Context, appID int64) (dragnet.Report, bo
 	if err := rows.Err(); err != nil {
 		return dragnet.Report{}, false, fmt.Errorf("store: load findings: %w", err)
 	}
-	rep.Score = dragnet.Score(rep.Findings)
-	return rep, true, nil
+	if err := s.attachAtoms(ctx, appID, rep.Findings); err != nil {
+		return dragnet.Report{}, false, err
+	}
+	dismissed, err := s.DismissedSet(ctx, appID)
+	if err != nil {
+		return dragnet.Report{}, false, err
+	}
+	// The findings table holds no score or verdict: ApplyDismissals assesses the
+	// report again, so an expired accepted_risk is open here, not only after a scan.
+	return dragnet.ApplyDismissals(rep, dismissed), true, nil
 }
 
 // appWriteError turns the one constraint an app insert can hit by itself into a

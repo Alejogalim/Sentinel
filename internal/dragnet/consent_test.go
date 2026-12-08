@@ -50,7 +50,7 @@ func TestConsentCollectsWithoutAI(t *testing.T) {
 	opts := Options{Collect: func(c Consent) { got = append(got, c) }}
 
 	for i, body := range []string{consentBody, consentBody + "// second body\n"} {
-		found, note := triageText(context.Background(), opts, body, "http://app.test/assets/app.js", "", nil)
+		found, note, _ := triageText(context.Background(), opts, body, "http://app.test/assets/app.js", "", nil)
 		if len(found) != 0 {
 			t.Errorf("body %d: consent-only pass returned %d findings, want none", i, len(found))
 		}
@@ -90,7 +90,7 @@ func TestConsentPrecedesModelCall(t *testing.T) {
 			Consent: true,
 			Collect: func(Consent) { collected++ },
 		}
-		if _, note := triageText(context.Background(), opts, consentBody, "http://app.test/app.js", "", nil); note != "" {
+		if _, note, _ := triageText(context.Background(), opts, consentBody, "http://app.test/app.js", "", nil); note != "" {
 			t.Errorf("unexpected note %q", note)
 		}
 		if collected != 1 {
@@ -104,7 +104,7 @@ func TestConsentPrecedesModelCall(t *testing.T) {
 			AI:      neverAI{t: t},
 			Collect: func(Consent) { collected++ },
 		}
-		if _, note := triageText(context.Background(), opts, consentBody, "http://app.test/app.js", "", nil); !strings.Contains(note, "consent") {
+		if _, note, _ := triageText(context.Background(), opts, consentBody, "http://app.test/app.js", "", nil); !strings.Contains(note, "consent") {
 			t.Errorf("note %q does not explain the missing consent", note)
 		}
 		if collected != 1 {
@@ -120,7 +120,7 @@ func TestConsentPrecedesModelCall(t *testing.T) {
 			Consent: true,
 			Collect: func(Consent) { collected++ },
 		}
-		if _, note := triageText(context.Background(), opts, consentBody, "http://app.test/app.js", "", nil); note == "" {
+		if _, note, _ := triageText(context.Background(), opts, consentBody, "http://app.test/app.js", "", nil); note == "" {
 			t.Error("expected an AI triage note")
 		}
 		if fake.calls != 1 {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -94,7 +95,7 @@ func TestDismissalsArePerApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if setB["aaaaaaaaaaaa"] {
+	if _, ok := setB["aaaaaaaaaaaa"]; ok {
 		t.Fatal("app b sees app a's dismissal")
 	}
 	if list, err := s.ListDismissals(ctx, b.ID); err != nil || list == nil || len(list) != 0 {
@@ -158,5 +159,121 @@ func TestDismissalSourceIsStoredAndNewestWins(t *testing.T) {
 	want := map[string]string{"aaaaaaaaaaaa": DismissedByAgent, "bbbbbbbbbbbb": DismissedByAgent}
 	if len(sources) != len(want) || sources["aaaaaaaaaaaa"] != want["aaaaaaaaaaaa"] || sources["bbbbbbbbbbbb"] != want["bbbbbbbbbbbb"] {
 		t.Errorf("sources = %v, want %v", sources, want)
+	}
+}
+
+// TestDismissKindsAndExpiry: a kind is stored as written; accepted_risk needs an
+// expiry and an unknown kind is refused; an expired dismissal leaves the active
+// set but stays in the list, and a structural one never expires.
+func TestDismissKindsAndExpiry(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	app := dismissApp(t, s, "kinds")
+	base := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	past := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	future := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	var invalid InvalidError
+	if err := s.DismissFinding(ctx, app.ID, Dismissal{Fingerprint: "aaaaaaaaaaaa", Kind: DismissKindAcceptedRisk, Created: base}); !errors.As(err, &invalid) {
+		t.Fatalf("accepted_risk without an expiry: err = %v, want InvalidError", err)
+	}
+	if err := s.DismissFinding(ctx, app.ID, Dismissal{Fingerprint: "aaaaaaaaaaaa", Kind: "maybe", Created: base}); !errors.As(err, &invalid) {
+		t.Fatalf("unknown kind: err = %v, want InvalidError", err)
+	}
+	for _, d := range []Dismissal{
+		{Fingerprint: "bbbbbbbbbbbb", Kind: DismissKindStructural, Created: base},
+		{Fingerprint: "cccccccccccc", Kind: DismissKindAcceptedRisk, Expires: &past, Reason: "old", Created: base},
+		{Fingerprint: "dddddddddddd", Kind: DismissKindAcceptedRisk, Expires: &future, Reason: "kept", Created: base},
+	} {
+		if err := s.DismissFinding(ctx, app.ID, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	active, err := s.DismissedSet(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := active["cccccccccccc"]; ok {
+		t.Fatal("expired accepted_risk is still in the active set")
+	}
+	if d := active["bbbbbbbbbbbb"]; d.Kind != DismissKindStructural || !d.Expires.IsZero() {
+		t.Fatalf("structural = %+v, want kind structural and no expiry", d)
+	}
+	if d := active["dddddddddddd"]; d.Kind != DismissKindAcceptedRisk || !d.Expires.Equal(future) {
+		t.Fatalf("accepted = %+v, want kind accepted_risk expiring %v", d, future)
+	}
+	list, err := s.ListDismissals(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("list = %d rows, want 3: expired dismissals stay listed", len(list))
+	}
+}
+
+// TestLoadReportAppliesDismissals: a stored report reloads with its dismissals
+// applied: a false positive is gone, an active accepted_risk is flagged, an
+// expired one reopens its finding, and the rule and coverage come back.
+func TestLoadReportAppliesDismissals(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	app := dismissApp(t, s, "reload")
+	future := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	past := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	accepted := dragnet.Finding{ID: "F-1", Severity: dragnet.High, Category: dragnet.CatDebug,
+		Location: dragnet.Location{File: "a.ts", Line: 1}, Evidence: "console.log(a)", Rule: "entropy"}
+	falsePos := dragnet.Finding{ID: "F-2", Severity: dragnet.Low, Category: dragnet.CatDebug,
+		Location: dragnet.Location{File: "b.ts", Line: 2}, Evidence: "console.log(b)"}
+	expired := dragnet.Finding{ID: "F-3", Severity: dragnet.Medium, Category: dragnet.CatDebug,
+		Location: dragnet.Location{File: "c.ts", Line: 3}, Evidence: "console.log(c)"}
+	rep := dragnet.Report{Target: "reload", Kind: "folder", ScannedAt: historyT0, Files: 3,
+		Coverage: dragnet.Coverage{Files: 3, Rules: 9}, Findings: []dragnet.Finding{accepted, falsePos, expired}}
+	if err := s.SaveReport(ctx, app.ID, rep); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []Dismissal{
+		{Fingerprint: dragnet.Fingerprint(accepted), Kind: DismissKindAcceptedRisk, Expires: &future, Created: historyT0},
+		{Fingerprint: dragnet.Fingerprint(falsePos), Kind: DismissKindFalsePositive, Created: historyT0},
+		{Fingerprint: dragnet.Fingerprint(expired), Kind: DismissKindAcceptedRisk, Expires: &past, Created: historyT0},
+	} {
+		if err := s.DismissFinding(ctx, app.ID, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, ok, err := s.LoadReport(ctx, app.ID)
+	if err != nil || !ok {
+		t.Fatalf("LoadReport = ok %v, err %v", ok, err)
+	}
+	byID := map[string]dragnet.Finding{}
+	for _, f := range got.Findings {
+		byID[f.ID] = f
+	}
+	if len(got.Findings) != 2 {
+		t.Fatalf("findings = %d, want 2: the false positive is removed", len(got.Findings))
+	}
+	if f := byID["F-1"]; !f.Accepted || f.Rule != "entropy" {
+		t.Fatalf("accepted finding = %+v, want accepted with rule entropy", f)
+	}
+	if f := byID["F-3"]; f.Accepted {
+		t.Fatalf("expired acceptance = %+v, want the finding open again", f)
+	}
+	if got.Coverage.Rules != 9 || got.Exposure == nil {
+		t.Fatalf("coverage rules = %d, exposure = %v; want 9 and measured", got.Coverage.Rules, got.Exposure)
+	}
+
+	// A row written before coverage was stored has coverage '{}': the report
+	// still counts as measured, from its file count.
+	if _, err := s.DB.ExecContext(ctx, `UPDATE reports SET coverage = '{}' WHERE app_id = ?`, app.ID); err != nil {
+		t.Fatal(err)
+	}
+	legacy, _, err := s.LoadReport(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Exposure == nil || legacy.Coverage.Files != 3 {
+		t.Fatalf("legacy report: exposure = %v, coverage files = %d; want measured with 3 files", legacy.Exposure, legacy.Coverage.Files)
 	}
 }

@@ -2,12 +2,47 @@ package dragnet
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// The provider keys are built at runtime so no provider-shaped literal sits in source.
+func testOpenAIKey() string { return "sk-" + "proj-" + strings.Repeat("Xa8", 8) }
+func testStripeKey() string { return "sk_" + "live_" + strings.Repeat("ab", 10) }
+
+// startProxy runs the written proxy under node on a free loopback port and waits
+// until it accepts connections. The process is killed when the test ends.
+func startProxy(t *testing.T, node, file string, env ...string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	_, port, _ := net.SplitHostPort(addr)
+	cmd := exec.Command(node, file)
+	cmd.Env = append(append(os.Environ(), env...), "SENTINEL_PROXY_PORT="+port)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	for range 100 {
+		if conn, err := net.Dial("tcp", addr); err == nil {
+			conn.Close()
+			return "http://" + addr
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("proxy did not start listening")
+	return ""
+}
 
 // proxyFixture copies the three StudyForge files the proxy fix reads into a temp
 // root, byte for byte. Nothing else is there: no .env.example, no server folder.
@@ -94,7 +129,8 @@ func TestProxyFixStudyForgeMovesTheKeyServerSide(t *testing.T) {
 	}
 
 	proxy := readFile(t, filepath.Join(root, "server", "sentinel-proxy-openai.mjs"))
-	if proxy != renderProxy(proxyProvider{name: "openai", upstream: "https://api.openai.com"}, "OPENAI_API_KEY") {
+	prov, _ := proxyProviderFor(testOpenAIKey())
+	if proxy != renderProxy(prov, "OPENAI_API_KEY") {
 		t.Errorf("written proxy is not the template filled in")
 	}
 	if strings.Contains(proxy, "sk-proj") || strings.Contains(proxy, "console.") {
@@ -137,7 +173,7 @@ func TestProxyFixWrittenProxyPassesNodeCheck(t *testing.T) {
 func TestProxyFixKeepsSecretEnvForServerCode(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "server", "keys.ts"),
-		"export const OPENAI_API_KEY = \"sk-proj-Xa8Kd2Lm9Qp4Rt7Vw1Yz6Nb3\"\n"+
+		"export const OPENAI_API_KEY = \""+testOpenAIKey()+"\"\n"+
 			"export const BASE = \"https://api.openai.com/v1\"\n")
 	fixes := suggest(t, root, scan(t, root))
 	if len(fixes) == 0 {
@@ -153,63 +189,102 @@ func TestProxyFixKeepsSecretEnvForServerCode(t *testing.T) {
 	}
 }
 
-// Client code with no quoted upstream URL has nothing for the proxy to route, so
-// the refusal falls back to secret_env.
-func TestProxyFixFallsBackWithoutAQuotedUpstream(t *testing.T) {
+// Client code with no quoted upstream URL has no proxy to route to, and the env
+// rewrite is refused in client code too, so the key gets no automatic fix.
+func TestClientKeyWithoutQuotedUpstreamGetsNoFix(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "src", "key.ts"),
-		"export const OPENAI_API_KEY = \"sk-proj-Xa8Kd2Lm9Qp4Rt7Vw1Yz6Nb3\"\n")
-	fixes := suggest(t, root, scan(t, root))
-	fx := fixOfKind(t, fixes, KindSecretEnv)
-	if !strings.Contains(fx.Diff, "process.env.OPENAI_API_KEY") {
-		t.Errorf("fallback does not read the environment:\n%s", fx.Diff)
-	}
-	for _, f := range fixes {
-		if f.Kind == KindSecretProxy {
-			t.Errorf("proxy offered without an upstream: %+v", f)
-		}
+		"export const OPENAI_API_KEY = \""+testOpenAIKey()+"\"\n")
+	if fixes := suggest(t, root, scan(t, root)); len(fixes) != 0 {
+		t.Errorf("client key got a fix: %+v", fixes)
 	}
 }
 
-// An existing proxy file with other content is never overwritten, and the refusal
-// leaves .env.example alone so the fallback still records the name.
-func TestProxyFixRefusesAnExistingProxyAndFallsBack(t *testing.T) {
+// An existing proxy file with other content is never overwritten, and a client
+// key with one gets no automatic fix: the env rewrite is refused in client code.
+func TestProxyFixRefusesAnExistingProxyWithoutAFix(t *testing.T) {
 	root := proxyFixture(t)
 	write(t, filepath.Join(root, "server", "sentinel-proxy-openai.mjs"), "// someone else's file\n")
-	fixes := suggest(t, root, scan(t, root))
-	for _, f := range fixes {
-		if f.Kind == KindSecretProxy {
-			t.Fatalf("proxy offered over an existing file: %+v", f)
+	for _, f := range suggest(t, root, scan(t, root)) {
+		if f.Kind == KindSecretProxy || f.Kind == KindSecretEnv {
+			t.Fatalf("secret fix offered for client code: %+v", f)
 		}
-	}
-	fx := fixOfKind(t, fixes, KindSecretEnv)
-	if !strings.Contains(fx.Diff, "+OPENAI_API_KEY=\n") {
-		t.Errorf("fallback did not record the variable in .env.example:\n%s", fx.Diff)
-	}
-	if err := Apply(root, fx); err != nil {
-		t.Fatalf("apply fallback: %v", err)
-	}
-	if got := readFile(t, filepath.Join(root, "server", "sentinel-proxy-openai.mjs")); got != "// someone else's file\n" {
-		t.Errorf("the existing proxy file was changed: %q", got)
 	}
 }
 
-// Stripe keys go to the same proxy, with the variable they have always used.
-func TestProxyFixStripeKey(t *testing.T) {
+// Stripe secret keys never go behind the proxy, and client code gets no env
+// rewrite, so a Stripe key in client code has no automatic fix.
+func TestStripeKeyInClientCodeGetsNoFix(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "src", "billing.ts"),
-		"export const STRIPE_KEY = \"sk_live_abcdefghijklmnop1234\"\n"+
+		"export const STRIPE_KEY = \""+testStripeKey()+"\"\n"+
 			"export const STRIPE_BASE = \"https://api.stripe.com/v1\"\n")
+	if fixes := suggest(t, root, scan(t, root)); len(fixes) != 0 {
+		t.Errorf("stripe key in client code got a fix: %+v", fixes)
+	}
+}
+
+// A client key that loses its fix says where the call has to move.
+func TestClientKeyFindingNamesTheServerMove(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "src", "key.ts"),
+		"export const OPENAI_API_KEY = \""+testOpenAIKey()+"\"\n")
+	rep := scan(t, root)
+	settleAutofix(root, rep.Findings)
+	found := false
+	for _, f := range rep.Findings {
+		if f.Category != CatSecret {
+			continue
+		}
+		found = true
+		if f.Autofix || f.Fix != "Move this call to your server and read the key there." {
+			t.Errorf("client secret: autofix %v, fix %q", f.Autofix, f.Fix)
+		}
+	}
+	if !found {
+		t.Fatal("no secret finding for the client key")
+	}
+}
+
+// The written proxy refuses unlisted paths before it checks the token, and stops
+// answering once one client exceeds SENTINEL_PROXY_RPM in a minute. No request
+// reaches the upstream: every case is refused locally.
+func TestProxyWrittenProxyRefusesUnlistedPathsAndLimits(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	root := proxyFixture(t)
 	fx, _ := proxyFixOf(t, root, scan(t, root))
 	if err := Apply(root, fx); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	cfg := readFile(t, filepath.Join(root, "src", "billing.ts"))
-	if !strings.Contains(cfg, `"/api/sentinel-proxy/stripe/v1"`) || strings.Contains(cfg, "sk_live_") {
-		t.Errorf("stripe config after apply:\n%s", cfg)
+	base := startProxy(t, node, filepath.Join(root, "server", "sentinel-proxy-openai.mjs"),
+		"OPENAI_API_KEY="+testOpenAIKey(), "SENTINEL_PROXY_TOKEN=tok", "SENTINEL_PROXY_RPM=3")
+	const route = "/api/sentinel-proxy/openai"
+	cases := []struct {
+		path, token string
+		want        int
+	}{
+		{"/v1/files", "", http.StatusNotFound},
+		{"/v1/models", "", http.StatusUnauthorized},
+		{"/v1/models", "wrong", http.StatusUnauthorized},
+		{"/v1/models", "wrong", http.StatusUnauthorized},
+		{"/v1/models", "wrong", http.StatusTooManyRequests},
 	}
-	if !strings.Contains(readFile(t, filepath.Join(root, "server", "sentinel-proxy-stripe.mjs")), "process.env.STRIPE_SECRET_KEY") {
-		t.Errorf("stripe proxy does not read STRIPE_SECRET_KEY")
+	for _, c := range cases {
+		req, _ := http.NewRequest(http.MethodGet, base+route+c.path, nil)
+		if c.token != "" {
+			req.Header.Set("x-sentinel-token", c.token)
+		}
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", c.path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.want {
+			t.Errorf("GET %s (token %q) = %d, want %d", c.path, c.token, resp.StatusCode, c.want)
+		}
 	}
 }
 
@@ -217,7 +292,7 @@ func TestProxyFixStripeKey(t *testing.T) {
 func TestProxyFixGoFileKeepsSecretEnv(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "main.go"),
-		"package main\n\nimport \"os\"\n\nvar apiKey = \"sk-proj-Xa8Kd2Lm9Qp4Rt7Vw1Yz6Nb3\"\n\nfunc main() { _ = os.Args }\n")
+		"package main\n\nimport \"os\"\n\nvar apiKey = \""+testOpenAIKey()+"\"\n\nfunc main() { _ = os.Args }\n")
 	fixes := suggest(t, root, scan(t, root))
 	fx := fixOfKind(t, fixes, KindSecretEnv)
 	if !strings.Contains(fx.Diff, `os.Getenv("API_KEY")`) {

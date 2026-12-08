@@ -41,12 +41,43 @@ export type Finding = {
   why: string
   fix: string
   autofix: boolean
+  /** Rule id that produced it (secrets: the rule name); absent on older reports. */
+  rule?: string
+  /** exposure = closable and scored; structural = cannot be hidden, shown and never scored. */
+  class?: 'exposure' | 'structural'
+  /** What the scanner is sure of: confirmed (a request or exact structure proved it), likely, possible. */
+  confidence?: 'confirmed' | 'likely' | 'possible'
+  /** True when the user accepted the risk: still counted in Exposure, shown as accepted. */
+  accepted?: boolean
+}
+
+/** What a scan read, so "nothing found" is never mistaken for "safe". */
+export type Coverage = {
+  rules: number
+  files: number
+  bytes: number
+  skipped?: { what: string; why: string; count: number }[]
+  truncated?: boolean
+  fetchFailed?: boolean
+  aiTriage?: boolean
+  /** Findings silenced inline (sentinel:ignore) or through .sentinelignore in this scan. */
+  suppressed?: { inline: number; ignoreFile: number }
 }
 
 export type ScanReport = {
   target: string
   kind: 'url' | 'folder'
+  /** Hardening score = 100 - exposure (0 when not measured). Kept for older consumers; the screen shows exposure. */
   score: number
+  /** Closable exposure, 0-100, LOWER IS BETTER. null = not measured (nothing readable): never read it as 0. */
+  exposure: number | null
+  /** Exposure without the findings the user accepted as risk. */
+  exposureOpen: number | null
+  /** Findings in the structural ledger (shown, never scored). */
+  structural: number
+  coverage?: Coverage
+  /** 2 = exposure model; absent or 1 = the old count-based score. */
+  model?: number
   findings: Finding[]
   scannedAt: string
   files: number
@@ -183,7 +214,7 @@ export type AgentLaunchResult = {
   count?: number
 }
 
-/** One stored scan of an app, oldest first in GET /api/dragnet/history. `score` is the hardening score (100 = clean). */
+/** One stored scan of an app, oldest first in GET /api/dragnet/history. `score` is hardening (100 - exposure); `model` 1 rows have no exposure. */
 export type ScanPoint = {
   scannedAt: string
   score: number
@@ -192,6 +223,11 @@ export type ScanPoint = {
   high: number
   medium: number
   low: number
+  model?: number
+  exposure?: number | null
+  structural?: number
+  rules?: number
+  files?: number
 }
 
 /** What POST /api/dragnet/fix/plan returns: the automatic fixes apply-all would try, in order. Read-only. */
@@ -224,13 +260,17 @@ export type ApplyAllResult = {
   score: number
 }
 
-/** What POST /api/dragnet/dismiss reports: the finding left the stored report and the score was recomputed. */
+/** What POST /api/dragnet/dismiss reports. */
 export type DismissResult = {
   fingerprint: string
   score: number
-  /** Total findings dismissed for this app, not just this one. */
+  exposure?: number | null
+  /** Total dismissals for this app, not just this one. */
   dismissed: number
 }
+
+/** false_positive leaves the report; structural moves to the structural ledger; accepted_risk stays counted but marked accepted. */
+export type DismissKind = 'false_positive' | 'structural' | 'accepted_risk'
 
 /** One dismissed finding, newest first. A restore brings it back on the next scan. */
 export type DismissedFinding = {
@@ -243,11 +283,29 @@ export type DismissedFinding = {
   reason?: string
   /** 'agent' when a coding agent dismissed it through the MCP tool; absent means 'user'. */
   source?: 'user' | 'agent'
+  /** Absent means false_positive (older rows). */
+  kind?: DismissKind
+  /** accepted_risk expires; after this the finding is open again. */
+  expires?: string
   created: string
 }
 
 /** What POST /api/dragnet/restore reports. */
 export type RestoreResult = { restored: boolean; dismissed: number }
+
+/** One secret the app ever scanned that has no rotation attestation yet. */
+export type PendingRotation = {
+  fingerprint: string
+  file: string
+  rule: string
+  /** Redacted by the core, e.g. "sk-p...redacted". */
+  evidence: string
+  /** RFC3339 once the secret has left the report; empty while it is still in the code. */
+  fixedAt: string
+}
+
+/** What GET /api/dragnet/rotations reports. Attested secrets are not listed. */
+export type RotationsResult = { pending: PendingRotation[] }
 
 /** One snapshot in the Witness timeline. Halves are recorded, not implied. */
 export type WitnessView = {
@@ -1284,10 +1342,10 @@ export const api = {
     }),
   // Dismissal routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). DismissFindingDialog and DismissedList show that inline.
-  dragnetDismiss: (appId: number, findingId: string, reason?: string) =>
+  dragnetDismiss: (appId: number, findingId: string, reason?: string, kind: DismissKind = 'false_positive') =>
     request<DismissResult>('/api/dragnet/dismiss', {
       method: 'POST',
-      body: JSON.stringify({ appId, findingId, reason }),
+      body: JSON.stringify({ appId, findingId, reason, kind }),
     }),
   dragnetRestore: (appId: number, fingerprint: string) =>
     request<RestoreResult>('/api/dragnet/restore', {
@@ -1296,6 +1354,15 @@ export const api = {
     }),
   dragnetDismissed: (appId: number) =>
     request<DismissedFinding[]>(`/api/dragnet/dismissed?appId=${appId}`),
+  // Rotation routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). RotationPanel hides itself on those.
+  dragnetRotations: (appId: number) => request<RotationsResult>(`/api/dragnet/rotations?appId=${appId}`),
+  /** Only a person marks a key rotated, through this UI; an agent cannot attest its own fix. */
+  dragnetRotated: (appId: number, fingerprint: string) =>
+    request<void>('/api/dragnet/rotated', {
+      method: 'POST',
+      body: JSON.stringify({ appId, fingerprint }),
+    }),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
   // this build yet", so the screen never disappears behind an error.

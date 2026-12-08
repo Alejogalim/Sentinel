@@ -112,6 +112,7 @@ func analyzeFile(rel, text string, kind ContentKind, loc func(line int) Location
 	checkSecrets := !isLockfile(rel)
 	checkPrompts := promptRulesApply(rel)
 	secretAt := map[Location]bool{}
+	promptLocs := map[Location]bool{}
 
 	for i, line := range lines {
 		prev, next := "", ""
@@ -141,14 +142,17 @@ func analyzeFile(rel, text string, kind ContentKind, loc func(line int) Location
 			m = promptAt(prev, line, next)
 		}
 		if m != "" {
+			promptLocs[loc(i+1)] = true
 			out = append(out, Finding{
 				Severity: High,
 				Category: CatPrompt,
+				Rule:     "prompt.role",
 				Location: loc(i + 1),
 				Evidence: redactEvidence(m),
 				Why:      "Your system prompt ships with the app; anyone can reuse or jailbreak it.",
 				Fix:      "Move prompt assembly to the server and send only the user's text.",
 				Autofix:  false,
+				Atoms:    promptAtoms(prev, line, next),
 			})
 		}
 		for _, d := range debugRes {
@@ -165,8 +169,22 @@ func analyzeFile(rel, text string, kind ContentKind, loc func(line int) Location
 			}
 		}
 	}
+	if !doc && checkPrompts {
+		for _, f := range promptShapeFindings(text, loc) {
+			if !promptLocs[f.Location] {
+				promptLocs[f.Location] = true
+				out = append(out, f)
+			}
+		}
+	}
+	if len(promptLocs) == 0 {
+		out = append(out, promptFileFindings(rel, text, loc)...)
+	}
 
 	if !doc {
+		if checkSecrets && (rel == "" || classifyPath(rel) == ClassClient) {
+			out = append(out, decodedSecretFindings(text, loc)...)
+		}
 		out = append(out, sourcemapFindings(text, loc)...)
 		// Browser-exposure rules (public env vars, browser LLM clients, desktop shell flags)
 		// only mean something in code that reaches a browser or webview: a server proxy
@@ -178,6 +196,10 @@ func analyzeFile(rel, text string, kind ContentKind, loc func(line int) Location
 				}
 				out = append(out, f)
 			}
+			if logicApplies(rel) {
+				out = append(out, entitlementFindings(rel, text, loc)...)
+			}
+			out = append(out, datasetFindings(rel, text, loc)...)
 		}
 		out = append(out, endpointFinding(text, loc)...)
 		if logicApplies(rel) {
@@ -235,6 +257,7 @@ func sourcemapFindings(text string, loc func(line int) Location) []Finding {
 			Why:      "With a source map, your original source is one devtools click away.",
 			Fix:      "Build production without sourcemaps, or upload them privately.",
 			Autofix:  true,
+			Atoms:    []Atom{sourcemapAtom(m[1])},
 		}}
 	}
 	return nil
@@ -320,11 +343,15 @@ func suppressFindings(out []Finding, text string, lines []string, loc func(line 
 		}
 	}
 	kept := out[:0]
+	dropped := 0
 	for _, f := range out {
-		if !silencedBy(silenced[f.Location], f.Category) {
-			kept = append(kept, f)
+		if silencedBy(silenced[f.Location], f.Category) {
+			dropped++
+			continue
 		}
+		kept = append(kept, f)
 	}
+	inlineSuppressed.Add(int64(dropped))
 	return kept
 }
 
@@ -424,6 +451,7 @@ func logicFindings(text string, loc func(line int) Location) []Finding {
 			Why:      s.why,
 			Fix:      s.fix,
 			Autofix:  false,
+			Atoms:    logicAtoms(text),
 		})
 	}
 	return out

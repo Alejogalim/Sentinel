@@ -526,6 +526,9 @@ func suggestSecretEnv(root string, f Finding, env *envExample) (Fix, error) {
 	if strings.HasPrefix(path.Base(rel), ".env") {
 		return Fix{}, fmt.Errorf("%w: %s holds live values; only .env.example is patched", errNoFix, rel)
 	}
+	if clientSecretFile(rel) {
+		return Fix{}, fmt.Errorf("%w: %s is client code; an env rewrite would ship process.env, so the call has to move to the server", errNoFix, rel)
+	}
 	lang, ok := langOf(rel)
 	if !ok {
 		return Fix{}, fmt.Errorf("%w: %s is not a language we can rewrite", errNoFix, rel)

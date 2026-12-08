@@ -54,8 +54,8 @@ const seeText = (re, ms = 15000) =>
   page.getByText(re).first().waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false)
 const shot = (name) => page.screenshot({ path: `${ART}/ui-${name}.png` }).catch(() => {})
 const blurActive = () => page.evaluate(() => document.activeElement && document.activeElement.blur())
-const heroCopyability = async () => {
-  const big = await page.getByRole('region', { name: 'Copyability' }).getByText(/^\d{1,3}$/).first().innerText({ timeout: 3000 }).catch(() => '')
+const heroExposure = async () => {
+  const big = await page.getByRole('region', { name: 'Exposure' }).getByText(/^\d{1,3}$/).first().innerText({ timeout: 3000 }).catch(() => '')
   return big ? Number(big) : null
 }
 const reportOf = async (name) => {
@@ -305,10 +305,11 @@ await step('3. Dragnet: Noise first scan by key, rows, MUST-FIND/MUST-NOT-FIND, 
   await openList().waitFor({ state: 'visible' })
 
   const findings = noiseReport.findings ?? []
-  const cop = await until(async () => (await heroCopyability()) === 100 - noiseReport.score)
-  check('hero copyability = 100 − hardening score', !!cop, `hero=${await heroCopyability()} score=${noiseReport.score}`)
+  const closable = findings.filter((f) => f.class !== 'structural')
+  const exp = await until(async () => (await heroExposure()) === noiseReport.exposure)
+  check('hero exposure = API exposure', !!exp, `hero=${await heroExposure()} api=${noiseReport.exposure}`)
   const status = await page.getByText(/\d+ things? to fix/).first().innerText().catch(() => '')
-  check('status line counts open findings', status.includes(`${findings.length} things`) || status.includes(`${findings.length} thing `), status)
+  check('status line counts open (non-structural) findings', status.includes(`${closable.length} things`) || status.includes(`${closable.length} thing `), status)
 
   // MUST-FIND (strict, from API)
   const mustFind = [
@@ -342,12 +343,16 @@ await step('3. Dragnet: Noise first scan by key, rows, MUST-FIND/MUST-NOT-FIND, 
   // Rows (UI)
   const rows = rowsLoc()
   const total = await rows.count()
-  eq('row count matches open findings', findings.length, total)
+  eq('row count matches open findings', closable.length, total)
   const txt = await rowsText()
   for (const [file] of mustFind) check(`row shows ${file}`, txt.includes(file))
-  for (const c of new Set(findings.map((f) => f.category))) check(`row title plain for ${c}`, txt.includes(PLAIN[c]))
+  for (const c of new Set(closable.map((f) => f.category))) check(`row title plain for ${c}`, txt.includes(PLAIN[c]))
   check('rows carry Automatic badges', txt.includes('Automatic'))
   check('rows carry Agent badges', txt.includes('Agent'))
+  // Structural findings sit in their own collapsed section; endpoint_map shows its plain title there.
+  await page.getByText(/^Structural, not scored \(\d+\)$/).first().click()
+  check('structural section shows endpoint map title', await seeText(PLAIN.endpoint_map))
+  check('structural section says it is not scored', await seeText(/Structural, not scored: \d+ /))
 
   // Filter appears above six findings
   const filter = page.getByLabel('Filter findings')
@@ -451,8 +456,8 @@ await step('5. StudyForge: hero, fix-all automatically, toast, delta, history, f
   check('fixed section caps at three and reports "and 2 more fixed"', await seeText(/and 2 more fixed/, 10000))
 
   const rep = await reportOf('StudyForge')
-  const ok = await until(async () => (await heroCopyability()) === 100 - rep.score, 10000)
-  check('hero matches API score after fix-all', !!ok, `hero=${await heroCopyability()} api=${rep ? 100 - rep.score : 'n/a'}`)
+  const ok = await until(async () => (await heroExposure()) === rep.exposure, 10000)
+  check('hero matches API exposure after fix-all', !!ok, `hero=${await heroExposure()} api=${rep ? rep.exposure : 'n/a'}`)
   await shot('05-studyforge-fixed')
 })
 
@@ -466,11 +471,15 @@ await step('6. Dismiss a logic_in_client finding, restore it, rescan', async () 
   await page.getByRole('menu').getByRole('menuitem', { name: /Not an issue/ }).click()
   const dlg = page.getByRole('dialog')
   await dlg.waitFor({ state: 'visible' })
+  for (const label of ['Not a real problem', 'The app needs this', 'I accept the risk']) {
+    check(`dismiss dialog offers "${label}"`, await visible(dlg.getByText(label).first()))
+  }
+  await dlg.getByText('Not a real problem').first().click()
   await dlg.locator('#dismiss-reason').fill(DISMISS_REASON)
   check('dismiss reason is 25 characters', DISMISS_REASON.length === 25)
   await dlg.getByRole('button', { name: 'Not an issue', exact: true }).click()
   await dlg.waitFor({ state: 'hidden' })
-  check('dismiss note shown', await seeText(/Marked as not an issue\. 1 dismissed for this app\./))
+  check('dismiss note shown', await seeText(/Marked as not an issue\./))
   eq('dismissed row removed from the list', before - 1, await rows.count())
   check('toggle reads "Dismissed (1)"', (await dismissedToggle().innerText()).includes('Dismissed (1)'), await dismissedToggle().innerText().catch(() => ''))
   await setDismissedOpen(true)
@@ -486,7 +495,7 @@ await step('6. Dismiss a logic_in_client finding, restore it, rescan', async () 
 
 // ---------------------------------------------------------------- 7. Agent hand-off (first use via picker)
 await step('7. Agent hand-off: picker, launch, screen updates by itself, Check now', async () => {
-  const c0 = await heroCopyability()
+  const c0 = await heroExposure()
   const linesBefore = termLines()
   await page.getByRole('button', { name: /^Fix (\d+|the other \d+) with agent/ }).first().click()
   const dlg = page.getByRole('dialog', { name: 'Agent and model' })
@@ -495,7 +504,7 @@ await step('7. Agent hand-off: picker, launch, screen updates by itself, Check n
   await dlg.getByLabel('Model (optional)').fill('haiku')
   // The agent works in the background: start watching for its toast and hero change before launching.
   const toastP = seeText(/Your agent marked 1 finding as not an issue/, TOAST_MS)
-  const heroP = until(async () => (await heroCopyability()) !== c0, TOAST_MS)
+  const heroP = until(async () => (await heroExposure()) !== c0, TOAST_MS)
   await dlg.getByRole('button', { name: 'Use and launch' }).click()
   await dlg.waitFor({ state: 'hidden' })
   const choice = await page.evaluate(() => localStorage.getItem('sentinel.agentChoice'))
@@ -506,7 +515,7 @@ await step('7. Agent hand-off: picker, launch, screen updates by itself, Check n
   await shot('07-working')
 
   check('toast "Your agent marked 1 finding as not an issue"', await toastP)
-  check('hero changes by itself while the agent works', !!(await heroP), `before=${c0} now=${await heroCopyability()}`)
+  check('hero changes by itself while the agent works', !!(await heroP), `before=${c0} now=${await heroExposure()}`)
   check('dismissed toggle reads "Dismissed (1, 1 by agent)"', /Dismissed \(1, 1 by agent\)/.test(await dismissedToggle().innerText().catch(() => '')), await dismissedToggle().innerText().catch(() => ''))
   await setDismissedOpen(true)
   check('agent caption "Marked as not an issue by your coding agent:"', await seeText(/Marked as not an issue by your coding agent:/, 5000))
@@ -515,7 +524,7 @@ await step('7. Agent hand-off: picker, launch, screen updates by itself, Check n
 
   await page.getByRole('button', { name: 'Check now', exact: true }).click()
   await new Promise((r) => setTimeout(r, 1500))
-  check('Check now ends the hand-off with a "Done. Copyability" toast', await seeText(/Done\. Copyability/, 10000))
+  check('Check now ends the hand-off with a "Done. Exposure" toast', await seeText(/Done\. Exposure/, 10000))
   await shot('07-after-check')
 })
 

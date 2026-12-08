@@ -243,8 +243,8 @@ func TestMCPFixLoopOnFixture(t *testing.T) {
 
 	gitIn(t, f.repo, "checkout", "-q", branch)
 	v := f.callTool(t, "verify_fix", f.fixArgsFor(item))
-	if v.isError || v.structured["verdict"] != "closed" || v.structured["status"] != "verified" {
-		t.Fatalf("verify on the fix branch = %s, want closed and verified", v.raw)
+	if v.isError || v.structured["verdict"] != "closed_source_only" || v.structured["status"] != "applied" {
+		t.Fatalf("verify on the fix branch = %s, want closed_source_only and applied (no build was asked for)", v.raw)
 	}
 	t.Logf("MEASURE: mcp loop on fixture: preview self-check closed=%v, verify=%s", check["closed"], v.structured["verdict"])
 
@@ -323,8 +323,8 @@ func TestMCPVerifyAfterBranchApplyIsPending(t *testing.T) {
 
 	gitIn(t, f.repo, "switch", "-q", branch)
 	v := f.callTool(t, "verify_fix", f.fixArgsFor(item))
-	if v.isError || v.structured["verdict"] != "closed" || v.structured["status"] != "verified" {
-		t.Fatalf("verify after git switch = %s, want closed and verified", v.raw)
+	if v.isError || v.structured["verdict"] != "closed_source_only" || v.structured["status"] != "applied" {
+		t.Fatalf("verify after git switch = %s, want closed_source_only and applied (no build was asked for)", v.raw)
 	}
 }
 

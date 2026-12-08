@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
-import type { ScanPoint } from '../../lib/api'
-import { SEVERITIES, type FindingCounts } from '../../lib/findings'
-import { copyabilityBand, copyabilityOf } from '../../lib/score'
+import type { Finding, ScanPoint, ScanReport } from '../../lib/api'
+import { SEVERITIES, plainTitle } from '../../lib/findings'
+import { exposureBand, exposureOf } from '../../lib/score'
 import { useCountUp } from '../../lib/useCountUp'
 import { cn } from '../../lib/utils'
 import { Card } from '../ui/card'
@@ -30,68 +30,113 @@ function Shimmer({ className }: { className?: string }) {
 }
 
 /**
- * The Dragnet headline: copyability (100 minus the hardening score, high = easy
- * to clone), how it moved since the last scan, its trend, and what to do next.
- * One horizontal card; it stacks under 720 px.
+ * Structural findings are shown in their own line and never scored. Everything
+ * else is closable: accepted ones still count toward the band, but are not
+ * things left to fix.
+ */
+function splitFindings(findings: Finding[]) {
+  const open: Finding[] = []
+  let accepted = 0
+  for (const f of findings) {
+    if (f.class === 'structural') continue
+    if (f.accepted) accepted++
+    else open.push(f)
+  }
+  return { open, accepted, closable: open.length + accepted }
+}
+
+/**
+ * The Dragnet headline: exposure (0-100, lower is better), how it moved since
+ * the last scan, its trend across scans, and what to do next. One horizontal
+ * card; it stacks under 720 px.
  */
 export function ScoreHero(p: {
-  hardening: number | null
+  report: ScanReport | null
   history: ScanPoint[]
-  counts: FindingCounts
-  autofixable: number
   scanning: boolean
-  scannedAt?: string
   agentWorking: boolean
 }) {
-  const { hardening, history, counts, autofixable, scanning, scannedAt, agentWorking } = p
+  const { report, history, scanning, agentWorking } = p
 
-  const current = hardening === null ? null : copyabilityOf(hardening)
-  const band = current === null ? null : copyabilityBand(current)
-  const animated = useCountUp(current ?? 0, 700)
+  const exposure = report ? exposureOf(report) : null
+  const band = report && !scanning && exposure !== null ? exposureBand(report) : null
+  const animated = useCountUp(exposure ?? 0, 700)
   const shown = Math.round(animated)
 
-  // The newest history point is normally this scan; compare with the one before it.
-  // If history has not caught up yet, the newest point is already the previous scan.
-  const newest = history[history.length - 1]
-  const includesCurrent = hardening !== null && newest !== undefined && newest.score === hardening
-  const previous = history[history.length - (includesCurrent ? 2 : 1)]
-  const delta =
-    current !== null && previous !== undefined ? Math.round(current - copyabilityOf(previous.score)) : 0
+  const { open, accepted, closable } = splitFindings(report?.findings ?? [])
+  const autofixable = open.filter((f) => f.autofix).length
+  const coverage = report?.coverage
+  const structural = report?.structural ?? 0
+  const skipped = (coverage?.skipped ?? []).filter((s) => s.count > 0)
+  const notRead = skipped.reduce((n, s) => n + s.count, 0)
+  const worst = [...open].sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity))[0]
+  const pips = SEVERITIES.map((s) => ({ s, n: open.filter((f) => f.severity === s).length })).filter(
+    (x) => x.n > 0,
+  )
 
-  const trend = history.map((h) => copyabilityOf(h.score))
-  const pips = SEVERITIES.filter((s) => counts[s] > 0)
-  const things = counts.total
+  // The delta compares exposure with the scan before this one, and only when both
+  // were scored by the same model. The current report is normally already in
+  // history; if it is not yet, the newest point is the previous scan.
+  const scannedAt = report?.scannedAt
+  const idx = scannedAt === undefined ? -1 : history.findIndex((h) => h.scannedAt === scannedAt)
+  const previous = idx >= 0 ? history[idx - 1] : scannedAt !== undefined ? history[history.length - 1] : undefined
+  const previousExposure =
+    previous && previous.model === 2 && typeof previous.exposure === 'number' ? previous.exposure : null
+  const delta =
+    report?.model === 2 && exposure !== null && previousExposure !== null
+      ? Math.round(exposure - previousExposure)
+      : 0
+
+  // Points from the previous scoring model are drawn muted. Their value is the
+  // old copyability (100 minus the old score), so the trend keeps its history.
+  const series: { value: number; model: number }[] = []
+  for (const h of history) {
+    if (h.model === 2) {
+      if (typeof h.exposure === 'number') series.push({ value: h.exposure, model: 2 })
+    } else {
+      series.push({ value: 100 - h.score, model: 1 })
+    }
+  }
+  const firstNew = series.findIndex((x) => x.model === 2)
+  const modern = series.filter((x) => x.model === 2).length
+
   const scannedLabel =
     scannedAt && !Number.isNaN(new Date(scannedAt).getTime())
       ? new Date(scannedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
       : null
 
-  let status = 'Nothing left to fix'
+  let status: string
   if (scanning) status = 'Scanning…'
-  else if (hardening === null) status = 'Not scanned yet'
-  else if (things > 0)
-    status = `${things} ${things === 1 ? 'thing' : 'things'} to fix${autofixable > 0 ? ` · ${autofixable} fixable automatically` : ''}`
+  else if (!report) status = 'Not scanned yet'
+  else if (exposure === null) status = 'Not measured: nothing readable'
+  else if (closable === 0)
+    status = coverage
+      ? `Nothing found by ${coverage.rules} rules across ${coverage.files} files.`
+      : 'Nothing found.'
+  else if (open.length > 0)
+    status = `${open.length} ${open.length === 1 ? 'thing' : 'things'} to fix${
+      autofixable > 0 ? ` · ${autofixable} fixable automatically` : ''
+    }`
+  else status = 'Nothing left to fix'
 
-  // Screen readers hear the score when it moves, not on every frame of the count-up.
+  // Screen readers hear exposure when it moves, not on every frame of the count-up.
   const [announcement, setAnnouncement] = useState('')
-  const announced = useRef(current)
+  const announced = useRef(exposure)
   useEffect(() => {
     const prev = announced.current
-    announced.current = current
-    if (current === null || current === prev) return
+    announced.current = exposure
+    if (exposure === null || exposure === prev) return
     setAnnouncement(
-      prev === null
-        ? `Copyability ${current}`
-        : `Copyability ${current}, ${current < prev ? 'down' : 'up'} from ${prev}`,
+      prev === null ? `Exposure ${exposure}` : `Exposure ${exposure}, ${exposure < prev ? 'down' : 'up'} from ${prev}`,
     )
-  }, [current])
+  }, [exposure])
 
   return (
-    <Card role="region" aria-label="Copyability" className="p-5 min-[720px]:p-6">
+    <Card role="region" aria-label="Exposure" className="p-5 min-[720px]:p-6">
       <div className="flex flex-col gap-6 min-[720px]:flex-row min-[720px]:items-center min-[720px]:gap-8">
         <div className="min-w-0 min-[720px]:w-[280px] min-[720px]:shrink-0">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="text-[10px] uppercase tracking-widest text-ash">Copyability</span>
+            <span className="text-[10px] uppercase tracking-widest text-ash">Exposure</span>
             {delta !== 0 && (
               <span
                 className={cn(
@@ -109,18 +154,16 @@ export function ScoreHero(p: {
               <Shimmer className="h-[60px] w-[88px]" />
             ) : (
               <span
-                className={cn(
-                  'font-display text-6xl leading-none tabular-nums',
-                  band?.tone ?? 'text-ash-dim',
-                )}
+                className={cn('font-display text-6xl leading-none tabular-nums', band?.tone ?? 'text-ash-dim')}
               >
-                {current === null ? '—' : shown}
+                {exposure === null ? '—' : shown}
               </span>
             )}
-            {band && !scanning && (
-              <span className={cn('pb-1 text-[11px] uppercase tracking-widest', band.tone)}>
-                {band.label}
-              </span>
+            {band && (
+              <span className={cn('pb-1 text-[11px] uppercase tracking-widest', band.tone)}>{band.label}</span>
+            )}
+            {report && !scanning && exposure === null && (
+              <span className="pb-1 text-[11px] uppercase tracking-widest text-ash">Not measured</span>
             )}
           </div>
 
@@ -130,13 +173,13 @@ export function ScoreHero(p: {
             ) : (
               <div
                 className={cn('h-full rounded-full', band?.bar)}
-                style={{ width: `${current === null ? 0 : animated}%` }}
+                style={{ width: `${exposure === null ? 0 : animated}%` }}
               />
             )}
           </div>
           <div className="mt-1.5 flex justify-between font-mono text-[10px] text-ash-dim">
             <span>0</span>
-            <span>higher = easier to clone</span>
+            <span>lower is better</span>
             <span>100</span>
           </div>
         </div>
@@ -144,6 +187,14 @@ export function ScoreHero(p: {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <p className="text-[15px] text-ivory">{status}</p>
+            {accepted > 0 && report && exposure !== null && (
+              <span className="text-[12px] text-ash">
+                accepted: {accepted}
+                {report.exposureOpen !== null && report.exposureOpen !== exposure
+                  ? ` (open exposure ${report.exposureOpen})`
+                  : ''}
+              </span>
+            )}
             {agentWorking && (
               <span className="inline-flex items-center gap-2 text-[12px] text-gold">
                 <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-gold" />
@@ -154,14 +205,34 @@ export function ScoreHero(p: {
 
           {pips.length > 0 && (
             <ul aria-label="Open findings by severity" className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
-              {pips.map((s) => (
+              {pips.map(({ s, n }) => (
                 <li key={s} className="flex items-center gap-2 text-[12px] text-ash">
                   <span aria-hidden className={cn('size-2 rounded-full', pipTone[s])} />
-                  <span className="font-mono text-ivory">{counts[s]}</span>
+                  <span className="font-mono text-ivory">{n}</span>
                   {s}
                 </li>
               ))}
             </ul>
+          )}
+
+          {worst && exposure !== null && (
+            <p className="mt-3 text-[13px] text-ivory">
+              Fix {open.length} closable {open.length === 1 ? 'item' : 'items'}: {plainTitle[worst.category]}.
+            </p>
+          )}
+
+          {report && notRead > 0 && (
+            <p className="mt-3 text-[11px] text-ash-dim">
+              Not read: {notRead} {notRead === 1 ? 'file' : 'files'} ({skipped.map((s) => s.what).join(', ')})
+            </p>
+          )}
+
+          {structural > 0 && (
+            <p className="mt-3 text-[11px] text-ash-dim">
+              Structural, not scored: {structural}{' '}
+              {structural === 1 ? 'route or surface' : 'routes and surfaces'} anyone who loads the app gets.
+              Sentinel can make them less useful, not invisible.
+            </p>
           )}
 
           {scannedLabel && (
@@ -171,11 +242,23 @@ export function ScoreHero(p: {
           )}
         </div>
 
-        {trend.length >= 2 && (
+        {series.length >= 2 && modern >= 2 && (
           <div className="min-[720px]:w-[200px] min-[720px]:shrink-0">
-            <Sparkline values={trend} width={200} height={48} className="h-auto w-full text-gold" />
+            <Sparkline
+              values={series.map((x) => x.value)}
+              modelBreak={firstNew > 0 ? firstNew : undefined}
+              width={200}
+              height={48}
+              className="h-auto w-full text-gold"
+            />
             <p className="mt-2 text-[10px] uppercase tracking-widest text-ash-dim">
-              Last {trend.length} scans
+              Last {series.length} scans
+              {firstNew > 0 && (
+                <span title="Muted points were scored by the earlier, count-based model.">
+                  {' '}
+                  · scoring changed
+                </span>
+              )}
             </p>
           </div>
         )}

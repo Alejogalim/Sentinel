@@ -69,7 +69,7 @@ func dismissArgs(f writeFixture, item, reason string) map[string]any {
 }
 
 func TestMCPDismissFindingRecordsTheAgentAndLeavesTheReport(t *testing.T) {
-	f := dismissFixture(t, map[string]string{"src/config.js": "export const key = \"" + dismissAWSKey + "\";\n"})
+	f := dismissFixture(t, map[string]string{"src/app.js": "export function run() {\n  debugger;\n  return 1;\n}\n"})
 	items := dismissItems(t, f)
 	if len(items) != 1 {
 		t.Fatalf("want 1 open Dragnet item, got %v", items)
@@ -104,7 +104,7 @@ func TestMCPDismissFindingRecordsTheAgentAndLeavesTheReport(t *testing.T) {
 }
 
 func TestMCPDismissFindingRefusesBadInput(t *testing.T) {
-	f := dismissFixture(t, map[string]string{"src/config.js": "export const key = \"" + dismissAWSKey + "\";\n"})
+	f := dismissFixture(t, map[string]string{"src/app.js": "export function run() {\n  debugger;\n  return 1;\n}\n"})
 	items := dismissItems(t, f)
 	if len(items) != 1 {
 		t.Fatalf("want 1 open Dragnet item, got %v", items)
@@ -137,13 +137,27 @@ func TestMCPDismissFindingRefusesBadInput(t *testing.T) {
 	}
 }
 
+// A leaked credential stays real until rotated, so an agent cannot dismiss it;
+// only a person can.
+func TestMCPDismissFindingRefusesSecrets(t *testing.T) {
+	f := dismissFixture(t, map[string]string{"src/config.js": "export const key = \"" + dismissAWSKey + "\";\n"})
+	items := dismissItems(t, f)
+	if len(items) != 1 {
+		t.Fatalf("want 1 open Dragnet item, got %v", items)
+	}
+	r := f.callTool(t, "dismiss_finding", dismissArgs(f, items[0], dismissReason))
+	if !r.isError || r.errorCode != "invalid_input" {
+		t.Fatalf("got %s; want invalid_input", r.raw)
+	}
+	if ds, err := f.env.st.ListDismissals(context.Background(), f.app.ID); err != nil || len(ds) != 0 {
+		t.Fatalf("refused call stored dismissals %v (err %v)", ds, err)
+	}
+}
+
 func TestMCPDismissFindingStopsAtTheSessionBudget(t *testing.T) {
 	files := map[string]string{}
-	const base32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 	for i := 0; i <= dismissSessionBudget; i++ {
-		// "AKIA" + 16 characters of [A-Z2-7], different for every file so each is its own finding.
-		body := "QZTMVRWPLNXK" + string([]byte{base32[i%32], base32[(i*7+3)%32], base32[(i*11+5)%32], base32[(i*13+9)%32]})
-		files[fmt.Sprintf("src/key%02d.js", i)] = "export const k = \"AKIA" + body + "\";\n"
+		files[fmt.Sprintf("src/f%02d.js", i)] = fmt.Sprintf("export function run%d() {\n  debugger;\n}\n", i)
 	}
 	f := dismissFixture(t, files)
 	items := dismissItems(t, f)

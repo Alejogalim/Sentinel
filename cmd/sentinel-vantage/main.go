@@ -61,6 +61,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "benchmark" {
 		os.Exit(benchmarkCLI(os.Args[2:]))
 	}
+	// `sentinel-vantage dragnet-bench --seed N --out DIR` plants the seeded leak
+	// tree, scores dragnet against it and records the run.
+	if len(os.Args) > 1 && os.Args[1] == "dragnet-bench" {
+		os.Exit(dragnetBenchCLI(os.Args[2:]))
+	}
 	// `sentinel-vantage mcp` serves the findings and the fix plan to an agent
 	// over stdio. Stdout is the protocol, so nothing else may print there.
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {

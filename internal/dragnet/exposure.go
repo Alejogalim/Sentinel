@@ -42,6 +42,7 @@ func exposureFindings(rel, text string, kind ContentKind, loc func(line int) Loc
 
 // expRule is one literal config switch and its finding text.
 type expRule struct {
+	id  string
 	re  *regexp.Regexp
 	sev Severity
 	why string
@@ -225,17 +226,18 @@ func expSourceMapFindings(text string, loc func(line int) Location) []Finding {
 	if strings.Contains(text, "sourceMappingURL=data:") {
 		if m := expInlineMapRe.FindStringSubmatchIndex(text); m != nil {
 			if raw, ok := expDecodeBase64(text[m[2]:m[3]]); ok {
-				if valid, content, n := validSourceMapBody(raw); valid {
+				if valid, embedded, n := validSourceMapBody(raw); valid {
 					sev, ev := Medium, fmt.Sprintf("inline source map lists %d original files", n)
-					if content {
-						sev, ev = High, fmt.Sprintf("inline source map embeds the original source of %d files", n)
+					if embedded > 0 {
+						sev, ev = High, fmt.Sprintf("inline source map embeds the original source of %d of %d files", embedded, n)
 					}
 					out = append(out, Finding{
 						Severity: sev,
 						Category: CatSourcemap,
+						Rule:     "sourcemap.inline",
 						Location: loc(expLine(text, m[0])),
 						Evidence: redactEvidence(ev),
-						Why:      "The source map travels inside the bundle and shows your original file layout" + expContentNote(content) + ".",
+						Why:      "The source map travels inside the bundle and shows your original file layout" + expContentNote(embedded > 0) + ".",
 						Fix:      "Turn off source maps in production builds, or upload them only to your error tracker.",
 						Autofix:  false,
 					})
@@ -336,6 +338,7 @@ func expHiddenUnicodeFindings(rel, text string, loc func(line int) Location) []F
 		out = append(out, Finding{
 			Severity: High,
 			Category: CatDebug,
+			Rule:     "unicode.bidi",
 			Location: loc(bidiLine),
 			Evidence: redactEvidence(fmt.Sprintf("U+%04X at line %d (%d in file)", bidiR, bidiLine, bidiN)),
 			Why:      "Bidi and tag characters can make code read differently from how it runs, and hidden text can steer an AI reviewer.",
@@ -347,6 +350,7 @@ func expHiddenUnicodeFindings(rel, text string, loc func(line int) Location) []F
 		out = append(out, Finding{
 			Severity: Medium,
 			Category: CatDebug,
+			Rule:     "unicode.zero-width",
 			Location: loc(zeroLine),
 			Evidence: redactEvidence(fmt.Sprintf("U+%04X at line %d (%d in file)", zeroR, zeroLine, zeroN)),
 			Why:      "Zero-width characters are invisible in review and can hide text or change identifiers.",
@@ -390,52 +394,52 @@ func expIsLocalePath(rel string) bool {
 
 // Electron and Tauri configuration. Config literals are reported once each.
 var expElectronRules = []expRule{
-	{regexp.MustCompile(`\bnodeIntegration\s*:\s*true\b`), High,
+	{"electron.node-integration", regexp.MustCompile(`\bnodeIntegration\s*:\s*true\b`), High,
 		"Node APIs reach every page, so one injected script can run commands on the user's machine.",
 		"Set nodeIntegration to false and expose the few calls the UI needs through a preload script."},
-	{regexp.MustCompile(`\bcontextIsolation\s*:\s*false\b`), High,
+	{"electron.context-isolation", regexp.MustCompile(`\bcontextIsolation\s*:\s*false\b`), High,
 		"Page scripts share globals with the preload, so a hostile page can reach privileged calls.",
 		"Set contextIsolation to true and bridge with contextBridge."},
-	{regexp.MustCompile(`\bwebSecurity\s*:\s*false\b`), High,
+	{"electron.web-security", regexp.MustCompile(`\bwebSecurity\s*:\s*false\b`), High,
 		"Same-origin checks are off, so remote content can read local files and other sites' data.",
 		"Remove webSecurity: false and load only the app's own origin."},
-	{regexp.MustCompile(`\bsandbox\s*:\s*false\b`), Medium,
+	{"electron.sandbox", regexp.MustCompile(`\bsandbox\s*:\s*false\b`), Medium,
 		"The renderer runs outside the OS sandbox, so a renderer bug reaches the whole user session.",
 		"Set sandbox to true unless a preload truly needs Node."},
-	{regexp.MustCompile(`\ballowRunningInsecureContent\s*:\s*true\b`), Medium,
+	{"electron.insecure-content", regexp.MustCompile(`\ballowRunningInsecureContent\s*:\s*true\b`), Medium,
 		"Plain-HTTP scripts can run inside the secure app window.",
 		"Remove the flag and load every script over HTTPS."},
-	{regexp.MustCompile(`\benableRemoteModule\s*:\s*true\b`), Medium,
+	{"electron.remote-module", regexp.MustCompile(`\benableRemoteModule\s*:\s*true\b`), Medium,
 		"Renderers can reach main-process objects through the remote module.",
 		"Keep it off and move those calls behind IPC handlers in the main process."},
-	{regexp.MustCompile(`\bwebviewTag\s*:\s*true\b`), Low,
+	{"electron.webview-tag", regexp.MustCompile(`\bwebviewTag\s*:\s*true\b`), Low,
 		"The webview tag lets the page embed other pages with their own privileges.",
 		"Turn it off unless the app needs embedded web content."},
 }
 
 var expTauriRules = []expRule{
-	{regexp.MustCompile(`"windows"\s*:\s*\[\s*"\*"\s*\]`), Medium,
+	{"tauri.capability-wildcard", regexp.MustCompile(`"windows"\s*:\s*\[\s*"\*"\s*\]`), Medium,
 		"Every window gets this capability, including any page that loads into one.",
 		"List the window labels that need each capability instead of \"*\"."},
-	{regexp.MustCompile(`[\[,]\s*"shell:allow-(?:execute|spawn)"\s*[,\]]`), High,
+	{"tauri.shell-unscoped", regexp.MustCompile(`[\[,]\s*"shell:allow-(?:execute|spawn)"\s*[,\]]`), High,
 		"Shell execution with no scope lets the app run any command the user can run.",
 		"Give the permission a scope object that names the exact commands it may run."},
-	{regexp.MustCompile(`"path"\s*:\s*"(?:\*\*|\$HOME/\*\*)"`), High,
+	{"tauri.fs-scope-wide", regexp.MustCompile(`"path"\s*:\s*"(?:\*\*|\$HOME/\*\*)"`), High,
 		"The file scope covers the whole disk or home folder, so any page can read or write it.",
 		"Narrow the path to the folders the app really uses."},
-	{regexp.MustCompile(`(?s)"remote"\s*:\s*\{[^{}]*"urls"\s*:\s*\[\s*"\*"\s*\]`), High,
+	{"tauri.remote-ipc-wildcard", regexp.MustCompile(`(?s)"remote"\s*:\s*\{[^{}]*"urls"\s*:\s*\[\s*"\*"\s*\]`), High,
 		"Remote pages get the app's IPC commands on every site.",
 		"List the exact origins that may use IPC."},
 }
 
 var expTauriConfRules = []expRule{
-	{regexp.MustCompile(`"csp"\s*:\s*null`), Medium,
+	{"tauri.csp-null", regexp.MustCompile(`"csp"\s*:\s*null`), Medium,
 		"With no CSP, injected script runs freely in the app window.",
 		"Set a strict Content-Security-Policy in the app security config."},
 }
 
 var expTauriV1Rules = []expRule{
-	{regexp.MustCompile(`"all"\s*:\s*true`), High,
+	{"tauri.v1-all-apis", regexp.MustCompile(`"all"\s*:\s*true`), High,
 		"Every built-in API is enabled, including shell and file access.",
 		"Turn on only the APIs the UI uses."},
 }
@@ -450,6 +454,7 @@ func expRuleFindings(text string, rules []expRule, loc func(line int) Location) 
 		out = append(out, Finding{
 			Severity: r.sev,
 			Category: CatDebug,
+			Rule:     r.id,
 			Location: loc(expLine(text, m[0])),
 			Evidence: redactEvidence(text[m[0]:m[1]]),
 			Why:      r.why,

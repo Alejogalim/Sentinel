@@ -59,6 +59,9 @@ func BuildPrompt(in PromptInput) string {
 	b.WriteString("8. Finish by stating what changed and the verdict from `verify_fix`.\n")
 	b.WriteString("9. If the Sentinel MCP tools are not available in this session, say so and tell the user to press Rescan in Sentinel instead.\n")
 	fmt.Fprintf(&b, "10. First confirm the finding is real: find the code it describes in the folder. Sentinel's detectors are heuristics and can be wrong. A false positive is one of these after a real search: the code is not in the folder; the file at the location only declares data shapes or calls its own API and holds no business rule; the match is in tooling, a test or a fixture that does not ship; or the value is a public-by-design key. For a false positive, make no edit and call the Sentinel MCP tool `dismiss_finding` with appId %d, itemId %q and a reason of 20 to 300 characters that names what you searched and why it is not a leak. Then stop on this finding: do not call `verify_fix` for it. Never dismiss to avoid hard work: a real leak stays open and you fix it, and a finding you are unsure about stays open; report it with what you searched. Do not remove product features, screens or data to satisfy a heuristic, and do not weaken the scanner. A person can restore a dismissed finding in Sentinel.\n", in.AppID, item.ItemID)
+	if s := secretsSection([]dragnet.Finding{in.Finding}); s != "" {
+		b.WriteString("\n" + s)
+	}
 	return b.String()
 }
 
@@ -152,6 +155,7 @@ func BuildBatchPrompt(in BatchPromptInput) string {
 		fmt.Fprintf(&b, "- Suggested direction: %s\n\n", direction)
 	}
 
+	b.WriteString(secretsSection(in.Findings))
 	b.WriteString("## Rules\n")
 	b.WriteString("1. Work only inside the folder above. Do not change files outside it.\n")
 	b.WriteString("2. Work the findings in the order listed. Each one gets its own check and its own verdict.\n")
@@ -164,6 +168,23 @@ func BuildBatchPrompt(in BatchPromptInput) string {
 	b.WriteString("9. Do not print or commit secret values.\n")
 	b.WriteString("10. If the Sentinel MCP tools are not available in this session, say so and tell the user to press Rescan in Sentinel instead.\n")
 	b.WriteString("11. Finish with one table: finding, what changed (or why it was skipped), and the verdict (`closed`, `still_open`, `needs_human`, `false positive` for a finding you dismissed with `dismiss_finding`, or `not attempted`).\n")
+	return b.String()
+}
+
+// secretsSection tells the agent what removing a secret does and does not prove.
+// It is empty when no finding is a secret.
+func secretsSection(fs []dragnet.Finding) string {
+	if !slices.ContainsFunc(fs, func(f dragnet.Finding) bool { return f.Category == dragnet.CatSecret }) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Secrets\n")
+	b.WriteString("Removing a key from the code is not enough by itself. The value stays in git history and in every build already shipped.\n")
+	b.WriteString("- Rotate the key at its provider and tell the user to do it. Until then the key is live. Do not print the value.\n")
+	b.WriteString("- Never move a key into a variable a build exposes to the browser: a name starting with `VITE_` or `NEXT_PUBLIC_` ends up in the client bundle.\n")
+	b.WriteString("- Never close a secret by suppression: no ignore comment and no `.sentinelignore` entry. A dismissal is only for a false positive, as the Rules define; a real key is never dismissed.\n")
+	b.WriteString("- When the code no longer holds the key but the key is still live, `verify_fix` returns `closed_pending_rotation`. Report that verdict as it is, not as `closed`; only the user can record the rotation in Sentinel.\n")
+	b.WriteString("- Escalate to `needs_human` when the fix needs the user: rotating the key, changing where the server runs, or choosing where a call moves.\n\n")
 	return b.String()
 }
 

@@ -7,6 +7,7 @@ import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { api, type CoreApp, type Finding, type ScanReport } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
+import { exposureBand, exposureOf } from '../lib/score'
 import { cn } from '../lib/utils'
 
 const DONE_KEY = 'sentinel.wizard.v1'
@@ -91,10 +92,19 @@ const severityTone: Record<Finding['severity'], string> = {
   low: 'text-ash border-seam',
 }
 
-function scoreTone(score: number) {
-  if (score >= 80) return 'text-verdigris'
-  if (score >= 50) return 'text-gold'
-  return 'text-ember'
+/** The scan headline on step 2: exposure, its band word, and the scale. */
+function ExposureReadout({ report }: { report: ScanReport }) {
+  const exposure = exposureOf(report)
+  const band = exposureBand(report)
+  return (
+    <div>
+      <p className="text-[10px] uppercase tracking-widest text-ash">Exposure</p>
+      <div className={cn('mt-1 font-display text-6xl leading-none', band.tone)} aria-hidden>
+        {exposure ?? '—'}
+      </div>
+      <p className="mt-1 text-xs text-ash">out of 100 · {band.label} · lower is better</p>
+    </div>
+  )
 }
 
 /**
@@ -165,10 +175,11 @@ export function Wizard({
       const report = await api.scan(id)
       if (scanToken.current !== id) return
       setScan({ state: 'done', report })
+      const exposure = exposureOf(report)
       setAnnouncement(
         `Scan finished. ${report.findings.length} ${
           report.findings.length === 1 ? 'finding' : 'findings'
-        }. Score ${report.score} out of 100, higher is safer.`,
+        }. ${exposure === null ? 'Exposure not measured.' : `Exposure ${exposure} out of 100 — lower is better.`}`,
       )
     } catch (e) {
       if (scanToken.current !== id) return
@@ -369,21 +380,7 @@ export function Wizard({
             <div className="mt-5 space-y-3">
               <Card>
                 <div className="flex flex-wrap items-end justify-between gap-4">
-                  <div>
-                    <p className="text-[10px] uppercase tracking-widest text-ash">Copyability</p>
-                    <div
-                      className={cn(
-                        'mt-1 font-display text-6xl leading-none',
-                        scoreTone(scan.report.score),
-                      )}
-                      aria-hidden
-                    >
-                      {scan.report.score}
-                    </div>
-                    <p className="mt-1 text-xs text-ash">
-                      out of 100 · higher is safer
-                    </p>
-                  </div>
+                  <ExposureReadout report={scan.report} />
                   <div className="text-right text-xs text-ash">
                     <p className="text-sm text-ivory">
                       {scan.report.findings.length}{' '}

@@ -17,6 +17,9 @@ func settleAutofix(root string, fs []Finding) {
 	for i := range fs {
 		if fs[i].Autofix && !patchable[i] {
 			fs[i].Autofix = false
+			if fs[i].Category == CatSecret && clientSecretFile(locPath(fs[i])) {
+				fs[i].Fix = clientSecretFix(root, fs[i])
+			}
 		}
 	}
 }

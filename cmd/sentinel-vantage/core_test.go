@@ -289,7 +289,7 @@ func TestDeleteCascadesAndReport(t *testing.T) {
 	if err := json.Unmarshal(payload, &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Findings) != 1 || got.Findings[0].ID != "F-001" || got.Score != dragnet.Score(rep.Findings) {
+	if len(got.Findings) != 1 || got.Findings[0].ID != "F-001" || got.Score != dragnet.Assess(rep).Score {
 		t.Fatalf("report = %+v, want the saved one", got)
 	}
 

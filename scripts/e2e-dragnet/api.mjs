@@ -109,7 +109,8 @@ async function main() {
     eq('scan studyforge -> 200', 200, r.status)
     sfRep = r.json
     eq('studyforge: 7 findings', 7, sfRep?.findings?.length)
-    eq('studyforge: score 17', 17, sfRep?.score)
+    check('studyforge: exposure is measured and the score is 100 minus it', Number.isInteger(sfRep?.exposure) && sfRep.exposure > 0 && sfRep.score === 100 - sfRep.exposure, `exposure ${sfRep?.exposure} score ${sfRep?.score}`)
+    eq('studyforge: model 2', 2, sfRep?.model)
     eq('studyforge: 5 automatic', 5, sfRep?.findings?.filter((f) => f.autofix).length)
     eq('studyforge: category counts', { debug_artifact: 3, logic_in_client: 1, prompt_leak: 1, secret: 1, sourcemap: 1 }, countBy(sfRep.findings, 'category'))
     check('studyforge: secret in src/config.ts', hasFinding(sfRep, 'src/config.ts', 'secret'), fileSummary(sfRep, 'src/config.ts'))
@@ -190,7 +191,7 @@ async function main() {
     eq('dismiss a debug finding -> 200', 200, dis.status)
     dismissal = dis.json
     check('dismiss response carries fingerprint and dismissed count 1', !!dis.json?.fingerprint && dis.json?.dismissed === 1, snip(dis.text))
-    check('dismissing a finding raises the score above 17', dis.json?.score > 17, `score ${dis.json?.score}`)
+    check('dismissing a false positive does not raise exposure', dis.json?.exposure <= sfRep.exposure && dis.json?.score >= sfRep.score, `exposure ${dis.json?.exposure} score ${dis.json?.score}`)
 
     const dl = await api('GET', `/api/dragnet/dismissed?appId=${A.s}`)
     check('dismissed list records it as a user dismissal', (dl.json ?? []).some((d) => d.fingerprint === dis.json?.fingerprint && d.source === 'user' && d.reason === REASON), snip(dl.text))
@@ -210,6 +211,30 @@ async function main() {
     check('restore answers restored:true', rs.json?.restored === true, snip(rs.text))
     const back = await scan(A.s)
     eq('after restore and rescan: 7 findings again', 7, back.json?.findings?.length)
+  })
+
+  await step('dismiss kinds: validation, accepted risk, structural', async () => {
+    const dbg = sfRep.findings.find((f) => f.category === 'debug_artifact')
+    const base = (await report(A.s)).json
+    eq('accepted_risk without a reason -> 400', 400, (await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, kind: 'accepted_risk' })).status)
+    eq('accepted_risk with a 9-character reason -> 400', 400, (await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, kind: 'accepted_risk', reason: 'too short' })).status)
+    eq('unknown kind -> 400', 400, (await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, kind: 'maybe', reason: 'valid reason here' })).status)
+    const acc = await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, kind: 'accepted_risk', reason: 'Kept on purpose, reviewed' })
+    eq('accepted_risk with a 25-character reason -> 200', 200, acc.status)
+    check('accepted risk stays counted in exposure', acc.json?.exposure === base?.exposure, `before ${base?.exposure} after ${acc.json?.exposure}`)
+    const dl = await api('GET', `/api/dragnet/dismissed?appId=${A.s}`)
+    const row = (dl.json ?? []).find((d) => d.fingerprint === acc.json?.fingerprint)
+    check('dismissed list records kind accepted_risk with an expiry', row?.kind === 'accepted_risk' && !!row?.expires, snip(dl.text))
+    const accRep = (await report(A.s)).json
+    check('accepted finding stays in the report, marked accepted', accRep?.findings?.some((f) => f.accepted === true), snip(JSON.stringify(accRep?.findings?.filter((f) => f.accepted))))
+    eq('restore the accepted risk -> 200', 200, (await api('POST', '/api/dragnet/restore', { appId: A.s, fingerprint: acc.json?.fingerprint })).status)
+
+    const st = await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, kind: 'structural' })
+    eq('structural dismiss -> 200', 200, st.status)
+    const stRep = (await report(A.s)).json
+    check('structural keeps the finding as class structural and counts it', stRep?.findings?.some((f) => f.class === 'structural') && (stRep?.structural ?? 0) > (base?.structural ?? 0), `structural ${stRep?.structural} before ${base?.structural}`)
+    eq('restore the structural dismissal -> 200', 200, (await api('POST', '/api/dragnet/restore', { appId: A.s, fingerprint: st.json?.fingerprint })).status)
+    eq('after the restores: 7 findings again', 7, (await scan(A.s)).json?.findings?.length)
   })
 
   // ---------------------------------------------------------------- MCP over stdio
@@ -239,7 +264,9 @@ async function main() {
       eq('get_fix_plan: one item per finding', 7, plan.value?.items?.length)
 
       const m = await call('measure', { appId: A.s })
-      check('measure reports the stored Dragnet score 17', m.ok && m.value?.numbers?.find((n) => n.name === 'dragnet.score')?.value === 17, m.ok ? snip(JSON.stringify(m.value)) : m.code)
+      const storedExp = (await report(A.s)).json?.exposure
+      check('measure reports the stored Dragnet exposure', m.ok && storedExp > 0 && m.value?.numbers?.find((n) => n.name === 'dragnet.exposure')?.value === storedExp, m.ok ? snip(JSON.stringify(m.value)) : m.code)
+      check('measure no longer reports dragnet.score', m.ok && !m.value?.numbers?.some((n) => n.name === 'dragnet.score'), m.ok ? snip(JSON.stringify(m.value)) : m.code)
     })
 
     await step('mcp add_app', async () => {
@@ -256,6 +283,10 @@ async function main() {
       const REASON = 'Searched the repo: this console line is dev tool output that never ships'
       eq('dismiss_finding: reason under 20 characters -> invalid_input', 'invalid_input', (await call('dismiss_finding', { appId: A.s, itemId: dbgRow.key, reason: 'too short' })).code)
       eq('dismiss_finding: unknown item -> not_found', 'not_found', (await call('dismiss_finding', { appId: A.s, itemId: 'D-missing-0000', reason: 'Searched the whole folder and found no such finding anywhere' })).code)
+      for (const cat of ['secret', 'sourcemap']) {
+        const row = dragnetRows.find((r) => r.category === cat)
+        eq(`dismiss_finding refuses a ${cat} finding -> invalid_input`, 'invalid_input', (await call('dismiss_finding', { appId: A.s, itemId: row.key, reason: 'Searched the repo and the value is only a test fixture' })).code)
+      }
       const dis = await call('dismiss_finding', { appId: A.s, itemId: dbgRow.key, reason: REASON })
       eq('dismiss_finding: dismissed true', true, dis.value?.dismissed)
       agentFp = dis.value?.fingerprint ?? null
@@ -361,7 +392,7 @@ async function main() {
       const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s, branch: false })
       eq('apply-all -> 200', 200, r.status)
       eq('apply-all applied the 5 automatic fixes', 5, r.json?.applied?.length)
-      check('apply-all raises the score above 17', r.json?.score > 17, `score ${r.json?.score}`)
+      check('apply-all lowers exposure', (await report(A.s)).json?.exposure < sfRep.exposure, `exposure ${sfRep.exposure} before`)
       check('apply-all without branch reports no branch', r.json?.branch === undefined, `branch ${r.json?.branch}`)
       check('apply-all edited vite.config.ts (sourcemap no longer true)', !readFile(path.join(S, 'vite.config.ts')).includes('sourcemap: true'), snip(readFile(path.join(S, 'vite.config.ts'))))
       check('apply-all left changes in the studyforge working tree', git(S, 'status', '--porcelain').length > 0, git(S, 'status', '--porcelain').split('\n').slice(0, 3).join(' | '))
@@ -378,9 +409,18 @@ async function main() {
 
       for (const row of auto) {
         const v = await call('verify_fix', { appId: A.s, itemId: row.key })
-        const want = row.key === verifiedKey ? 'closed' : 'not_found'
+        const want = row.key === verifiedKey ? 'closed_pending_rotation' : 'not_found'
         eq(`verify_fix ${row.category} after apply-all -> ${want}`, want, v.ok ? v.value?.verdict : v.code)
       }
+      const listed = await mcp.request('tools/list', {})
+      check('attest_rotation is not an MCP tool (only a person records a rotation)', !(listed.tools ?? []).some((t) => t.name === 'attest_rotation'), (listed.tools ?? []).map((t) => t.name).join(','))
+      const secretFp = verifiedKey.replace(/^D-/, '')
+      const pendingBefore = await api('GET', `/api/dragnet/rotations?appId=${A.s}`)
+      check('rotations lists the fixed secret with fixedAt set', pendingBefore.json?.pending?.some((p) => p.fingerprint === secretFp && p.fixedAt), snip(pendingBefore.text))
+      eq('rotation attestation over HTTP -> 200', 200, (await api('POST', '/api/dragnet/rotated', { appId: A.s, fingerprint: secretFp })).status)
+      check('rotations no longer lists the attested secret', !(await api('GET', `/api/dragnet/rotations?appId=${A.s}`)).json?.pending?.some((p) => p.fingerprint === secretFp), 'still pending')
+      const closedNow = await call('verify_fix', { appId: A.s, itemId: verifiedKey })
+      eq('verify_fix secret after attestation -> closed_source_only (no build ran)', 'closed_source_only', closedNow.value?.verdict)
       for (const row of rows.filter((x) => !x.autofix)) {
         const v = await call('verify_fix', { appId: A.s, itemId: row.key })
         eq(`verify_fix ${row.category} (not automatic) -> still_open`, 'still_open', v.ok ? v.value?.verdict : v.code)
@@ -411,8 +451,8 @@ async function main() {
     check('history is a list of scan points', Array.isArray(h.json) && h.json.length >= 3, `rows ${h.json?.length}`)
     const points = h.json ?? []
     check('history is oldest first', points.every((p, i, a) => i === 0 || a[i - 1].scannedAt <= p.scannedAt), points.map((p) => p.scannedAt).join(' '))
-    const keys = ['scannedAt', 'score', 'findings', 'critical', 'high', 'medium', 'low']
-    check('each point carries score, findings and the four severity counts', points.every((p) => keys.every((k) => k in p)), snip(h.text))
+    const keys = ['scannedAt', 'score', 'exposure', 'model', 'findings', 'critical', 'high', 'medium', 'low']
+    check('each point carries score, exposure, model, findings and the four severity counts', points.every((p) => keys.every((k) => k in p)), snip(h.text))
     const one = await api('GET', `/api/dragnet/history?appId=${A.s}&limit=1`)
     eq('limit=1 returns the newest point only', 1, one.json?.length)
     eq('newest point matches the findings left after apply-all', remainingAfterApply, points.at(-1)?.findings)

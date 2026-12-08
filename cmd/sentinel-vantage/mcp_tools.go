@@ -291,7 +291,12 @@ func (e *mcpEnv) toolMeasure(ctx context.Context, args json.RawMessage) (any, er
 		return nil, err
 	}
 	if ok {
-		add("dragnet.score", rep.Score, "", "dragnet scan (stored)", rep.ScannedAt)
+		if rep.Exposure != nil {
+			add("dragnet.exposure", *rep.Exposure, "", "dragnet scan (stored)", rep.ScannedAt)
+		} else {
+			missing = append(missing, "dragnet: not measured")
+		}
+		add("dragnet.structural", rep.Structural, "", "dragnet scan (stored)", rep.ScannedAt)
 		add("dragnet.findings", len(rep.Findings), "", "dragnet scan (stored)", rep.ScannedAt)
 	} else {
 		missing = append(missing, "dragnet: never scanned")
@@ -430,8 +435,9 @@ func (e *mcpEnv) toolScan(ctx context.Context, args json.RawMessage) (any, error
 
 	// AI is off and consent is off: nothing from the app goes to a model.
 	var rep struct {
-		Score    int               `json:"score"`
-		Findings []json.RawMessage `json:"findings"`
+		Exposure   *int              `json:"exposure"`
+		Structural int               `json:"structural"`
+		Findings   []json.RawMessage `json:"findings"`
 	}
 	if err := e.call(ctx, http.MethodPost, "/api/dragnet/scan", map[string]any{
 		"appId": app.ID, "ai": false, "consent": false,
@@ -439,7 +445,7 @@ func (e *mcpEnv) toolScan(ctx context.Context, args json.RawMessage) (any, error
 		return nil, err
 	}
 	out := map[string]any{
-		"dragnet": map[string]any{"score": rep.Score, "findings": len(rep.Findings)},
+		"dragnet": map[string]any{"exposure": rep.Exposure, "structural": rep.Structural, "findings": len(rep.Findings)},
 	}
 	if a.Live && strings.TrimSpace(app.URL) != "" {
 		out["redteam"] = e.redTeamRun(ctx, app.ID)

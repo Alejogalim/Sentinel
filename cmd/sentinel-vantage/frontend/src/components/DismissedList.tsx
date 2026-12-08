@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type DismissedFinding } from '../lib/api'
+import { api, type DismissKind, type DismissedFinding } from '../lib/api'
 import { categoryLabel } from '../lib/findings'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
@@ -23,6 +23,15 @@ function dateOf(created: string): string {
   const when = new Date(created)
   if (Number.isNaN(when.getTime())) return created
   return when.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+}
+
+/** The chip for a dismissal's kind. Accepted risks show when they expire. */
+function kindChip(d: DismissedFinding): { label: string; tone: 'gold' | 'ash' } {
+  if (d.kind === 'structural') return { label: 'Structural', tone: 'ash' }
+  if (d.kind === 'accepted_risk') {
+    return { label: d.expires ? `Accepted until ${dateOf(d.expires)}` : 'Accepted', tone: 'gold' }
+  }
+  return { label: 'Not a problem', tone: 'ash' }
 }
 
 /** Dismissed findings for one app, collapsed by default. Restoring one brings it
@@ -153,11 +162,15 @@ export function DismissedList({
               {items.map((d) => {
                 const where = locationOf(d)
                 const agent = d.source === 'agent'
+                const chip = kindChip(d)
                 return (
                   <li key={d.fingerprint} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
                     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                      <span className="flex min-w-0 items-center gap-2 text-[13px] text-ivory">
+                      <span className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] text-ivory">
                         {categoryLabel[d.category] ?? d.category}
+                        <Badge tone={chip.tone} className="px-1.5 py-0.5 text-[10px]">
+                          {chip.label}
+                        </Badge>
                         {agent && (
                           <Badge tone="gold" className="px-1.5 py-0.5 text-[10px]" title="Your coding agent marked this as not an issue">
                             Agent

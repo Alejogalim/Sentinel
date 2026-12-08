@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { ChevronDown, CircleCheck, EllipsisVertical } from 'lucide-react'
 import type { Finding } from '../../lib/api'
-import { effortOf, plainTitle, shortLocation } from '../../lib/findings'
+import { confidenceLabel, effortOf, gainLine, plainTitle, shortLocation } from '../../lib/findings'
 import { cn } from '../../lib/utils'
 import { Badge } from '../ui/badge'
 
@@ -12,6 +12,8 @@ type RowActions = {
   onFixAuto: (f: Finding) => void
   onCopyFix: (f: Finding) => void
   onDismiss: (f: Finding) => void
+  /** A structural finding: listed, not scored, and only copyable. */
+  structural?: boolean
 }
 
 /** Ember only for critical, gold for high, ash for the rest. */
@@ -40,6 +42,7 @@ export function FindingRow({ finding: f, ...actions }: RowActions & { finding: F
   const panelId = useId()
   const title = plainTitle[f.category]
   const auto = effortOf(f) === 'auto'
+  const structural = actions.structural === true
 
   return (
     <li>
@@ -54,16 +57,35 @@ export function FindingRow({ finding: f, ...actions }: RowActions & { finding: F
           <span aria-hidden className={cn('size-2 shrink-0 rounded-full', pipTone[f.severity])} />
           <span className="sr-only">{severityWord[f.severity]} severity: </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] text-ivory">{title}</span>
+            <span className={cn('block truncate text-[13px]', structural ? 'text-ash' : 'text-ivory')}>{title}</span>
+            <span className="block truncate text-[12px] text-ash">{gainLine[f.category]}</span>
             <span className="block truncate font-mono text-[11px] text-ash-dim">{shortLocation(f)}</span>
           </span>
-          <Badge
-            tone={auto ? 'gold' : 'ash'}
-            className="px-1.5 py-0.5 text-[10px]"
-            title={auto ? 'Dragnet can apply this fix itself' : 'A coding agent makes this fix'}
-          >
-            {auto ? 'Automatic' : 'Agent'}
-          </Badge>
+          <span className="flex shrink-0 items-center gap-1.5">
+            {f.confidence && (
+              <Badge
+                tone="ash"
+                className={cn('px-1.5 py-0.5 text-[10px]', f.confidence === 'possible' && 'opacity-60')}
+                title={confidenceLabel[f.confidence].hint}
+              >
+                {confidenceLabel[f.confidence].label}
+              </Badge>
+            )}
+            {f.accepted && (
+              <Badge tone="ash" className="px-1.5 py-0.5 text-[10px]" title="You accepted this risk. It still counts in Exposure.">
+                Accepted
+              </Badge>
+            )}
+            {!structural && (
+              <Badge
+                tone={auto ? 'gold' : 'ash'}
+                className="px-1.5 py-0.5 text-[10px]"
+                title={auto ? 'Dragnet can apply this fix itself' : 'A coding agent makes this fix'}
+              >
+                {auto ? 'Automatic' : 'Agent'}
+              </Badge>
+            )}
+          </span>
           <ChevronDown
             aria-hidden
             strokeWidth={1.5}
@@ -129,20 +151,22 @@ function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding
   const title = plainTitle[f.category]
   const { hasFolder } = actions
 
-  const items: MenuItem[] = [
-    {
-      key: 'agent',
-      label: 'Fix with agent',
-      disabled: !hasFolder,
-      hint: hasFolder ? undefined : 'Needs a source folder',
-      run: () => actions.onFixWithAgent(f),
-    },
-    ...(effortOf(f) === 'auto' && hasFolder
-      ? [{ key: 'auto', label: 'Fix…', run: () => actions.onFixAuto(f) }]
-      : []),
-    { key: 'copy', label: 'Copy fix', run: () => actions.onCopyFix(f) },
-    { key: 'dismiss', label: 'Not an issue', run: () => actions.onDismiss(f) },
-  ]
+  const items: MenuItem[] = actions.structural
+    ? [{ key: 'copy', label: 'Copy fix', run: () => actions.onCopyFix(f) }]
+    : [
+        {
+          key: 'agent',
+          label: 'Fix with agent',
+          disabled: !hasFolder,
+          hint: hasFolder ? undefined : 'Needs a source folder',
+          run: () => actions.onFixWithAgent(f),
+        },
+        ...(effortOf(f) === 'auto' && hasFolder
+          ? [{ key: 'auto', label: 'Fix…', run: () => actions.onFixAuto(f) }]
+          : []),
+        { key: 'copy', label: 'Copy fix', run: () => actions.onCopyFix(f) },
+        { key: 'dismiss', label: 'Not an issue', run: () => actions.onDismiss(f) },
+      ]
 
   useEffect(() => {
     if (!open) return

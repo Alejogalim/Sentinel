@@ -55,8 +55,8 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 		},
 		{
 			Name:        "verify_fix",
-			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, a search of the folder for the marks for T-canaries, and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). Records the verdict. An item still open after two checks is needs_human.",
-			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1}}`, []string{"appId", "itemId"}),
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, a search of the folder for the marks for T-canaries, and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). With build:true a Dragnet item's production build runs the project's own build script on a scratch copy: that is project code, so it needs --write, and it runs inside bwrap without network when bwrap is installed, otherwise unsandboxed. Its output is searched for the finding and for sourcemaps; without build:true the verdict is closed_source_only. A secret closes as closed_pending_rotation until a person records the rotation in Sentinel; MCP cannot record it. Records the verdict. An item still open after two checks is needs_human.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1},"build":{"type":"boolean"}}`, []string{"appId", "itemId"}),
 			Call:        e.toolVerifyFix,
 		},
 		{
@@ -123,6 +123,7 @@ type fixArgs struct {
 	AppID    int64  `json:"appId"`
 	ItemID   string `json:"itemId"`
 	Upstream string `json:"upstream"`
+	Build    bool   `json:"build"`
 }
 
 func (e *mcpEnv) toolPreviewFix(ctx context.Context, args json.RawMessage) (out any, err error) {
@@ -347,7 +348,7 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 	var verdict, detail string
 	switch {
 	case strings.HasPrefix(a.ItemID, "D-"):
-		verdict, detail, err = e.verifyDragnet(ctx, app, a.ItemID)
+		verdict, detail, err = e.verifyDragnet(ctx, app, a.ItemID, a.Build)
 	case strings.HasPrefix(a.ItemID, "R-"):
 		verdict, detail, err = e.verifyRedTeam(ctx, app, a.ItemID)
 	case a.ItemID == itemHardenBuild:
@@ -414,8 +415,10 @@ func branchInHead(ctx context.Context, root, branch string) (contained, ok bool)
 // finding is only "closed" when there was one to close. A logic finding's verdict
 // is its module's reachability and built bundle; the folder is still re-scanned,
 // so the stored report follows the fix.
-func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string) (string, string, error) {
+func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string, build bool) (string, string, error) {
+	fp := strings.TrimPrefix(itemID, "D-")
 	known := false
+	var priorCategory dragnet.Category
 	logicFile := ""
 	if prior, ok, err := e.st.LoadReport(ctx, app.ID); err != nil {
 		return "", "", err
@@ -423,6 +426,7 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 		for _, f := range prior.Findings {
 			if fixplan.DragnetItemID(f) == itemID {
 				known = true
+				priorCategory = f.Category
 				if f.Category == dragnet.CatLogic && f.Location.File != "" && strings.TrimSpace(app.Root) != "" {
 					logicFile = f.Location.File
 				}
@@ -442,7 +446,7 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 			if err != nil {
 				return "", "", err
 			}
-			known = dismissed[strings.TrimPrefix(itemID, "D-")]
+			_, known = dismissed[fp]
 		}
 	}
 	if !known {
@@ -459,6 +463,21 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 		return verdict, detail, nil
 	}
 
+	if build && !e.writable(app.Root) {
+		return "cannot_verify", "build verification needs write access to this app (start the MCP server with --write)", nil
+	}
+
+	// The atoms and the suppression baseline are read before the rescan, which
+	// replaces both with what it finds now.
+	atoms, err := e.st.LoadAtoms(ctx, app.ID, fp)
+	if err != nil {
+		return "", "", err
+	}
+	baseline, hasBaseline, err := e.st.LoadSuppressedBaseline(ctx, app.ID, fp)
+	if err != nil {
+		return "", "", err
+	}
+
 	rep, err := e.rescan(ctx, app)
 	if err != nil {
 		return "", "", err
@@ -468,7 +487,57 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 			return "still_open", "a fresh scan still finds it", nil
 		}
 	}
-	return "closed", "a fresh scan no longer finds it", nil
+	// A finding that left the report because a comment or .sentinelignore now hides
+	// it has not been fixed: the suppression count grew while it vanished.
+	suppressed := rep.Coverage.Suppressed.Inline + rep.Coverage.Suppressed.IgnoreFile
+	if hasBaseline && suppressed > baseline {
+		return "still_open", fmt.Sprintf("silenced, not fixed: the finding left the report while suppressions grew from %d to %d", baseline, suppressed), nil
+	}
+
+	// The built output is searched only when asked: the build runs the project's
+	// own build script in a scratch copy, so a verify with no build reports
+	// closed_source_only rather than claiming the bundle is clean.
+	ran := false
+	buildDetail := "built output was not checked (verify_fix with build:true checks it)"
+	if build {
+		scan, err := dragnet.VerifyBuild(ctx, app.Root, dragnet.BuildOptions{Atoms: atoms})
+		switch {
+		case errors.Is(err, dragnet.ErrBuildRefused):
+			return "cannot_verify", "build refused: " + err.Error(), nil
+		case err != nil:
+			return "cannot_verify", "build could not run: " + err.Error(), nil
+		case scan.Command == "":
+			buildDetail = "no buildable command, so built output was not checked: " + scan.Reason
+		case !scan.Ran:
+			return "cannot_verify", "build produced no output to check: " + scan.Reason, nil
+		case scan.Maps > 0:
+			return "still_open", fmt.Sprintf("the built output ships %d sourcemap file(s)", scan.Maps), nil
+		case dragnet.AtomsFoundIn(atoms, scan.Found):
+			return "still_open", "the built output still carries the finding's content", nil
+		default:
+			ran = len(atoms) > 0 || priorCategory == dragnet.CatSourcemap
+			buildDetail = "the built output holds none of its content and no sourcemap"
+			if !ran {
+				buildDetail = "this finding has no content fingerprint, so the built output could not be checked for it"
+			}
+		}
+	}
+
+	// A secret is clean in source once removed, but it stays exposed until its
+	// credential is rotated; only a person or agent can attest that.
+	secret, attested, err := e.st.RotationState(ctx, app.ID, fp)
+	if err != nil {
+		return "", "", err
+	}
+	verdict, detail := "closed", "a fresh scan no longer finds it; "+buildDetail
+	if !ran {
+		verdict = "closed_source_only"
+	}
+	if (secret || priorCategory == dragnet.CatSecret) && !attested {
+		verdict = "closed_pending_rotation"
+		detail = "a fresh scan no longer finds it; tell the user to rotate the credential, since only a person can mark it rotated in Sentinel; " + buildDetail
+	}
+	return verdict, detail, nil
 }
 
 // rescan runs a fresh Dragnet scan of the app; the scan route stores its report.
@@ -974,6 +1043,10 @@ func itemState(rows []store.LedgerRow) string {
 		return stateNeedsHuman
 	case newest.Verdict == "closed":
 		return stateVerified
+	case newest.Verdict == "closed_source_only" || newest.Verdict == "closed_pending_rotation":
+		// The source is clean, but the built output was not checked or the
+		// credential is not rotated: not verified yet.
+		return stateApplied
 	case len(hashes) > 0:
 		return stateApplied
 	}
