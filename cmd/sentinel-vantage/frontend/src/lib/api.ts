@@ -1358,10 +1358,10 @@ export const api = {
   // 404 (and an unfinished one 501). RotationPanel hides itself on those.
   dragnetRotations: (appId: number) => request<RotationsResult>(`/api/dragnet/rotations?appId=${appId}`),
   /** Only a person marks a key rotated, through this UI; an agent cannot attest its own fix. */
-  dragnetRotated: (appId: number, fingerprint: string) =>
+  dragnetRotated: (appId: number, fingerprint: string, kind: 'rotated' | 'not_a_secret' = 'rotated') =>
     request<void>('/api/dragnet/rotated', {
       method: 'POST',
-      body: JSON.stringify({ appId, fingerprint }),
+      body: JSON.stringify({ appId, fingerprint, kind }),
     }),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in

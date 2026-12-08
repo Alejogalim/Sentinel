@@ -388,7 +388,7 @@ export function Dragnet({
 
           {selected !== null && (
             <RotationPanel
-              key={selected}
+              key={`rotation-${selected}`}
               appId={selected}
               enabled={status === 'online'}
               reportStamp={report?.scannedAt ?? null}
@@ -468,7 +468,7 @@ export function Dragnet({
           )}
 
           {report && selected !== null && (
-            <DismissedList key={selected} appId={selected} refreshKey={dismissVersion} onCount={setDismissedCount} />
+            <DismissedList key={`dismissed-${selected}`} appId={selected} refreshKey={dismissVersion} onCount={setDismissedCount} />
           )}
 
           {!report && !scanning && (
@@ -483,7 +483,7 @@ export function Dragnet({
       {selected !== null && (
         <>
           <AutoFixDialog
-            key={selected}
+            key={`autofix-${selected}`}
             open={autoOpen}
             onOpenChange={(o) => {
               if (!o) {
@@ -497,7 +497,7 @@ export function Dragnet({
 
           <FixDialog
             // Remount per finding so a previous patch never flashes in the new one.
-            key={fixFor?.id ?? 'none'}
+            key={`fix-${fixFor?.id ?? 'none'}`}
             open={fixFor !== null}
             onOpenChange={(o) => {
               if (!o) {
@@ -518,7 +518,7 @@ export function Dragnet({
 
           <AgentFixDialog
             // Remount per finding, as FixDialog does, so one finding's choices never show on another.
-            key={agentFor?.id ?? 'none'}
+            key={`agent-${agentFor?.id ?? 'none'}`}
             open={agentFor !== null}
             onOpenChange={(o) => {
               if (!o) {
@@ -537,7 +537,7 @@ export function Dragnet({
 
           <DismissFindingDialog
             // Remount per finding, as the other dialogs do, so no stale wording shows.
-            key={dismissFor?.id ?? 'none'}
+            key={`dismiss-${dismissFor?.id ?? 'none'}`}
             open={dismissFor !== null}
             onOpenChange={(o) => {
               if (!o) {

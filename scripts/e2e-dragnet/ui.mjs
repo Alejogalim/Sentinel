@@ -458,6 +458,9 @@ await step('5. StudyForge: hero, fix-all automatically, toast, delta, history, f
   const rep = await reportOf('StudyForge')
   const ok = await until(async () => (await heroExposure()) === rep.exposure, 10000)
   check('hero matches API exposure after fix-all', !!ok, `hero=${await heroExposure()} api=${rep ? rep.exposure : 'n/a'}`)
+  const rotationPanels = await page.locator('section[aria-labelledby="rotation-heading"]').count()
+  check('keys-to-rotate panel is rendered at most once', rotationPanels <= 1, `panels=${rotationPanels}`)
+  check('no React duplicate-key warning so far', !consoleErrors.some((t) => /same key/i.test(t)), consoleErrors.filter((t) => /same key/i.test(t)).slice(0, 1).join(' | '))
   await shot('05-studyforge-fixed')
 })
 
@@ -465,7 +468,9 @@ await step('5. StudyForge: hero, fix-all automatically, toast, delta, history, f
 await step('6. Dismiss a logic_in_client finding, restore it, rescan', async () => {
   const rows = rowsLoc()
   const logicRow = rows.filter({ hasText: PLAIN.logic_in_client }).first()
-  check('logic_in_client row present before dismiss', (await logicRow.count()) > 0)
+  const t0 = Date.now()
+  await until(async () => (await logicRow.count()) > 0, 10000)
+  check('logic_in_client row present before dismiss', (await logicRow.count()) > 0, `appeared after ${Date.now() - t0}ms: ` + (await rowsText()).slice(0, 200))
   const before = await rows.count()
   await logicRow.getByRole('button', { name: /^Actions for / }).click()
   await page.getByRole('menu').getByRole('menuitem', { name: /Not an issue/ }).click()

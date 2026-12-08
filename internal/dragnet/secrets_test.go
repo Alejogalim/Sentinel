@@ -345,3 +345,19 @@ func TestIsTestOrExamplePath(t *testing.T) {
 		}
 	}
 }
+
+// A reference to where a secret lives (Supabase env(NAME), an os.Getenv lookup)
+// is the fix, not the leak: it must never be reported as a credential.
+func TestSecretReferencesAreNotCredentials(t *testing.T) {
+	for _, line := range []string{
+		`openai_api_key = "env(OPENAI_API_KEY)"`,
+		`# secret_key = "env(SECRET_VALUE)"`,
+		`s3_secret_key = "env(S3_SECRET_KEY)"`,
+		`api_secret = "op://vault/item/field"`,
+		`client_secret = "vault:kv/data/app#client_secret"`,
+	} {
+		if got, _ := scanSecrets(line, "", Location{File: "supabase/config.toml"}); len(got) != 0 {
+			t.Errorf("%q reported as a secret: %+v", line, got)
+		}
+	}
+}
