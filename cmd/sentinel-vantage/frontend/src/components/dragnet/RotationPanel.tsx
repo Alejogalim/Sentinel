@@ -76,14 +76,14 @@ export function RotationPanel({
     }
   }, [enabled, load, reportStamp])
 
-  async function markRotated(p: PendingRotation) {
+  async function markRotated(p: PendingRotation, kind: 'rotated' | 'not_a_secret' = 'rotated') {
     if (marking) return
     setMarking(p.fingerprint)
     setMarkError(null)
     try {
-      await api.dragnetRotated(appId, p.fingerprint)
+      await api.dragnetRotated(appId, p.fingerprint, kind)
       setConfirming(null)
-      onToast('Marked as rotated.')
+      onToast(kind === 'rotated' ? 'Marked as rotated.' : 'Removed from the list.')
       headingRef.current?.focus()
       load()
     } catch (e) {
@@ -175,20 +175,35 @@ export function RotationPanel({
                       </Button>
                     </div>
                   ) : (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={marking !== null}
-                      ref={(el) => {
-                        if (el) triggers.current.set(p.fingerprint, el)
-                        else triggers.current.delete(p.fingerprint)
-                      }}
-                      onClick={() => setConfirming(p.fingerprint)}
-                    >
-                      I rotated it
-                      <span className="sr-only"> {p.rule}</span>
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!inCode && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={marking !== null}
+                          title="The scanner reported a value that was never a credential (for example a reference to an environment variable), and no scan reports it any more."
+                          onClick={() => void markRotated(p, 'not_a_secret')}
+                        >
+                          Never a real key
+                          <span className="sr-only"> {p.rule}</span>
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={marking !== null}
+                        ref={(el) => {
+                          if (el) triggers.current.set(p.fingerprint, el)
+                          else triggers.current.delete(p.fingerprint)
+                        }}
+                        onClick={() => setConfirming(p.fingerprint)}
+                      >
+                        I rotated it
+                        <span className="sr-only"> {p.rule}</span>
+                      </Button>
+                    </div>
                   )}
                 </div>
 

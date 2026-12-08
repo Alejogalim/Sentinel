@@ -35,6 +35,9 @@ func registerRotationRoutes(mux *http.ServeMux, st *store.Store) {
 		var body struct {
 			AppID       int64  `json:"appId"`
 			Fingerprint string `json:"fingerprint"`
+			// Kind is "rotated" (default) or "not_a_secret": the scanner reported a
+			// value that was never a credential and no scan reports it any more.
+			Kind string `json:"kind"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -49,7 +52,16 @@ func registerRotationRoutes(mux *http.ServeMux, st *store.Store) {
 			writeError(w, appErrorStatus(err), err)
 			return
 		}
-		if err := attestRotation(r.Context(), st, body.AppID, fingerprint, "rotated in Sentinel"); err != nil {
+		note := "rotated in Sentinel"
+		switch body.Kind {
+		case "", "rotated":
+		case "not_a_secret":
+			note = "marked in Sentinel: never a real credential"
+		default:
+			writeError(w, http.StatusBadRequest, errors.New(`kind must be "rotated" or "not_a_secret"`))
+			return
+		}
+		if err := attestRotation(r.Context(), st, body.AppID, fingerprint, note); err != nil {
 			if errors.Is(err, errNotSecret) {
 				writeError(w, http.StatusNotFound, err)
 				return

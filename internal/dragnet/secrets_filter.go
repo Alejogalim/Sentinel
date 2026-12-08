@@ -167,8 +167,27 @@ func isPlaceholder(v string) bool {
 	if strings.Contains(v, "process.env") || strings.Contains(v, "import.meta.env") {
 		return true
 	}
+	if isSecretReference(v) {
+		return true
+	}
 	return (strings.HasPrefix(v, "(") && strings.HasSuffix(v, ")")) ||
 		(strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]"))
+}
+
+// isSecretReference reports a value that names where a secret lives instead of
+// holding it: Supabase's env(NAME), os.Getenv/os.environ/ENV[...] lookups and
+// secret-store URIs. These are the fix, not the leak.
+func isSecretReference(v string) bool {
+	l := strings.ToLower(strings.TrimSpace(v))
+	if strings.HasPrefix(l, "env(") && strings.HasSuffix(l, ")") {
+		return true
+	}
+	for _, w := range []string{"os.getenv", "os.environ", "getenv(", "env[", "secrets.", "secret://", "vault:", "ssm:", "secretsmanager:", "op://", "ref+"} {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
 }
 
 func allSameByte(v string) bool {

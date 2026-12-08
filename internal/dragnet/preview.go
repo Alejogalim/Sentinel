@@ -352,7 +352,11 @@ func notShippedNote(counts map[PathClass]int) string {
 	if total == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%d files not shipped: %s", total, strings.Join(parts, ", "))
+	noun := "files"
+	if total == 1 {
+		noun = "file"
+	}
+	return fmt.Sprintf("%d %s not shipped: %s", total, noun, strings.Join(parts, ", "))
 }
 
 // serverFindings keeps what a file that never reaches a browser can still leak:
