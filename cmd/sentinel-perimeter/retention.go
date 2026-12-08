@@ -87,11 +87,27 @@ func loadReputation(gw *perimeter.Gateway, st *store.Store, cfg perimeter.Config
 		return
 	}
 	entries := make([]perimeter.ReputationEntry, 0, len(rows))
+	backfilled := 0
 	for _, r := range rows {
+		hash := r.IPHash
+		if hash == "" && r.IP != "" {
+			// A row written before the column existed still has its address, so the
+			// hash can be derived once and stored: recognition then works for it and
+			// retention can remove the address later without losing the client.
+			hash = gw.HashIP(r.IP)
+			if err := st.SetIPHash(ctx, r.ID, hash); err != nil {
+				log.Printf("perimeter: reputation: backfill %s: %v", r.ID, err)
+			} else {
+				backfilled++
+			}
+		}
 		entries = append(entries, perimeter.ReputationEntry{
-			Session: r.ID, IPHash: r.IPHash, UA: r.UA, Level: r.Level,
+			Session: r.ID, IPHash: hash, UA: r.UA, Level: r.Level,
 			Risk: r.Risk, Records: r.Records, Signals: r.Signals, LastSeen: r.LastSeen,
 		})
+	}
+	if backfilled > 0 {
+		log.Printf("perimeter: reputation: backfilled %d session hash(es)", backfilled)
 	}
 	rep.Load(entries, now)
 	gw.SetReputation(rep)

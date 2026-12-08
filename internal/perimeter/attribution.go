@@ -74,6 +74,11 @@ func (g *Gateway) SetReputation(r *Reputation) {
 	g.mu.Unlock()
 }
 
+// HashIP is hashIP for callers outside the package: the command backfills the
+// keyed hash for rows stored before the column existed, and it must use exactly
+// the same derivation the gateway does or the two would never match.
+func (g *Gateway) HashIP(ip string) string { return g.hashIP(ip) }
+
 // hashIP is the keyed hash of an address that recognition uses once the raw
 // value is gone. Keyed, not plain, so it cannot be brute-forced back from the
 // whole IPv4 space, and truncated because 128 bits of it are plenty to

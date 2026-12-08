@@ -253,6 +253,20 @@ func (s *Store) RetentionSweep(ctx context.Context, cutoff time.Time) (int64, er
 	return n, nil
 }
 
+// SetIPHash fills in the keyed hash for a session that was stored before the
+// column existed. It touches one field: the level and the evidence stay as they
+// are, because this is a repair, not a new judgement.
+func (s *Store) SetIPHash(ctx context.Context, id, ipHash string) error {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(ipHash) == "" {
+		return errors.New("store: set ip hash needs a session id and a hash")
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE sessions SET ip_hash = ? WHERE id = ?`, ipHash, id)
+	if err != nil {
+		return fmt.Errorf("store: set ip hash: %w", err)
+	}
+	return nil
+}
+
 // ClearAttribution un-flags every session that came from an address or from its
 // keyed hash. It resets the judgement — level, risk, signals, reason — and keeps
 // the row, so a pack built earlier still names the client it named. Deleting the

@@ -31,6 +31,8 @@ func (s storeSink) SaveSession(r perimeter.SessionRecord) error {
 		Level:     r.Level,
 		UA:        r.UA,
 		IP:        r.IP,
+		IPHash:    r.IPHash,
+		Records:   r.Records,
 		Reason:    r.Reason,
 		Signals:   r.Signals,
 	})

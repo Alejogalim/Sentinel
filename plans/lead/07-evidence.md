@@ -77,6 +77,14 @@ re-keyed everyone. Both fixed:
 Pass test: flag a client, restart Perimeter, return with no cookie and the same
 user agent — the session starts at level 2 with signal `reputation`.
 
+**Verified live (2026-12-08):** 34 cookie-less document requests pushed a client
+to level 3 (`cookieless_flood`). Perimeter restarted: same secret, 232 existing
+rows backfilled with their keyed hash, 70 clients remembered. One request
+afterwards, brand-new cookie, no flood counter → **level 3**, signal
+`reputation`, reason "returning client: same address and client signature".
+`POST /api/perimeter/allow {ip}` answered `cleared: 243` (memory and store) and
+the same client came back at level 0.
+
 ## Open
 
 - Record coverage: CSV, XML, SSE and WebSocket bodies still carry no marks.
