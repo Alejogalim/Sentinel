@@ -8,7 +8,7 @@ import (
 // TestHonestFilesForFooter checks every file ends with the visible line the plan
 // uses to tell Sentinel's own output from a user's file.
 func TestHonestFilesForFooter(t *testing.T) {
-	files := HonestFilesFor(HonestOptions{
+	files := HonestFilesForApp(HonestOptions{
 		App: "Tradequote", License: "All rights reserved.",
 		Contact: "owner@tradequote.example", CanonicalURL: "https://tradequote.example/",
 	})
@@ -29,7 +29,7 @@ func TestHonestFilesForFooter(t *testing.T) {
 // TestHonestFilesForCanonical is the personalisation: the configured URL and
 // contact replace the placeholder host and address, in every file that has one.
 func TestHonestFilesForCanonical(t *testing.T) {
-	files := HonestFilesFor(HonestOptions{
+	files := HonestFilesForApp(HonestOptions{
 		App: "Tradequote", License: "All rights reserved.",
 		Contact: "licensing@tradequote.example", CanonicalURL: "https://quotes.tradequote.example",
 	})
@@ -51,7 +51,7 @@ func TestHonestFilesForCanonical(t *testing.T) {
 // Sentinel writes into a real app must not hand a copier the app's own private
 // paths, because that is a map, not a protection.
 func TestHonestFilesForRobotsNeverNamesRealPaths(t *testing.T) {
-	files := HonestFilesFor(HonestOptions{App: "Tradequote", License: "All rights reserved."})
+	files := HonestFilesForApp(HonestOptions{App: "Tradequote", License: "All rights reserved."})
 	body := files["robots.txt"]
 	for _, path := range []string{"/admin", "/api/internal/", "/debug", "/.git", "/internal/"} {
 		if strings.Contains(body, "Disallow: "+path) {
@@ -71,19 +71,19 @@ func TestHonestFilesForRobotsNeverNamesRealPaths(t *testing.T) {
 // TestHonestFilesForTrapDisallow checks the trap prefix is the one disallow the
 // wildcard group carries, and that a bad prefix is dropped rather than written.
 func TestHonestFilesForTrapDisallow(t *testing.T) {
-	body := honestFile(HonestFilesFor(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export"}), "robots.txt")
+	body := honestFile(HonestFilesForApp(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export"}), "robots.txt")
 	if !strings.Contains(body, "Disallow: /legacy-export/") {
 		t.Fatalf("robots.txt does not disallow the trap prefix:\n%s", body)
 	}
 	for _, bad := range []string{"legacy-export", "/legacy export", "/Legacy-Export", "/legacy_export/", "/é"} {
-		got := honestFile(HonestFilesFor(HonestOptions{App: "Tradequote", TrapPrefix: bad}), "robots.txt")
+		got := honestFile(HonestFilesForApp(HonestOptions{App: "Tradequote", TrapPrefix: bad}), "robots.txt")
 		if strings.Contains(got, "Disallow: "+bad) {
 			t.Fatalf("robots.txt wrote the unusable prefix %q:\n%s", bad, got)
 		}
 	}
 	// A trailing slash is normalised, so the same prefix twice is the same file.
-	one := honestFile(HonestFilesFor(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export"}), "robots.txt")
-	two := honestFile(HonestFilesFor(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export/"}), "robots.txt")
+	one := honestFile(HonestFilesForApp(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export"}), "robots.txt")
+	two := honestFile(HonestFilesForApp(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export/"}), "robots.txt")
 	if one != two {
 		t.Fatal("a trailing slash changed the robots.txt bytes")
 	}
@@ -92,7 +92,7 @@ func TestHonestFilesForTrapDisallow(t *testing.T) {
 // TestHonestFilesForSkipAgentsMD is the repo-root case: no AGENTS.md, but the
 // other two files still ship.
 func TestHonestFilesForSkipAgentsMD(t *testing.T) {
-	files := HonestFilesFor(HonestOptions{App: "Tradequote", SkipAgentsMD: true})
+	files := HonestFilesForApp(HonestOptions{App: "Tradequote", SkipAgentsMD: true})
 	if _, ok := files["AGENTS.md"]; ok {
 		t.Fatal("SkipAgentsMD still produced AGENTS.md")
 	}
@@ -108,7 +108,7 @@ func TestHonestFilesForDeterministic(t *testing.T) {
 		App: "Tradequote", License: "", Contact: "", CanonicalURL: "",
 		TrapPrefix: "/archive-v1",
 	}
-	one, two := HonestFilesFor(opts), HonestFilesFor(opts)
+	one, two := HonestFilesForApp(opts), HonestFilesForApp(opts)
 	for name, body := range one {
 		if two[name] != body {
 			t.Fatalf("%s differs between two calls", name)
@@ -119,7 +119,7 @@ func TestHonestFilesForDeterministic(t *testing.T) {
 		t.Fatalf("empty licence produced no sentence:\n%s", one["llms.txt"])
 	}
 	// A name outside ASCII falls back to its slug, because Lint blocks the rest.
-	files := HonestFilesFor(HonestOptions{App: "Café Quote"})
+	files := HonestFilesForApp(HonestOptions{App: "Café Quote"})
 	for name, body := range files {
 		if hasNonASCII(body) {
 			t.Fatalf("%s carries non-ASCII text:\n%s", name, body)
@@ -130,7 +130,7 @@ func TestHonestFilesForDeterministic(t *testing.T) {
 // TestHonestFilesForPassesLint runs the real gate: the files Fortify writes must
 // be a bundle Maze would approve.
 func TestHonestFilesForPassesLint(t *testing.T) {
-	files := HonestFilesFor(HonestOptions{
+	files := HonestFilesForApp(HonestOptions{
 		App: "Tradequote", License: "All rights reserved.",
 		Contact: "owner@tradequote.example", CanonicalURL: "https://tradequote.example/",
 		TrapPrefix: "/legacy-export",
@@ -193,7 +193,7 @@ func hasNonASCII(s string) bool {
 // so an "Allow: /" appended to a user's own "Disallow: /" would re-open a site
 // they closed. Sentinel's wildcard group carries only disallows.
 func TestHonestFilesForRobotsHasNoAllow(t *testing.T) {
-	body := honestFile(HonestFilesFor(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export"}), "robots.txt")
+	body := honestFile(HonestFilesForApp(HonestOptions{App: "Tradequote", TrapPrefix: "/legacy-export"}), "robots.txt")
 	if strings.Contains(body, "Allow:") {
 		t.Fatalf("robots.txt carries an Allow rule:\n%s", body)
 	}
@@ -208,11 +208,11 @@ func TestHonestFilesForRobotsHasNoAllow(t *testing.T) {
 // TestHonestFilesForPointerFollowsSkip checks robots.txt points at a file that
 // ships: AGENTS.md normally, llms.txt when the web root is the repo root.
 func TestHonestFilesForPointerFollowsSkip(t *testing.T) {
-	with := honestFile(HonestFilesFor(HonestOptions{App: "Tradequote"}), "robots.txt")
+	with := honestFile(HonestFilesForApp(HonestOptions{App: "Tradequote"}), "robots.txt")
 	if !strings.Contains(with, "See AGENTS.md.") || strings.Contains(with, "See llms.txt.") {
 		t.Fatalf("robots.txt does not point at AGENTS.md:\n%s", with)
 	}
-	skipped := honestFile(HonestFilesFor(HonestOptions{App: "Tradequote", SkipAgentsMD: true}), "robots.txt")
+	skipped := honestFile(HonestFilesForApp(HonestOptions{App: "Tradequote", SkipAgentsMD: true}), "robots.txt")
 	if !strings.Contains(skipped, "See llms.txt.") || strings.Contains(skipped, "AGENTS.md") {
 		t.Fatalf("robots.txt still points at the skipped AGENTS.md:\n%s", skipped)
 	}

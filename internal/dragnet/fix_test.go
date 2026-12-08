@@ -822,3 +822,46 @@ func replaceInFile(t *testing.T, path, old, new string) {
 		t.Fatal(err)
 	}
 }
+
+// A root reached through a symlink must still be usable. On macOS /var is a
+// symlink to /private/var, so every t.TempDir() root is one; comparing a
+// resolved file against an unresolved root refused the whole tree and made
+// Reachable() report "unreachable" for code that was plainly imported.
+func TestFixFileWorksThroughASymlinkedRoot(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(real, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "src", "app.ts"), []byte("export const a = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := fixFile(link, "src/app.ts")
+	if err != nil {
+		t.Fatalf("fixFile through a symlinked root: %v", err)
+	}
+	if want := filepath.Join(link, "src", "app.ts"); got != want {
+		t.Fatalf("fixFile = %q, want %q", got, want)
+	}
+}
+
+// The escape hatch must stay closed: a symlink inside the root that points
+// outside it is still refused, resolved root or not.
+func TestFixFileStillRefusesASymlinkEscapingTheRoot(t *testing.T) {
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "secret.ts")
+	if err := os.WriteFile(victim, []byte("export const secret = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Symlink(victim, filepath.Join(root, "linked.ts")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := fixFile(root, "linked.ts"); err == nil {
+		t.Fatal("fixFile followed a symlink out of the root")
+	}
+}

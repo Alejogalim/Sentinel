@@ -185,7 +185,7 @@ func TestPatchForMergesRobotsBlock(t *testing.T) {
 	// prefix if the plan's prefix ever changes.
 	next := testSettings()
 	next.TrapPrefix = "/archive-v1"
-	tf := maze.HonestFilesFor(maze.HonestOptions{App: "Vite Root", TrapPrefix: next.TrapPrefix})
+	tf := maze.HonestFilesForApp(maze.HonestOptions{App: "Vite Root", TrapPrefix: next.TrapPrefix})
 	merged, changed := mergeRobots(got, tf["robots.txt"])
 	if !changed {
 		t.Fatal("a new prefix did not change the block")

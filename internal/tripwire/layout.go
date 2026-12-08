@@ -24,3 +24,16 @@ func ServerLayout(app store.App) (lang, entryFile, muxFile string) {
 	}
 	return v.lang, filepath.ToSlash(v.entryFile), filepath.ToSlash(v.muxFile)
 }
+
+// PlantedFile reports the module Tripwire writes its marks into for this app, and
+// whether it is already in the source. The module is named after the app (it
+// must not read as a decoy), so callers ask here instead of searching for a
+// marker string.
+func PlantedFile(app store.App) (string, bool) {
+	v := inspectApp(app)
+	if v.root == "" || v.helper == "" {
+		return "", false
+	}
+	_, ok := readText(v.root, v.helper)
+	return filepath.ToSlash(v.helper), ok
+}

@@ -277,9 +277,14 @@ func TestGetRecoversFromALostBackendValue(t *testing.T) {
 // A backend that refuses the write must not leave an index row for a value that
 // was never stored.
 func TestPutDoesNotIndexAFailedWrite(t *testing.T) {
+	// A non-keyring backend that refuses the write is a real failure: there is
+	// nothing to degrade to, and the index must not claim a credential that is
+	// not stored. (A *keyring* that refuses degrades to the file backend — see
+	// TestPutDegradesToTheFileBackendWhenTheKeyringRefuses.)
 	v, b := newTestVault(t)
+	b.kind = KindFile
 	ctx := context.Background()
-	b.fail = errors.New("keyring locked")
+	b.fail = errors.New("disk full")
 	k := Key{AppID: 5, Slot: "cookie"}
 	if _, err := v.Put(ctx, k, "x", ""); err == nil {
 		t.Fatal("Put succeeded against a failing backend")

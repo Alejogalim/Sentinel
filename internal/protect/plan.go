@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/dragnet"
+	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
 
@@ -391,7 +392,7 @@ func Verify(app App, s Settings, id string, pub ed25519.PublicKey) (verdict, det
 		// The marks are already planted or not: the values live in the store, and
 		// a verify call has none of them. What the source carries is Tripwire's
 		// own decoy module, which is the durable proof.
-		if file, ok := plantedTripwire(app.Root); ok {
+		if file, ok := tripwire.PlantedFile(store.App{ID: app.ID, Name: app.Name, Root: app.Root}); ok {
 			return "closed", "the Tripwire marks are planted in " + file
 		}
 		return "still_open", "no Tripwire decoy module found in the source"
@@ -459,29 +460,6 @@ func Verify(app App, s Settings, id string, pub ed25519.PublicKey) (verdict, det
 	}
 	return "cannot_verify", "unknown item id " + id
 }
-
-// plantedTripwire finds the decoy module Tripwire writes when it plants marks:
-// the TypeScript helpers file or the Go decoy handler, recognised by the header
-// both templates carry.
-func plantedTripwire(root string) (string, bool) {
-	var found string
-	_ = walkFiles(root, func(rel, ext string, body []byte) bool {
-		switch ext {
-		case ".go", ".ts", ".tsx", ".js", ".mjs":
-		default:
-			return true
-		}
-		if strings.Contains(string(body), tripwireMarker) {
-			found = rel
-			return false
-		}
-		return true
-	})
-	return found, found != ""
-}
-
-// tripwireMarker is the header both Tripwire decoy templates start with.
-const tripwireMarker = "Sentinel Tripwire decoy"
 
 // stillOpenDetail says what is left for an item that has not been applied.
 func stillOpenDetail(p Profile, id string) string {

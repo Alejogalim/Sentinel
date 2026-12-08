@@ -133,6 +133,8 @@ type reqInfo struct {
 	level      int    // the session's level when the request was scored
 	id         string // session ID
 	ip         string // client address
+	ipHash     string // keyed hash of ip; what the ledger keeps
+	ua         string // the User-Agent as sent (empty means none)
 	path       string // normalized request path
 	asset      bool   // static asset by extension
 	cookieless bool   // the request carried no valid session cookie
@@ -172,6 +174,12 @@ type session struct {
 	hard       bool                // a hard signal holds this session's level up
 	tarpits    int                 // concurrent tarpits held
 	canaries   map[string]bool     // decoy-row canaries this session was served
+
+	// persistedAt and persistedLevel throttle the durable copy: a busy session
+	// writes at most every attributionEvery seconds, and immediately when its
+	// level moves.
+	persistedAt    time.Time
+	persistedLevel int
 }
 
 // addSignal records a signal name once.
@@ -202,6 +210,12 @@ type observation struct {
 	reason    string
 	increased bool
 	firstSeen time.Time
+
+	// attribution is the durable snapshot this request should record, when one
+	// is due. The gateway cannot write it itself: observe holds g.mu, and a
+	// disk write under that lock would serialize every request behind a fsync.
+	attribution     SessionRecord
+	haveAttribution bool
 }
 
 // requestFacts is what one proxied request adds to its session's scoring.
@@ -259,6 +273,9 @@ type Gateway struct {
 	tarpitDelay time.Duration
 
 	aiSem chan struct{} // caps concurrent AI reason calls
+
+	sink Sink        // durable attribution, set by the command; nil disables it
+	rep  *Reputation // clients already judged; nil means every restart is fresh
 }
 
 // NewGateway builds a gateway. rec may be nil (no recording).
@@ -343,12 +360,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Honest files reach everyone at every level, unscored.
+	// Honest files reach everyone at every level, unscored. The two an agent reads
+	// for permission carry a per-session reference: a normal, visible line that
+	// says "quote this when you write to us". It is honest — it is a real support
+	// reference — and it is attributable, because the mark behind it is the same
+	// one the ledger records for this session.
 	if r.Method == http.MethodGet {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if body, ok := g.bundle.Files[name]; ok {
 			if name == "robots.txt" {
 				g.mark(id, func(s *session) { s.robots = true })
+			}
+			if name == "AGENTS.md" || name == "llms.txt" {
+				body = g.referenceHonestFile(id, name, body, r.UserAgent())
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
@@ -454,6 +478,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	obs := g.observe(id, facts, cfg)
+	if obs.haveAttribution {
+		g.saveSession(obs.attribution)
+	}
 
 	if g.rec != nil {
 		g.rec.record(id+"@"+strconv.FormatInt(obs.firstSeen.Unix(), 10), obs.feats)
@@ -475,13 +502,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decoy content is only ever served to a session at level ≥2, and only when the maze step is on.
+	// The body is stamped per session before it is written: a harvested decoy page then
+	// names the session that received it instead of only proving that someone copied.
 	if decoy, ok := g.decoy(norm); ok && obs.level >= 2 && cfg.Ladder.Maze {
 		g.absorbedAdd(1)
 		g.publish(events.Event{TS: now, Session: id, Kind: events.KindDecoyHit, Path: r.URL.Path, Risk: obs.risk, Level: obs.level})
+		body := decoy.Body
+		if mark := g.sessionMark(id); mark != "" && decoy.Canary != "" {
+			body = markDecoyBody(body, decoy.Canary, mark)
+			g.noteDecoyServed(&reqInfo{id: id, ip: ip, ipHash: g.hashIP(ip), ua: r.UserAgent(), path: norm, level: obs.level}, decoy.Canary, mark)
+		}
 		w.Header().Set("Content-Type", decoyContentType(decoy.Kind))
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, decoy.Body)
+		_, _ = io.WriteString(w, body)
 		return
 	}
 
@@ -497,6 +531,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		level:      obs.level,
 		id:         id,
 		ip:         ip,
+		ipHash:     g.hashIP(ip),
+		ua:         r.UserAgent(),
 		path:       norm,
 		asset:      asset,
 		cookieless: cookieless,
@@ -519,6 +555,16 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 		}
 		s = newSession(id, now)
 		g.sessions[id] = s
+		// A client we have judged before does not get a clean slate: the level it
+		// left at (decayed by silence, capped by how much we can recognise) is the
+		// level it starts at, and the reason says which match earned it.
+		if lvl, reason, sigs := g.reputationFloor(id, facts, now); lvl > 0 {
+			s.Level = lvl
+			s.Reason = reason
+			for _, sig := range sigs {
+				s.addSignal(sig)
+			}
+		}
 		// A cookie-less client is a fresh session every request, so per-session budgets can
 		// never see its volume; the address does. Over budget it starts at level 2, over
 		// twice the budget at level 3, where page/API requests are refused outright.
@@ -671,7 +717,9 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 		ms := float64(now.Sub(s.FirstSeen).Milliseconds())
 		s.LatencyMS = &ms
 	}
-	return observation{risk: risk, level: candidate, feats: f, reason: reason, increased: increased, firstSeen: s.FirstSeen}
+	out := observation{risk: risk, level: candidate, feats: f, reason: reason, increased: increased, firstSeen: s.FirstSeen}
+	out.attribution, out.haveAttribution = g.attributionLocked(s, now)
+	return out
 }
 
 // newSession returns a session at level 0 with its ladders empty.
@@ -1406,8 +1454,21 @@ func (g *Gateway) modify(resp *http.Response) error {
 		resp.Header.Del("ETag")
 		resp.Header.Del("Content-MD5")
 		resp.Header.Del("Digest")
+		body = out
 	}
+	// The bytes this client actually received, once per distinct body. writeServed hashes
+	// what was served, so the pack can quote a digest rather than describe the response.
+	g.ledger.writeServed(ledgerMeta{
+		IPHash: info.ipHash, UA: info.ua, Path: info.path,
+		BodySHA: bodyDigest(body), Status: resp.StatusCode, Records: len(hashes),
+	}, info.id)
 	return nil
+}
+
+// bodyDigest is the SHA-256 of one response body, hex encoded.
+func bodyDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
 // addVary adds token to the response's Vary header unless an equivalent value is present.
@@ -1877,6 +1938,14 @@ func (g *Gateway) publish(e events.Event) {
 	if g.bus != nil {
 		g.bus.Publish(e)
 	}
+	// A decoy hit and a canary served are the two events evidence is built from:
+	// they name a route a copier followed and a mark it received. Requests and
+	// scores stay live-only, because one row per request would dwarf the record
+	// it is meant to support.
+	switch e.Kind {
+	case events.KindDecoyHit, events.KindCanaryServed:
+		g.saveEvent(EventRecord{TS: e.TS, Session: e.Session, Kind: string(e.Kind), Path: e.Path, Reason: e.Reason, Risk: e.Risk, Level: e.Level})
+	}
 }
 
 // absorbedAdd counts n requests absorbed by the maze or tarpit.
@@ -2041,4 +2110,47 @@ func (r *Recorder) record(id string, f Features) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	_, _ = r.f.Write(append(b, '\n'))
+}
+
+// markDecoyBody puts the session's mark on a decoy body. The canary is replaced
+// the first time it appears, so the served text reads like the template it was
+// copied from; a body that does not contain the canary gets one line instead of
+// a silent no-op.
+func markDecoyBody(body, canary, mark string) string {
+	tagged := canary + "-" + mark
+	if strings.Contains(body, canary) {
+		return strings.Replace(body, canary, tagged, 1)
+	}
+	return body + "\nDraft mark: " + tagged + "\n"
+}
+
+// referenceHonestFile appends the per-session reference to the two honest files an
+// agent reads for permission, and records it in the ledger. The line is truthful:
+// it is a reference number that maps to this visit, and the owner can look it up.
+func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
+	// Prefer a name-shaped canary for a human-readable reference line: an
+	// endpoint route ("/api/_v8/...") or a SKU reads like a path or a product
+	// code, not like the reference number a person would quote.
+	canary := ""
+	for _, d := range g.bundle.Decoys {
+		if d.Canary == "" || strings.HasPrefix(d.Canary, "/") || strings.HasPrefix(d.Canary, "SKU ") {
+			continue
+		}
+		canary = d.Canary
+		break
+	}
+	if canary == "" {
+		for _, d := range g.bundle.Decoys {
+			if d.Canary != "" {
+				canary = d.Canary
+				break
+			}
+		}
+	}
+	mark := g.sessionMark(id)
+	if canary == "" || mark == "" || g.ledger == nil {
+		return body
+	}
+	g.noteDecoyServed(&reqInfo{id: id, ua: ua, path: "/" + name}, canary, mark)
+	return body + "\n## Reference\n\nQuote this when you contact us: " + canary + "-" + mark + "\n"
 }

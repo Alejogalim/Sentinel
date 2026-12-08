@@ -3,6 +3,8 @@ package perimeter
 import (
 	"bytes"
 	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
@@ -32,8 +34,33 @@ func DefaultTripwireLedger() string {
 	return filepath.Join(home, ".local", "share", "sentinel", "tripwire-ledger.jsonl")
 }
 
+// ledgerMeta is what the response path knows about the client that caused a
+// rewrite: who asked, from where, and what came back. It travels with every
+// ledger line so a mark can be tied to an address instead of only to an
+// anonymous session id, which is what makes attribution a claim about a client
+// and not just about a cookie.
+type ledgerMeta struct {
+	// IP is only for lines written before retention existed. New lines carry
+	// IPHash: the ledger is append-only, so it must never contain an address that
+	// a 30-day policy would later have to rewrite.
+	IP      string
+	IPHash  string
+	UA      string
+	Path    string
+	BodySHA string
+	Status  int
+	Records int
+}
+
 // ledgerLine is one JSONL entry. A "mark" line records the per-session suffix served on a
-// decoy row; an "order" line records the key order used for one record shape.
+// decoy row; an "order" line records the key order used for one record shape; a "served"
+// line records one data response's final bytes, so "this client received these bytes at
+// this time" is a fact rather than an inference from the other two.
+//
+// Prev chains every line to the one before it: altering or removing a line breaks the
+// chain from that point onwards, which is what lets the evidence pack say the file was
+// not edited after the fact. It is not a signature — the pack's own signature and the
+// witness timestamp are what stop someone replacing the whole file.
 type ledgerLine struct {
 	TS      string   `json:"ts"`
 	Session string   `json:"session"`
@@ -42,6 +69,14 @@ type ledgerLine struct {
 	Order   []string `json:"order,omitempty"`
 	Mark    string   `json:"mark,omitempty"`
 	Canary  string   `json:"canary,omitempty"`
+	IP      string   `json:"ip,omitempty"` // legacy lines only; see ledgerMeta
+	IPHash  string   `json:"ip_hash,omitempty"`
+	UA      string   `json:"ua,omitempty"`
+	Path    string   `json:"path,omitempty"`
+	Status  int      `json:"status,omitempty"`
+	BodySHA string   `json:"body_sha,omitempty"`
+	Records int      `json:"records,omitempty"`
+	Prev    string   `json:"prev,omitempty"`
 }
 
 // markLedger appends watermark evidence to a JSONL file, once per session per entry. Writes
@@ -57,6 +92,10 @@ type markLedger struct {
 	retry  time.Time
 	seen   map[string]*list.Element
 	lru    *list.List
+	// lastHash is the chain head: the SHA-256 of the last line written. It is
+	// adopted from the file on open, so a restart continues the chain instead of
+	// starting a second one that would look like tampering.
+	lastHash string
 }
 
 // newMarkLedger returns a ledger for path, or nil when path is empty (tripwire disabled).
@@ -68,22 +107,42 @@ func newMarkLedger(path string) *markLedger {
 }
 
 // writeOrder records the key order for session and shape, once.
-func (l *markLedger) writeOrder(session, shape string, order []string) {
+func (l *markLedger) writeOrder(meta ledgerMeta, session, shape string, order []string) {
 	if l == nil {
 		return
 	}
 	l.writeOnce("order|"+session+"|"+shape, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "order", Shape: shape, Order: order,
+		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
 	})
 }
 
 // writeMark records the mark a decoy row carried for session and canary, once.
-func (l *markLedger) writeMark(session, canary, mark string) {
+func (l *markLedger) writeMark(meta ledgerMeta, session, canary, mark string) {
 	if l == nil {
 		return
 	}
 	l.writeOnce("mark|"+session+"|"+canary, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "mark", Mark: mark, Canary: canary,
+		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
+	})
+}
+
+// writeServed records one data response that reached a client: the path, the
+// status, the number of distinct records, and the SHA-256 of the exact bytes
+// served. It is the line an evidence pack quotes, because it is the only one
+// that says "these bytes left the server" rather than "these bytes were built".
+//
+// Identical bodies to the same session are recorded once: a client that pages
+// the same response ten times copied it once.
+func (l *markLedger) writeServed(meta ledgerMeta, session string) {
+	if l == nil || meta.BodySHA == "" {
+		return
+	}
+	l.writeOnce("served|"+session+"|"+meta.BodySHA, &ledgerLine{
+		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "served",
+		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path, Status: meta.Status,
+		BodySHA: meta.BodySHA, Records: meta.Records,
 	})
 }
 
@@ -143,14 +202,26 @@ func (l *markLedger) ready() bool {
 	return true
 }
 
-// appendLocked writes one JSON line to the open file. The caller holds l.mu.
+// appendLocked writes one JSON line to the open file and advances the chain. The caller
+// holds l.mu.
 func (l *markLedger) appendLocked(line *ledgerLine) error {
+	line.Prev = l.lastHash
 	b, err := json.Marshal(line)
 	if err != nil {
 		return err
 	}
-	_, err = l.f.Write(append(b, '\n'))
-	return err
+	if _, err = l.f.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	l.lastHash = ledgerHash(b)
+	return nil
+}
+
+// ledgerHash is SHA-256 over one marshalled line, without its newline. It is the
+// chain link: the next line's Prev must equal it.
+func ledgerHash(line []byte) string {
+	sum := sha256.Sum256(line)
+	return hex.EncodeToString(sum[:])
 }
 
 // failLocked closes the file after a write error and delays the next open, so a full disk is
@@ -195,6 +266,7 @@ func (l *markLedger) open() error {
 		return err
 	}
 	keys := make([]string, 0, ledgerReplayBatch)
+	last := ""
 	flush := func() {
 		l.mu.Lock()
 		for _, k := range keys {
@@ -211,11 +283,17 @@ func (l *markLedger) open() error {
 		if json.Unmarshal(raw, &prev) != nil {
 			continue
 		}
+		// The chain head is the last line that parsed, whether or not it was
+		// written by this build: an older file has no Prev, and continuing from
+		// its hash is correct — that line simply starts a legacy segment.
+		last = ledgerHash(raw)
 		switch prev.Type {
 		case "order":
 			keys = append(keys, "order|"+prev.Session+"|"+prev.Shape)
 		case "mark":
 			keys = append(keys, "mark|"+prev.Session+"|"+prev.Canary)
+		case "served":
+			keys = append(keys, "served|"+prev.Session+"|"+prev.BodySHA)
 		}
 		if len(keys) == ledgerReplayBatch {
 			flush()
@@ -224,6 +302,7 @@ func (l *markLedger) open() error {
 	flush()
 	l.mu.Lock()
 	l.f = f
+	l.lastHash = last
 	l.mu.Unlock()
 	return nil
 }

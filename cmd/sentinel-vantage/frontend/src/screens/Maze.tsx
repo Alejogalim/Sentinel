@@ -401,6 +401,14 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         </Card>
       )}
 
+      {apps.length > 0 && selected !== null && (
+        <TermsCard
+          key={selected}
+          app={apps.find((a) => a.id === selected)!}
+          onSaved={() => setAnnouncement('Terms saved. Draft a new bundle to write them into the honest files.')}
+        />
+      )}
+
       {draftProblem && <ProblemNotice problem={draftProblem} />}
       {approveProblem && <ProblemNotice problem={approveProblem} />}
 
@@ -1038,5 +1046,86 @@ function CopyButton({
             : ''}
       </span>
     </span>
+  )
+}
+
+/**
+ * The terms Maze writes into AGENTS.md and llms.txt: the licence and a real
+ * address to ask for permission. They live on the app, so they survive a
+ * re-draft, and a bundle made before the change has to be re-drafted to carry
+ * them — the card says so instead of pretending.
+ */
+function TermsCard({ app, onSaved }: { app: AppView; onSaved: () => void }) {
+  const [license, setLicense] = useState(app.license ?? '')
+  const [contact, setContact] = useState(app.contact ?? '')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+
+  async function save() {
+    setBusy(true)
+    setProblem(null)
+    setSaved(false)
+    try {
+      await api.updateApp(app.id, { license: license.trim(), contact: contact.trim() })
+      setSaved(true)
+      onSaved()
+    } catch (e) {
+      setProblem((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const inputClass =
+    'h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
+
+  return (
+    <Card className="mb-5 p-6">
+      <CardTitle>Terms for agents</CardTitle>
+      <CardBody className="mt-2 max-w-3xl space-y-3">
+        <p>
+          These two lines go into the <code className="font-mono text-ivory">AGENTS.md</code> and{' '}
+          <code className="font-mono text-ivory">llms.txt</code> files Maze serves to agents: your
+          terms of use, and a real address to ask for permission. Left empty, the files say so
+          plainly instead of inventing an owner.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="maze-license" className="mb-1.5 block text-[12px] font-medium text-ash">
+              Licence
+            </label>
+            <input
+              id="maze-license"
+              className={inputClass}
+              value={license}
+              onChange={(e) => setLicense(e.target.value)}
+              placeholder="All rights reserved."
+              disabled={busy}
+            />
+          </div>
+          <div>
+            <label htmlFor="maze-contact" className="mb-1.5 block text-[12px] font-medium text-ash">
+              Permission contact
+            </label>
+            <input
+              id="maze-contact"
+              className={inputClass}
+              value={contact}
+              onChange={(e) => setContact(e.target.value)}
+              placeholder="owner@yourdomain.example"
+              disabled={busy}
+            />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="secondary" onClick={() => void save()} loading={busy} disabled={busy}>
+            Save terms
+          </Button>
+          {saved && <span className="text-[12px] text-verdigris">Saved. The next bundle will carry them.</span>}
+          {problem && <span className="text-[12px] text-ember">{problem}</span>}
+        </div>
+      </CardBody>
+    </Card>
   )
 }

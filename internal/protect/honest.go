@@ -50,7 +50,7 @@ func honestEdits(app App, s Settings, p Profile) ([]dragnet.Edit, []string, erro
 	if p.Desktop != "" {
 		return nil, nil, ErrNotApplicable
 	}
-	files := maze.HonestFilesFor(maze.HonestOptions{
+	files := maze.HonestFilesForApp(maze.HonestOptions{
 		App:          app.Name,
 		License:      settingsLicense(s),
 		Contact:      settingsContact(s),

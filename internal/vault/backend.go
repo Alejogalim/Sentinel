@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zalando/go-keyring"
 )
@@ -40,18 +41,38 @@ func (keyringBackend) Delete(name string) error {
 	return err
 }
 
-// keyringUsable probes the OS secret service once, with a value it removes
-// again. A keyring that exists but will not accept a write (a locked session, a
-// container with no D-Bus) is not usable, and pretending otherwise would make
-// every save fail later, at the worst moment.
+// probeName is the account name the usability probe reads. Nothing ever writes
+// it: a probe that creates an entry is what made macOS answer "A keychain
+// cannot be found to store "probe"" on a machine with no default keychain, and
+// that dialog is not a question the operator can usefully answer.
+const probeName = "sentinel-vault-probe"
+
+// keyringUsable reports whether the OS secret service can be used.
+//
+// It asks by reading, never by writing. A read of a name that does not exist is
+// non-interactive on every platform: a missing item is an answer, and an
+// unreachable service is an error. A keyring that exists but refuses a write
+// (a locked session, no D-Bus) is still caught later, in Put, which degrades to
+// the file backend instead of failing the feature.
+//
+// SENTINEL_VAULT_BACKEND=file skips the keyring entirely. That is the escape
+// hatch for a machine whose keychain is broken in a way this probe cannot see,
+// and it changes no stored setting.
 func keyringUsable() bool {
-	const probe = "probe"
-	if err := keyring.Set(service, probe, "1"); err != nil {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SENTINEL_VAULT_BACKEND")), "file") {
 		return false
 	}
-	_, err := keyring.Get(service, probe)
-	_ = keyring.Delete(service, probe)
-	return err == nil
+	// macOS keeps its search list outside the API go-keyring talks to; when the
+	// list is empty, an add is what shows the modal alert.
+	if !keychainExists() {
+		return false
+	}
+	if _, err := keyring.Get(service, probeName); err == nil {
+		return true // the name exists, so the service is plainly working
+	} else if errors.Is(err, keyring.ErrNotFound) {
+		return true // the service answered; it simply holds no such item
+	}
+	return false
 }
 
 // fileBackend is the fallback: one JSON file, readable only by this user. It is

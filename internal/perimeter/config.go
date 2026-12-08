@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -29,6 +30,25 @@ type Config struct {
 	// budget uses) is the rightmost X-Forwarded-For hop that is not itself trusted. Empty
 	// means the peer address is the client and X-Forwarded-For is ignored.
 	TrustedProxies []string `yaml:"trusted_proxies" json:"trusted_proxies"`
+	// Retention is how long a raw client address is kept. Recognition does not
+	// need it: the keyed hash in the session row outlives the address.
+	Retention Retention `yaml:"retention" json:"retention"`
+	// Reputation is how long a judged client is remembered, and how much silence
+	// forgives. Zero max age turns memory off and restores the old behaviour.
+	Reputation ReputationConfig `yaml:"reputation" json:"reputation"`
+}
+
+// Retention bounds how long the raw client address lives in the store. The
+// watermark ledger never holds one — it records the keyed hash — so a sweep
+// never has to rewrite a chained line.
+type Retention struct {
+	Days int `yaml:"days" json:"days"` // default 30; 0 keeps addresses forever
+}
+
+// ReputationConfig is the memory of clients already judged.
+type ReputationConfig struct {
+	MaxAgeHours int `yaml:"max_age_hours" json:"max_age_hours"` // default 168 (7 days)
+	DecayHours  int `yaml:"decay_hours" json:"decay_hours"`     // default 24: one level forgiven per quiet day
 }
 
 // Budget bounds how much a client may fetch without being treated as a copier.
@@ -100,6 +120,9 @@ func DefaultConfig() Config {
 		Tripwire:   Tripwire{Ledger: DefaultTripwireLedger()},
 
 		VouchExportsPerToken: 2,
+
+		Retention:  Retention{Days: 30},
+		Reputation: ReputationConfig{MaxAgeHours: 168, DecayHours: 24},
 	}
 }
 
@@ -133,6 +156,16 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if v := os.Getenv("PERIMETER_TRIPWIRE_LEDGER"); v != "" {
 		cfg.Tripwire.Ledger = v
+	}
+	if v := os.Getenv("PERIMETER_RETENTION_DAYS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Retention.Days = n
+		}
+	}
+	if v := os.Getenv("PERIMETER_REPUTATION_HOURS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Reputation.MaxAgeHours = n
+		}
 	}
 	cfg.MazeBundle = expandHome(cfg.MazeBundle)
 	cfg.VouchPub = expandHome(cfg.VouchPub)

@@ -551,7 +551,7 @@ func TestBuildPlanHonestPresentAndPartial(t *testing.T) {
 // it verbatim.
 func mergeFor(t *testing.T, d doc) string {
 	t.Helper()
-	files := maze.HonestFilesFor(maze.HonestOptions{
+	files := maze.HonestFilesForApp(maze.HonestOptions{
 		App: d.app.Name, License: testSettings().License, Contact: testSettings().Contact,
 		CanonicalURL: testSettings().CanonicalURL, TrapPrefix: testSettings().TrapPrefix,
 	})

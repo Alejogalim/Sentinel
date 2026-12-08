@@ -88,7 +88,7 @@ func DraftTrap(ctx context.Context, client ai.Client, app App, s Settings, canar
 		V:        1,
 		App:      app.Name,
 		Rotation: t.Rotation,
-		Files: maze.HonestFilesFor(maze.HonestOptions{
+		Files: maze.HonestFilesForApp(maze.HonestOptions{
 			App:          app.Name,
 			License:      settingsLicense(s),
 			Contact:      settingsContact(s),

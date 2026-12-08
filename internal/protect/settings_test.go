@@ -87,7 +87,7 @@ func TestSettingsResolveDefaults(t *testing.T) {
 // without the other is not Sentinel's block to rewrite, so the file is left as it
 // is rather than having text guessed at.
 func TestMergeRobotsHalfMarker(t *testing.T) {
-	generated := maze.HonestFilesFor(maze.HonestOptions{App: "App", TrapPrefix: "/legacy-export"})["robots.txt"]
+	generated := maze.HonestFilesForApp(maze.HonestOptions{App: "App", TrapPrefix: "/legacy-export"})["robots.txt"]
 	for _, partial := range []string{
 		"User-agent: *\n# BEGIN sentinel\nDisallow: /x\n",
 		"User-agent: *\n# END sentinel\nDisallow: /x\n",
@@ -103,7 +103,7 @@ func TestMergeRobotsHalfMarker(t *testing.T) {
 // that already ends with one: the block must be separated from the user's text in
 // both, and nothing of theirs dropped.
 func TestMergeRobotsAppendsBlock(t *testing.T) {
-	generated := maze.HonestFilesFor(maze.HonestOptions{App: "App", TrapPrefix: "/legacy-export"})["robots.txt"]
+	generated := maze.HonestFilesForApp(maze.HonestOptions{App: "App", TrapPrefix: "/legacy-export"})["robots.txt"]
 	for _, theirs := range []string{"User-agent: *\nDisallow: /drafts\n", "User-agent: *\nDisallow: /drafts"} {
 		got, changed := mergeRobots(theirs, generated)
 		if !changed {

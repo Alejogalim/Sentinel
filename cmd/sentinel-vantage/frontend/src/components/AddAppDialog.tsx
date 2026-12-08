@@ -11,7 +11,15 @@ import { cn } from '../lib/utils'
  */
 type Kind = 'url' | 'folder' | 'both'
 
-type AddInput = { name: string; kind: Kind; target: string; root?: string }
+type AddInput = {
+  name: string
+  kind: Kind
+  target: string
+  root?: string
+  /** What AGENTS.md and llms.txt tell agents: the terms, and who to ask. */
+  license?: string
+  contact?: string
+}
 
 export function AddAppDialog({
   open,
@@ -27,6 +35,8 @@ export function AddAppDialog({
   const [target, setTarget] = useState('')
   const [root, setRoot] = useState('')
   const [name, setName] = useState('')
+  const [license, setLicense] = useState('')
+  const [contact, setContact] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // The dialog is controlled and has no DialogTrigger, so Radix has nothing to
@@ -53,10 +63,14 @@ export function AddAppDialog({
         target: wantsURL ? target.trim() : '',
         root: wantsFolder ? root.trim() : undefined,
         name: nameOr,
+        license: license.trim() || undefined,
+        contact: contact.trim() || undefined,
       })
       setTarget('')
       setRoot('')
       setName('')
+      setLicense('')
+      setContact('')
       onOpenChange(false)
     } catch (e) {
       setError((e as Error).message)
@@ -173,6 +187,37 @@ export function AddAppDialog({
               className="h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash"
             />
           </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="license" className="mb-1.5 block text-[12px] font-medium text-ash">
+                Licence <span className="text-ash">(optional)</span>
+              </label>
+              <input
+                id="license"
+                value={license}
+                onChange={(e) => setLicense(e.target.value)}
+                placeholder="All rights reserved."
+                className="h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash"
+              />
+            </div>
+            <div>
+              <label htmlFor="contact" className="mb-1.5 block text-[12px] font-medium text-ash">
+                Permission contact <span className="text-ash">(optional)</span>
+              </label>
+              <input
+                id="contact"
+                value={contact}
+                onChange={(e) => setContact(e.target.value)}
+                placeholder="owner@yourdomain.example"
+                className="h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash"
+              />
+            </div>
+          </div>
+          <p className="text-[11px] leading-snug text-ash">
+            These go into the AGENTS.md and llms.txt files Maze serves to agents: your terms and a
+            real address to ask. Left empty, the files use a clearly marked placeholder.
+          </p>
 
           {error && <p className="text-[13px] text-ember">{error}</p>}
 

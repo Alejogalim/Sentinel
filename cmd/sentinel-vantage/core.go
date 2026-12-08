@@ -30,6 +30,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/carbon"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/evidence"
 	"github.com/Alejogalim/sentinel/internal/lineup"
 	"github.com/Alejogalim/sentinel/internal/maze"
 	"github.com/Alejogalim/sentinel/internal/nightscope"
@@ -149,20 +150,24 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var body struct {
-			Name string `json:"name"`
-			Kind string `json:"kind"`
-			Root string `json:"root"`
-			URL  string `json:"url"`
+			Name    string `json:"name"`
+			Kind    string `json:"kind"`
+			Root    string `json:"root"`
+			URL     string `json:"url"`
+			License string `json:"license"`
+			Contact string `json:"contact"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		draft := store.App{
-			Name: body.Name,
-			Kind: body.Kind,
-			Root: body.Root,
-			URL:  body.URL,
+			Name:    body.Name,
+			Kind:    body.Kind,
+			Root:    body.Root,
+			URL:     body.URL,
+			License: body.License,
+			Contact: body.Contact,
 		}
 		if err := validateApp(draft); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -412,6 +417,61 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	})
 
 	mux.Handle("/api/perimeter/", perimeterProxy())
+
+	// Clearing an address is the one Perimeter action the core has to finish. The
+	// gateway can forget in memory, but only the store can un-flag what the next
+	// restart would load back — and a "this was a false positive" that lasts until
+	// the next deploy is not a fix.
+	mux.HandleFunc("POST /api/perimeter/allow", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			IP     string `json:"ip"`
+			IPHash string `json:"ipHash"`
+			Hours  int    `json:"hours"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		payload, err := json.Marshal(body)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(perimeterAdmin().String(), "/")+"/allow", bytes.NewReader(payload))
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, errors.New("perimeter offline"))
+			return
+		}
+		defer res.Body.Close()
+		var answer struct {
+			IPHash string `json:"ipHash"`
+			Until  string `json:"until"`
+			Error  string `json:"error"`
+		}
+		_ = json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&answer)
+		if res.StatusCode != http.StatusOK {
+			writeError(w, http.StatusBadGateway, errors.New(strings.TrimSpace("perimeter: "+answer.Error)))
+			return
+		}
+		cleared, err := st.ClearAttribution(ctx, body.IP, answer.IPHash)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ipHash":  answer.IPHash,
+			"until":   answer.Until,
+			"cleared": cleared,
+		})
+	})
 
 	// appByID resolves the app a Dragnet request names. Every Dragnet route
 	// starts here so an unknown app is one 404, not five different messages.
@@ -991,6 +1051,167 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		writeJSON(w, http.StatusOK, witness.Verify(ctx, b, current))
 	})
 
+	// ---- Evidence ----
+	// One pack answers "who copied us": Tripwire's marks, Perimeter's ledger, and
+	// a witness bundle, signed and zipped so it verifies on a machine that has
+	// never run Sentinel. Nothing here invents a fact: a session is named only
+	// when a mark or key order in the suspect's own bytes ties it to that session.
+	evidenceDir := evidence.DefaultDir()
+
+	// evidenceInputs assembles the three inputs every pack needs. A missing
+	// piece is a warning the pack carries, never a failure: an app with no
+	// canaries still has a copy worth documenting.
+	evidenceInputs := func(ctx context.Context, app store.App, bundleID int64) (evidence.Options, []string, error) {
+		cans, err := tripwire.ListForDecode(ctx, st, app.ID)
+		if err != nil {
+			return evidence.Options{}, nil, err
+		}
+		var warnings []string
+		var bundleJSON []byte
+		records, err := st.ListWitness(ctx, app.ID)
+		if err != nil {
+			return evidence.Options{}, nil, err
+		}
+		switch {
+		case len(records) == 0:
+			warnings = append(warnings, "no witness bundle exists yet: take one before publishing, or this pack cannot prove the marks predate the copy")
+		case bundleID != 0:
+			found := false
+			for _, rec := range records {
+				if rec.ID == bundleID {
+					bundleJSON, found = []byte(rec.Bundle), true
+					break
+				}
+			}
+			if !found {
+				return evidence.Options{}, nil, fmt.Errorf("bundle %d does not belong to this app", bundleID)
+			}
+		default:
+			bundleJSON = []byte(records[0].Bundle)
+		}
+		return evidence.Options{
+			App:          app,
+			Canaries:     tripwire.Values(cans),
+			LedgerPath:   tripwire.LedgerPath(),
+			BundleJSON:   bundleJSON,
+			SessionsFrom: func(ids []string) (map[string]store.Attribution, error) { return st.AttributionByID(ctx, ids) },
+		}, warnings, nil
+	}
+
+	type evidenceView struct {
+		ID       string                `json:"id"`
+		Manifest evidence.Manifest     `json:"manifest"`
+		Verify   evidence.VerifyResult `json:"verify"`
+		Warnings []string              `json:"warnings,omitempty"`
+	}
+
+	mux.HandleFunc("POST /api/witness/evidence", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID    int64 `json:"appId"`
+			BundleID int64 `json:"bundleId"`
+			Suspect  struct {
+				Root string `json:"root"`
+				URL  string `json:"url"`
+				Text string `json:"text"`
+			} `json:"suspect"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		target, ok := appByID(w, r, body.AppID)
+		if !ok {
+			return
+		}
+		opts, warnings, err := evidenceInputs(r.Context(), target, body.BundleID)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		var pack evidence.Pack
+		switch {
+		case strings.TrimSpace(body.Suspect.Root) != "":
+			opts.Suspect = evidence.Suspect{Root: strings.TrimSpace(body.Suspect.Root)}
+			pack, err = evidence.Build(opts)
+		case strings.TrimSpace(body.Suspect.URL) != "":
+			opts.Suspect = evidence.Suspect{URL: strings.TrimSpace(body.Suspect.URL)}
+			pack, err = evidence.Build(opts)
+		case strings.TrimSpace(body.Suspect.Text) != "":
+			opts.Suspect = evidence.Suspect{Text: true}
+			pack, err = evidence.BuildText(opts, []byte(body.Suspect.Text))
+		default:
+			writeError(w, http.StatusBadRequest, errors.New("give a suspect: root, url, or text"))
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+
+		id, err := evidence.Save(evidenceDir, pack)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		view, err := evidence.Verify(pack.Zip)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, evidenceView{ID: id, Manifest: pack.Manifest, Verify: view, Warnings: append(warnings, pack.Manifest.Warnings...)})
+	})
+
+	mux.HandleFunc("GET /api/witness/evidence/list", func(w http.ResponseWriter, r *http.Request) {
+		var appID int64
+		if v := r.URL.Query().Get("appId"); v != "" {
+			if _, err := fmt.Sscanf(v, "%d", &appID); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		packs, err := evidence.List(evidenceDir, appID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, packs)
+	})
+
+	mux.HandleFunc("GET /api/witness/evidence", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		zipBytes, err := evidence.Load(evidenceDir, id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+id+`.zip"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(zipBytes)))
+		_, _ = w.Write(zipBytes)
+	})
+
+	mux.HandleFunc("POST /api/witness/evidence/verify", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		zipBytes, err := evidence.Load(evidenceDir, body.ID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		res, err := evidence.Verify(zipBytes)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
 	// ---- Maze ----
 	// A draft is linted, approved (signed), saved where Perimeter can load it,
 	// and then it is Perimeter's job to decide who sees it. The Vantage core
@@ -1097,7 +1318,15 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		if contact == "" {
 			contact = maze.Contact
 		}
-		draft := maze.BuildFor(target.Name, routes, decoys, mazeLicense, contact, time.Now())
+		license := strings.TrimSpace(target.License)
+		if license == "" {
+			license = mazeLicense
+		}
+		who := strings.TrimSpace(target.Contact)
+		if who == "" {
+			who = contact
+		}
+		draft := maze.BuildWithHome(target.Name, routes, decoys, license, who, target.URL, time.Now())
 
 		problems := append(draftProblems, maze.Lint(draft)...)
 		mazeMu.Lock()

@@ -320,18 +320,44 @@ func appendUnique(xs []string, s string) []string {
 func (v *vocab) layout() {
 	switch v.lang {
 	case "ts":
-		dir := "src/lib"
-		if st, err := os.Stat(filepath.Join(v.root, "src", "lib")); err != nil || !st.IsDir() {
-			dir = "src"
+		// A project root often holds the frontend in a subfolder (web/, app/,
+		// client/). Looking only at src/ found nothing on those and the whole
+		// patch failed with "cannot find the app entry".
+		base := "src"
+		for _, cand := range []string{"web/src", "app/src", "client/src", "frontend/src", "ui/src"} {
+			if st, err := os.Stat(filepath.Join(v.root, filepath.FromSlash(cand))); err == nil && st.IsDir() {
+				base = cand
+				break
+			}
+		}
+		dir := path.Join(base, "lib")
+		if st, err := os.Stat(filepath.Join(v.root, filepath.FromSlash(dir))); err != nil || !st.IsDir() {
+			dir = base
 		}
 		v.helper = path.Join(dir, v.slug+"-telemetry.ts")
 		v.fields = v.helper
 		v.endpointWhere = v.helper
 		v.skuWhere = v.helper
-		for _, cand := range []string{"src/main.tsx", "src/main.ts", "src/index.tsx", "src/index.ts"} {
+		// The entry is whatever the framework boots from. A Vite app may be .jsx
+		// or .js, and the file is often index.* rather than main.*; missing those
+		// meant "cannot find the app entry" on perfectly ordinary apps.
+		for _, name := range []string{
+			"main.tsx", "main.ts", "main.jsx", "main.js",
+			"index.tsx", "index.ts", "index.jsx", "index.js",
+		} {
+			cand := path.Join(base, name)
 			if _, err := os.Stat(filepath.Join(v.root, filepath.FromSlash(cand))); err == nil {
 				v.entryFile = cand
 				break
+			}
+		}
+		// A root-level entry (no src/) is still possible.
+		if v.entryFile == "" {
+			for _, name := range []string{"main.tsx", "main.ts", "index.tsx", "index.ts"} {
+				if _, err := os.Stat(filepath.Join(v.root, name)); err == nil {
+					v.entryFile = name
+					break
+				}
 			}
 		}
 	case "go":
@@ -343,7 +369,10 @@ func (v *vocab) layout() {
 		if dir == "." {
 			dir = ""
 		}
-		v.helper = path.Join(dir, "tripwire_decoys.go")
+		// The generated file carries the app's name, not ours: a file called
+		// tripwire_decoys.go is an invitation to delete it, and one comment
+		// mentioning Sentinel is enough for a cleanup pass to remove the marks.
+		v.helper = path.Join(dir, strings.ReplaceAll(strings.ToLower(v.slug), "-", "_")+"_telemetry.go")
 		v.fields = v.helper
 		v.endpointWhere = v.helper
 		v.skuWhere = v.helper

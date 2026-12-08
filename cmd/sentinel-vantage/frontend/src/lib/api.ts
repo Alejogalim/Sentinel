@@ -22,6 +22,9 @@ export type CoreApp = {
   kind: 'web' | 'desktop'
   root?: string
   url?: string
+  /** Written into Maze's honest files: the terms, and who to ask for permission. */
+  license?: string
+  contact?: string
   created: string
 }
 
@@ -433,6 +436,72 @@ export type VerifyResult = {
   problems?: string[]
   /** Files whose hash no longer matches, named so the user knows what moved. */
   changed?: string[]
+}
+
+/** One client the suspect's marks point back to, per the evidence manifest. */
+export type EvidenceSession = {
+  session: string
+  evidence: string[]
+  firstSeen?: string
+  ip?: string
+  ua?: string
+  requests?: number
+  level?: number
+  risk?: number
+  signals?: string[]
+  fromStore: boolean
+}
+
+/** How an evidence pack verifies. Each half is reported, never implied. */
+export type EvidenceVerify = {
+  ok: boolean
+  items: boolean
+  chain: boolean
+  sig: boolean
+  version: number
+  app?: string
+  created?: string
+  sessions: number
+  problems?: string[]
+}
+
+/** pack.json as POST /api/witness/evidence returns it. */
+export type EvidenceManifest = {
+  v: number
+  created: string
+  app: { id: number; name: string; kind?: string; url?: string; root?: string }
+  suspect: { root?: string; url?: string; text?: boolean }
+  canaries: string[]
+  decoded: { hits: unknown[]; sessions: unknown[]; candidates?: unknown[] }
+  sessions: EvidenceSession[]
+  chain: { lines: number; chained: number; legacy: number; ok: boolean; problems?: string[] }
+  witness?: { digest: string; created: string; tsa: boolean; rekor: boolean }
+  items: { name: string; kind: string; sha256: string }[]
+  digest: string
+  warnings?: string[]
+  limitations: string[]
+  summary: string
+}
+
+/** A stored pack, as the list route reports it. */
+export type EvidenceSummary = {
+  id: string
+  file: string
+  app: string
+  appId: number
+  created: string
+  sessions: number
+  hits: number
+  chainOk: boolean
+  signed: boolean
+}
+
+/** What POST /api/witness/evidence returns. */
+export type EvidenceCreated = {
+  id: string
+  manifest: EvidenceManifest
+  verify: EvidenceVerify
+  warnings?: string[]
 }
 
 /** The full <app>.witness.json as GET /api/witness/bundle returns it. */
@@ -1356,9 +1425,21 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<{ ok: boolean; version?: string }>('/api/health'),
   listApps: () => request<CoreApp[]>('/api/apps'),
-  addApp: (input: { name: string; kind: 'web' | 'desktop'; url?: string; root?: string }) =>
-    request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
+  addApp: (input: {
+    name: string
+    kind: 'web' | 'desktop'
+    url?: string
+    root?: string
+    license?: string
+    contact?: string
+  }) => request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
   removeApp: (id: number) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
+  /** Patch one app. Only the fields the caller sets are changed. */
+  updateApp: (
+    id: number,
+    patch: { license?: string; contact?: string; name?: string },
+  ) =>
+    request<CoreApp>(`/api/apps/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   scan: (appId: number, opts?: { ai?: boolean; consent?: boolean }) =>
     request<ScanReport>('/api/dragnet/scan', {
       method: 'POST',
@@ -1522,6 +1603,32 @@ export const api = {
     }),
   witnessBundle: (appId: number, bundleId: number) =>
     request<WitnessBundle>(`/api/witness/bundle?appId=${appId}&bundleId=${bundleId}`),
+
+  // ---- Evidence pack ----
+  // One signed zip that answers "who copied us": marks, the session that
+  // received them, and the witness bundle proving the marks came first.
+  witnessEvidenceList: (appId: number) =>
+    request<EvidenceSummary[]>(`/api/witness/evidence/list?appId=${appId}`),
+  witnessEvidenceCreate: (input: {
+    appId: number
+    suspect: { root?: string; url?: string; text?: string }
+    bundleId?: number
+  }) =>
+    request<EvidenceCreated>('/api/witness/evidence', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  witnessEvidenceVerify: (id: string) =>
+    request<EvidenceVerify>('/api/witness/evidence/verify', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
+  /** The pack as a download. The caller decides the file name. */
+  witnessEvidenceBlob: async (id: string): Promise<Blob> => {
+    const res = await fetch(`${CORE}/api/witness/evidence?id=${encodeURIComponent(id)}`)
+    if (!res.ok) throw new CoreError(res.status, res.statusText, '/api/witness/evidence')
+    return res.blob()
+  },
   // Maze routes are newer still: a core built before them answers 404 (and an
   // unfinished one 501). Maze.tsx says so inline rather than failing the screen.
   mazeDraft: (appId: number) =>

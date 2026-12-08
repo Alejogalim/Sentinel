@@ -96,8 +96,16 @@ func registerFortifyRoutes(mux *http.ServeMux, st *store.Store, loadAISettings f
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		row.CanonicalURL, row.Contact, row.License = canonical, contact, license
+		// The licence and contact belong to the app (Maze's terms editor writes the
+		// same fields), so both screens show one answer; the Fortify row keeps only
+		// what is Fortify's own.
+		row.CanonicalURL, row.Contact, row.License = canonical, "", ""
 		if err := st.SaveFortifySettings(r.Context(), app.ID, row); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		app, err = st.UpdateApp(r.Context(), app.ID, store.AppPatch{License: &license, Contact: &contact})
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -486,14 +494,24 @@ func fortifyStateOf(ctx context.Context, st *store.Store, app store.App, opts fo
 	if err != nil {
 		return fortifyState{}, err
 	}
+	// The app's own terms win; a value saved by Fortify before the apps table had
+	// them is the fallback, so nothing an owner typed is lost.
+	contact, license := strings.TrimSpace(app.Contact), strings.TrimSpace(app.License)
+	if contact == "" {
+		contact = row.Contact
+	}
+	if license == "" {
+		license = row.License
+	}
+	row.Contact, row.License = contact, license
 	fs := fortifyState{
 		App:   papp,
 		Store: app,
 		Row:   row,
 		Settings: protect.Settings{
 			CanonicalURL: row.CanonicalURL,
-			Contact:      row.Contact,
-			License:      row.License,
+			Contact:      contact,
+			License:      license,
 			TrapPrefix:   row.TrapPrefix,
 		},
 		Cans: cans,

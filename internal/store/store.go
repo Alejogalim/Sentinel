@@ -189,8 +189,13 @@ type App struct {
 	URL  string `json:"url,omitempty"`
 	// OwnershipToken is what the app publishes to prove the operator may test a
 	// public address. It is not a secret: the whole point is that it is public.
-	OwnershipToken string    `json:"ownershipToken,omitempty"`
-	Created        time.Time `json:"created"`
+	OwnershipToken string `json:"ownershipToken,omitempty"`
+	// License and Contact are what Maze's honest files (AGENTS.md, llms.txt) tell
+	// agents: the terms of use and where to ask for permission. Empty means the
+	// generated placeholder, which is honest about being a placeholder.
+	License string    `json:"license,omitempty"`
+	Contact string    `json:"contact,omitempty"`
+	Created time.Time `json:"created"`
 }
 
 // normalizeKind fills in a kind the caller left out from the side the app has.
@@ -217,6 +222,8 @@ type AppPatch struct {
 	Root           *string `json:"root,omitempty"`
 	URL            *string `json:"url,omitempty"`
 	OwnershipToken *string `json:"ownershipToken,omitempty"`
+	License        *string `json:"license,omitempty"`
+	Contact        *string `json:"contact,omitempty"`
 }
 
 // CreateApp inserts a and returns it with ID and Created filled in; Name is required, Kind must be web|desktop.
@@ -232,8 +239,8 @@ func (s *Store) CreateApp(ctx context.Context, a App) (App, error) {
 	a.Created = time.Now().UTC().Truncate(time.Second)
 
 	res, err := s.DB.ExecContext(ctx,
-		`INSERT INTO apps (name, kind, root, url, created) VALUES (?, ?, ?, ?, ?)`,
-		a.Name, a.Kind, a.Root, a.URL, formatTime(a.Created))
+		`INSERT INTO apps (name, kind, root, url, license, contact, created) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		a.Name, a.Kind, a.Root, a.URL, strings.TrimSpace(a.License), strings.TrimSpace(a.Contact), formatTime(a.Created))
 	if err != nil {
 		return App{}, appWriteError("create app", err)
 	}
@@ -252,9 +259,10 @@ func (s *Store) GetApp(ctx context.Context, id int64) (App, error) {
 		created string
 	)
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), COALESCE(ownership_token, ''), created
+		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), COALESCE(ownership_token, ''),
+		        COALESCE(license, ''), COALESCE(contact, ''), created
 		 FROM apps WHERE id = ?`,
-		id).Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &a.OwnershipToken, &created)
+		id).Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &a.OwnershipToken, &a.License, &a.Contact, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return App{}, ErrNotFound
 	}
@@ -282,6 +290,12 @@ func (s *Store) UpdateApp(ctx context.Context, id int64, patch AppPatch) (App, e
 	}
 	if patch.OwnershipToken != nil {
 		a.OwnershipToken = strings.TrimSpace(*patch.OwnershipToken)
+	}
+	if patch.License != nil {
+		a.License = strings.TrimSpace(*patch.License)
+	}
+	if patch.Contact != nil {
+		a.Contact = strings.TrimSpace(*patch.Contact)
 	}
 	if patch.Kind != nil {
 		if *patch.Kind != "web" && *patch.Kind != "desktop" {
@@ -312,8 +326,9 @@ func (s *Store) UpdateApp(ctx context.Context, id int64, patch AppPatch) (App, e
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE apps SET name = ?, kind = ?, root = ?, url = ?, ownership_token = ? WHERE id = ?`,
-		a.Name, a.Kind, a.Root, a.URL, a.OwnershipToken, a.ID); err != nil {
+		`UPDATE apps SET name = ?, kind = ?, root = ?, url = ?, ownership_token = ?,
+		        license = ?, contact = ? WHERE id = ?`,
+		a.Name, a.Kind, a.Root, a.URL, a.OwnershipToken, a.License, a.Contact, a.ID); err != nil {
 		return App{}, appWriteError("update app", err)
 	}
 	if moved {
@@ -352,7 +367,8 @@ func (s *Store) DeleteApp(ctx context.Context, id int64) error {
 // ListApps returns every app ordered by ID; the slice is empty, never nil.
 func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), COALESCE(ownership_token, ''), created
+		`SELECT id, name, kind, COALESCE(root, ''), COALESCE(url, ''), COALESCE(ownership_token, ''),
+		        COALESCE(license, ''), COALESCE(contact, ''), created
 		 FROM apps ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list apps: %w", err)
@@ -365,7 +381,7 @@ func (s *Store) ListApps(ctx context.Context) ([]App, error) {
 			a       App
 			created string
 		)
-		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &a.OwnershipToken, &created); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.Root, &a.URL, &a.OwnershipToken, &a.License, &a.Contact, &created); err != nil {
 			return nil, fmt.Errorf("store: scan app: %w", err)
 		}
 		if a.Created, err = time.Parse(time.RFC3339, created); err != nil {

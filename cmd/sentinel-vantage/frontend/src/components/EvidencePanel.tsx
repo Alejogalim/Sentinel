@@ -1,0 +1,295 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Download, FileCheck2, ShieldCheck } from 'lucide-react'
+import { api, type EvidenceCreated, type EvidenceSummary, type EvidenceVerify } from '../lib/api'
+import { cn } from '../lib/utils'
+import { Button } from './ui/button'
+import { Card, CardBody, CardTitle } from './ui/card'
+
+const inputClass =
+  'h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
+
+type Kind = 'folder' | 'url' | 'text'
+
+/** A short, readable stamp without pulling in a date library. */
+function when(iso: string): string {
+  const t = Date.parse(iso)
+  if (Number.isNaN(t)) return iso
+  return new Date(t).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+/** One half of the proof, shown as a word rather than a colour. */
+function Mark({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span
+      className={cn(
+        'rounded border px-1.5 py-0.5 text-[11px]',
+        ok ? 'border-verdigris/40 text-verdigris' : 'border-ember/40 text-ember',
+      )}
+    >
+      {label} {ok ? 'ok' : 'failed'}
+    </span>
+  )
+}
+
+/**
+ * The Evidence pack: the one artifact that answers "who copied us".
+ *
+ * It is deliberately separate from the snapshot timeline above it. A snapshot
+ * proves the app existed at a time; a pack proves a *client* received marked
+ * bytes, and names it. Nothing here is inferred: if a session cannot be tied to
+ * a mark, the pack says so instead of guessing.
+ */
+/** The app this panel acts on: the fields the pack builder needs, nothing else. */
+export type EvidenceApp = { id: number; name: string; root?: string; url?: string }
+
+export function EvidencePanel({
+  app,
+  status,
+  onToast,
+}: {
+  app: EvidenceApp
+  status: 'online' | 'offline' | 'connecting'
+  onToast: (message: string, kind: 'ok' | 'error') => void
+}) {
+  const [packs, setPacks] = useState<EvidenceSummary[]>([])
+  const [loading, setLoading] = useState(false)
+  const [kind, setKind] = useState<Kind>(app.root ? 'folder' : 'url')
+  const [target, setTarget] = useState(app.root ?? app.url ?? '')
+  const [busy, setBusy] = useState(false)
+  const [created, setCreated] = useState<EvidenceCreated | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [verifying, setVerifying] = useState<string | null>(null)
+  const [results, setResults] = useState<Record<string, EvidenceVerify>>({})
+  const appRef = useRef(app.id)
+
+  useEffect(() => {
+    appRef.current = app.id
+    setPacks([])
+    setResults({})
+    setCreated(null)
+    setProblem(null)
+    setKind(app.root ? 'folder' : 'url')
+    setTarget(app.root ?? app.url ?? '')
+  }, [app.id, app.root, app.url])
+
+  const load = useCallback(async (id: number) => {
+    setLoading(true)
+    try {
+      const list = await api.witnessEvidenceList(id)
+      if (appRef.current !== id) return
+      setPacks(Array.isArray(list) ? list : [])
+    } catch {
+      if (appRef.current === id) setPacks([])
+    } finally {
+      if (appRef.current === id) setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (status === 'online') void load(app.id)
+  }, [app.id, status, load])
+
+  async function build() {
+    const value = target.trim()
+    if (!value) {
+      setProblem(kind === 'folder' ? 'Give the folder to examine.' : 'Give the address to examine.')
+      return
+    }
+    setBusy(true)
+    setProblem(null)
+    setCreated(null)
+    try {
+      const suspect =
+        kind === 'folder' ? { root: value } : kind === 'url' ? { url: value } : { text: value }
+      const res = await api.witnessEvidenceCreate({ appId: app.id, suspect })
+      setCreated(res)
+      for (const w of res.warnings ?? []) {
+        // A warning means the pack exists but is weaker than it looks; say why.
+        onToast(w, 'error')
+      }
+      onToast(
+        res.manifest.sessions.length > 0
+          ? 'Evidence pack built and signed.'
+          : 'Pack built. No session could be attributed — read the summary.',
+        res.manifest.sessions.length > 0 ? 'ok' : 'error',
+      )
+      await load(app.id)
+    } catch (e) {
+      setProblem((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function download(id: string) {
+    try {
+      const blob = await api.witnessEvidenceBlob(id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${id}.zip`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      onToast((e as Error).message, 'error')
+    }
+  }
+
+  async function verify(id: string) {
+    setVerifying(id)
+    try {
+      const res = await api.witnessEvidenceVerify(id)
+      setResults((r) => ({ ...r, [id]: res }))
+      onToast(res.ok ? 'Pack verifies.' : 'Pack does not verify.', res.ok ? 'ok' : 'error')
+    } catch (e) {
+      onToast((e as Error).message, 'error')
+    } finally {
+      setVerifying(null)
+    }
+  }
+
+  return (
+    <Card>
+      <CardTitle className="flex items-center gap-2">
+        <ShieldCheck className="size-4" strokeWidth={1.5} aria-hidden />
+        Evidence pack
+      </CardTitle>
+      <CardBody className="mt-2 max-w-3xl space-y-3">
+        <p>
+          A pack answers a different question from a snapshot: not <em>did this version exist</em>,
+          but <em>who received the marked bytes</em>. It joins Tripwire&rsquo;s watermarks, the
+          Perimeter session that was served them, and the witness bundle that proves the marks came
+          first — then signs the lot. Anyone can check it with{' '}
+          <code className="font-mono text-ivory">sentinel-vantage witness pack file.zip</code>.
+        </p>
+        <p className="text-[12px]">
+          An address is a network, not a person. The pack proves which client received what, and
+          when; naming the person behind it needs a subpoena or a takedown.
+        </p>
+
+        <div role="radiogroup" aria-label="What to examine" className="flex gap-1 rounded-md border border-seam p-1">
+          {(['folder', 'url', 'text'] as Kind[]).map((k) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={kind === k}
+              onClick={() => setKind(k)}
+              className={cn(
+                'flex-1 px-3 py-2 text-[13px]',
+                kind === k ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
+              )}
+            >
+              {k === 'folder' ? 'A copy on disk' : k === 'url' ? 'A live copy' : 'Pasted sample'}
+            </button>
+          ))}
+        </div>
+
+        {kind === 'text' ? (
+          <textarea
+            className={cn(inputClass, 'h-24 py-2')}
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            placeholder="Paste the suspect content that may contain your watermarks"
+            aria-label="Pasted sample"
+          />
+        ) : (
+          <input
+            className={inputClass}
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            placeholder={kind === 'folder' ? '/Users/you/clone' : 'http://localhost:5173'}
+            aria-label={kind === 'folder' ? 'Suspect folder' : 'Suspect URL'}
+          />
+        )}
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="primary" onClick={() => void build()} disabled={busy || status !== 'online'} loading={busy}>
+            Build evidence pack
+          </Button>
+          <span className="text-[12px]">
+            {kind === 'folder'
+              ? 'The decoder reads the folder; nothing is uploaded.'
+              : kind === 'url'
+                ? 'The decoder reads the page; nothing is uploaded.'
+                : 'Only the pasted text is examined.'}
+          </span>
+        </div>
+
+        {problem && (
+          <p role="alert" className="text-[13px] text-ember">
+            {problem}
+          </p>
+        )}
+
+        {created && (
+          <div className="rounded-md border border-seam bg-basalt px-4 py-3">
+            <p className="flex flex-wrap items-center gap-2 text-sm text-ivory">
+              <FileCheck2 className="size-4" strokeWidth={1.5} aria-hidden />
+              {created.id}
+            </p>
+            <p className="mt-1 text-[12px]">
+              {created.manifest.sessions.length} session(s) named · {created.manifest.decoded.hits.length}{' '}
+              canary hit(s) · {created.manifest.chain.ok ? 'ledger chain verifies' : 'ledger chain broken'}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Mark ok={created.verify.sig} label="signature" />
+              <Mark ok={created.verify.items} label="files" />
+              <Mark ok={created.verify.chain} label="chain" />
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" onClick={() => void download(created.id)}>
+                <Download className="mr-2 size-4" strokeWidth={1.5} aria-hidden />
+                Download pack
+              </Button>
+            </div>
+            <pre className="mt-3 max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-ash">
+              {created.manifest.summary}
+            </pre>
+          </div>
+        )}
+
+        <div className="mt-2">
+          <p className="text-[12px] font-medium text-ivory">Packs for this app</p>
+          {loading && <p role="status" className="mt-1 text-[12px]">Reading packs…</p>}
+          {!loading && packs.length === 0 && (
+            <p className="mt-1 text-[12px]">No packs yet. Build one to document a copy.</p>
+          )}
+          <ul className="mt-2 divide-y divide-seam/60">
+            {packs.map((p) => {
+              const res = results[p.id]
+              return (
+                <li key={p.id} className="flex flex-wrap items-center gap-3 py-2">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] text-ivory">{when(p.created)}</span>
+                    <span className="block text-[11px]">
+                      {p.sessions} session(s) · {p.hits} hit(s) · {p.signed ? 'signed' : 'unsigned'} ·{' '}
+                      {p.chainOk ? 'chain ok' : 'chain broken'}
+                    </span>
+                  </span>
+                  <Button variant="ghost" size="sm" onClick={() => void download(p.id)}>
+                    Zip
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void verify(p.id)}
+                    loading={verifying === p.id}
+                  >
+                    Verify
+                  </Button>
+                  {res && <Mark ok={res.ok} label="pack" />}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      </CardBody>
+    </Card>
+  )
+}

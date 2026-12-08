@@ -177,7 +177,18 @@ func (v *Vault) Put(ctx context.Context, k Key, value, header string) (Meta, err
 	entry.UpdatedAt = now
 
 	if err := v.backend.Set(k.String(), value); err != nil {
-		return Meta{}, fmt.Errorf("vault: store %s: %w", k, err)
+		// A keyring can be present and still refuse a write: a locked login
+		// keychain, a session with no D-Bus, a container that was started
+		// headless. The operator needs the credential stored, so degrade to the
+		// 0600 file for the rest of this vault's life and let Kind() tell the
+		// screen where it actually went.
+		if v.backend.Kind() != KindKeyring {
+			return Meta{}, fmt.Errorf("vault: store %s: %w", k, err)
+		}
+		v.backend = &fileBackend{path: filepath.Join(filepath.Dir(v.indexPath), "vault.json")}
+		if ferr := v.backend.Set(k.String(), value); ferr != nil {
+			return Meta{}, fmt.Errorf("vault: store %s: %w (the keyring also failed: %v)", k, ferr, err)
+		}
 	}
 	idx[k.String()] = entry
 	if err := v.saveIndex(idx); err != nil {

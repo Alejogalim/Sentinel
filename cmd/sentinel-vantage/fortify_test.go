@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -208,12 +209,23 @@ func TestFortifySettingsSaveAndValidate(t *testing.T) {
 	}
 
 	// The refusals changed nothing.
-	row, _, err := st.FortifySettings(context.Background(), app.ID)
+	// The terms live on the app, so Maze's terms editor and Fortify agree.
+	got, err := st.GetApp(context.Background(), app.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.Contact != "owner@quotes.example.com" || row.License != "All rights reserved." {
-		t.Fatalf("a refused save changed the row: %+v", row)
+	if got.Contact != "owner@quotes.example.com" || got.License != "All rights reserved." {
+		t.Fatalf("a refused save changed the app's terms, or the save did not reach them: %+v", got)
+	}
+
+	// And a change made on the app (the Maze terms editor) is what Fortify shows.
+	license := "Licensed to customers only."
+	if _, err := st.UpdateApp(context.Background(), app.ID, store.AppPatch{License: &license}); err != nil {
+		t.Fatal(err)
+	}
+	_, body = call(t, srv, http.MethodGet, "/api/fortify/plan?appId="+strconv.FormatInt(app.ID, 10), nil)
+	if plan := fortifyPlanViewOf(t, body); plan.Settings.License != license {
+		t.Fatalf("fortify shows licence %q, want the app's %q", plan.Settings.License, license)
 	}
 }
 

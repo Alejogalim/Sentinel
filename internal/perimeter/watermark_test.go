@@ -715,14 +715,14 @@ func TestLedgerOpenBackoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := newMarkLedger(filepath.Join(blocker, "ledger.jsonl"))
-	l.writeOrder("s1", "shape", []string{"a"})
+	l.writeOrder(ledgerMeta{}, "s1", "shape", []string{"a"})
 	l.mu.Lock()
 	first, f := l.retry, l.f
 	l.mu.Unlock()
 	if f != nil || !first.After(time.Now()) {
 		t.Fatalf("failed open: file %v, retry %v", f, first)
 	}
-	l.writeOrder("s2", "shape", []string{"a"})
+	l.writeOrder(ledgerMeta{}, "s2", "shape", []string{"a"})
 	l.mu.Lock()
 	again := l.retry
 	l.mu.Unlock()
@@ -732,7 +732,7 @@ func TestLedgerOpenBackoff(t *testing.T) {
 	l.mu.Lock()
 	l.retry = time.Time{}
 	l.mu.Unlock()
-	l.writeOrder("s3", "shape", []string{"a"})
+	l.writeOrder(ledgerMeta{}, "s3", "shape", []string{"a"})
 	l.mu.Lock()
 	moved := l.retry
 	l.mu.Unlock()
@@ -770,8 +770,8 @@ func TestLedgerConcurrentWritesOnce(t *testing.T) {
 			defer wg.Done()
 			for j := range 4 {
 				sid := fmt.Sprintf("s%d", j)
-				l.writeOrder(sid, "shape", []string{"a", "b"})
-				l.writeMark(sid, "canary", "ABCDEFGH")
+				l.writeOrder(ledgerMeta{IP: "127.0.0.1", UA: "test", Path: "/api/rows"}, sid, "shape", []string{"a", "b"})
+				l.writeMark(ledgerMeta{IP: "127.0.0.1", UA: "test", Path: "/api/rows"}, sid, "canary", "ABCDEFGH")
 			}
 		}()
 	}

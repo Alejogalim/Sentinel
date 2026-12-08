@@ -18,6 +18,9 @@ export type AppView = {
   url?: string
   /** The source folder, when the app has one: the only apps Vantage can patch. */
   root?: string
+  /** What the honest files tell agents: the terms of use, and who to ask. */
+  license?: string
+  contact?: string
   created: string
 }
 
@@ -44,6 +47,8 @@ function toView(a: CoreApp): AppView {
     hasFolder: Boolean(a.root),
     url: a.url,
     root: a.root,
+    license: a.license,
+    contact: a.contact,
     created: a.created,
   }
 }
@@ -78,7 +83,14 @@ export function useApps(status: CoreStatus): AppsState {
   }, [reload, status])
 
   const addApp = useCallback(
-    async (input: { name: string; kind: 'url' | 'folder' | 'both'; target: string; root?: string }) => {
+    async (input: {
+      name: string
+      kind: 'url' | 'folder' | 'both'
+      target: string
+      root?: string
+      license?: string
+      contact?: string
+    }) => {
       // Both sides may be sent: the core derives "web" from a URL and keeps the
       // folder, which is what makes one run able to prove and patch.
       const url = input.kind === 'url' || input.kind === 'both' ? input.target : undefined
@@ -95,6 +107,8 @@ export function useApps(status: CoreStatus): AppsState {
         kind: url ? 'web' : 'desktop',
         url,
         root,
+        license: input.license,
+        contact: input.contact,
       })
       setApps((a) => [...a.filter((x) => x.id !== created.id), toView(created)])
       return created

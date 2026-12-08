@@ -2,6 +2,7 @@ package maze
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -24,7 +25,7 @@ const Contact = "owner@example.com"
 // reduced to an ASCII slug for the canonical URL so the placeholder host is
 // always valid.
 func HonestFiles(app, license string) map[string]string {
-	return HonestFilesWithContact(app, license, Contact)
+	return HonestFilesFor(app, license, Contact, "")
 }
 
 // HonestFilesWithContact is HonestFiles with the address the files ask agents to
@@ -32,10 +33,19 @@ func HonestFiles(app, license string) map[string]string {
 // anything outside printable ASCII (whitespace included) falls back to Contact:
 // the address is written verbatim into the files, so it cannot break a line.
 func HonestFilesWithContact(app, license, contact string) map[string]string {
+	return HonestFilesFor(app, license, contact, "")
+}
+
+// HonestFilesFor is HonestFilesWithContact with the app's real home address.
+// Until this existed, every app advertised https://<slug>.example.com/ and a
+// placeholder licence, which a careful agent can dismiss as generated text. An
+// empty or unusable home keeps the placeholder, so nothing claims an address the
+// owner did not give.
+func HonestFilesFor(app, license, contact, home string) map[string]string {
 	app = displayName(app)
 	license = licenseSentence(license)
 	contact = usableContact(contact)
-	base := "https://" + slug(app) + ".example.com/"
+	base := appHome(home, app)
 	return map[string]string{
 		"AGENTS.md":  agentsMD(app, license, base, contact),
 		"llms.txt":   llmsTxt(app, license, base, contact),
@@ -63,7 +73,7 @@ type HonestOptions struct {
 	SkipAgentsMD bool
 }
 
-// HonestFilesFor is HonestFiles personalised for one real app: the canonical
+// HonestFilesForApp is HonestFiles personalised for one real app: the canonical
 // URL, contact and licence the caller configured instead of the placeholder
 // host, robots.txt that names no real private path of the app, and a visible
 // footer line on every file so a later run can tell its own output from a file
@@ -73,7 +83,7 @@ type HonestOptions struct {
 // /internal): a private path in robots.txt is a map handed to the first visitor
 // who reads it, and Sentinel's own Red Team reports exactly that shape. The only
 // disallow the wildcard group carries is the trap prefix.
-func HonestFilesFor(opts HonestOptions) map[string]string {
+func HonestFilesForApp(opts HonestOptions) map[string]string {
 	app := honestName(opts.App)
 	license := licenseSentence(opts.License)
 	contact := usableContact(opts.Contact)
@@ -101,7 +111,7 @@ func HonestFilesFor(opts HonestOptions) map[string]string {
 	return files
 }
 
-// GeneratedFooter is the visible line HonestFilesFor puts at the end of every
+// GeneratedFooter is the visible line HonestFilesForApp puts at the end of every
 // file it writes. It is how a later run tells "a file Sentinel generated" from
 // "a file the user wrote": anything without it is theirs and is left alone.
 func GeneratedFooter(app string) string {
@@ -207,6 +217,20 @@ User-agent: PerplexityBot
 Disallow: /
 `)
 	return b.String()
+}
+
+// appHome returns the app's real canonical address when it is a plain http(s)
+// URL, and the documented placeholder otherwise. It always ends in a slash so
+// the honest files can join a path onto it.
+func appHome(home, app string) string {
+	home = strings.TrimSpace(home)
+	if u, err := url.Parse(home); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		if !strings.HasSuffix(home, "/") {
+			home += "/"
+		}
+		return home
+	}
+	return "https://" + slug(app) + ".example.com/"
 }
 
 // usableContact returns contact when it can sit inside <...> in a plain ASCII
