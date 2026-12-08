@@ -11,11 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/dragnet"
-	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
 
@@ -90,33 +90,118 @@ func BuildPlan(ctx context.Context, app App, s Settings, cans []tripwire.Canary,
 	return finish(plan)
 }
 
-// canariesItem reports whether Tripwire's marks are already in the source.
+// canariesItem reports whether Tripwire's marks are in the source and whether
+// they ship, from the statuses the last check stored. Rendering a plan never
+// builds: a plan is a read, and a build is minutes of project code.
+//
+// applied means every mark shipped or was served live; partial means some did;
+// missing means none did (or nothing has been generated, or a check has not run
+// yet). The detail is always a count, never a claim: "3 of 12 ship" is a fact,
+// "protected" would not be.
 func canariesItem(app App, cans []tripwire.Canary) Item {
 	it := Item{ID: ItemCanaries, Title: itemTitles[ItemCanaries], Why: itemWhys[ItemCanaries]}
+	if app.Kind == "url" || app.Root == "" {
+		it.Status = StatusNotApplicable
+		it.Detail = "add the source folder to plant Tripwire marks"
+		return it
+	}
 	if len(cans) == 0 {
 		it.Status = StatusMissing
 		it.Detail = "no marks generated yet; Sentinel generates them when you apply"
 		it.Autofix = true
 		return it
 	}
-	fx, err := canariesPatch(app, cans)
-	switch {
-	case err == nil:
-		it.Status = StatusMissing
-		it.Autofix = true
-		it.Detail = "the marks are generated but not planted in the source yet"
-		it.Files = fx.Files
-	case errIs(err, ErrApplied):
-		it.Status = StatusApplied
-		it.Detail = "the marks are planted in this app's source"
-	case errIs(err, ErrNotApplicable):
+	// One patch build answers two questions: whether there is anywhere to plant
+	// (no TypeScript entry, no Go route table) and which files a reviewer can open.
+	fx, patchErr := canariesPatch(app, cans)
+	if errIs(patchErr, ErrNotApplicable) {
+		// No place to put a mark is not a status the marks have.
 		it.Status = StatusNotApplicable
 		it.Detail = noSourceReason(app, Detect(app.Root))
+		return it
+	}
+	if patchErr == nil {
+		it.Files = fx.Files
+	}
+
+	shipped, inSource, missing, ran := canaryCounts(cans)
+	switch {
+	case shipped == len(cans) && ran:
+		// A last check measured the build (or the live app) and found every mark.
+		it.Status = StatusApplied
+		it.Detail = fmt.Sprintf("all %d marks ship: the last check found them in the build or the live app", len(cans))
+	case shipped == len(cans):
+		it.Status = StatusMissing
+		it.Detail = fmt.Sprintf("all %d marks read as shipped, but no build or fetch confirmed it: run Check", len(cans))
+	case shipped > 0:
+		it.Status = StatusPartial
+		it.Detail = fmt.Sprintf("%d of %d marks ship; %d are in the source and %d were not found", shipped, len(cans), inSource, missing)
+	case inSource == len(cans):
+		it.Status = StatusMissing
+		it.Detail = fmt.Sprintf("all %d marks are in the source, but no check has confirmed they ship: run Check", len(cans))
 	default:
 		it.Status = StatusMissing
-		it.Detail = err.Error()
+		it.Detail = fmt.Sprintf("%d of %d marks are in the source; the rest are not placed yet", inSource, len(cans))
 	}
+	// Sentinel can write the automatic kinds, so there is an automatic fix left
+	// until the patch would write nothing.
+	it.Autofix = patchErr == nil
 	return it
+}
+
+// canaryCounts tallies a mark set by what its last check found: shipped or live,
+// still in source only, and not found at all. ran says whether any stored status
+// came from a build or a live fetch rather than a source search alone, which is
+// the difference between "the bundler kept it" and "it is written there".
+func canaryCounts(cans []tripwire.Canary) (shipped, inSource, missing int, ran bool) {
+	for _, c := range cans {
+		switch c.Status {
+		case tripwire.StatusShipped, tripwire.StatusLive:
+			shipped++
+			// Only a build or a live fetch produces these two statuses, so their
+			// presence is the proof a run happened.
+			ran = true
+		case tripwire.StatusInSource:
+			inSource++
+		default:
+			missing++
+		}
+	}
+	return shipped, inSource, missing, ran
+}
+
+// CanariesVerdict is the T-canaries verdict from the statuses of the app's marks,
+// the same rule the MCP tool applies: closed only when a check actually measured
+// a build or a live fetch and every mark was in it, closed_source_only when every
+// mark is in the source and no such run is recorded, still_open naming what is
+// open. Zero marks is never closed.
+func CanariesVerdict(cans []tripwire.Canary) (verdict, detail string) {
+	if len(cans) == 0 {
+		return "still_open", "no marks are generated for this app yet"
+	}
+	shipped, inSource, missing, ran := canaryCounts(cans)
+	switch {
+	case shipped == len(cans) && ran:
+		return "closed", fmt.Sprintf("all %d marks ship: the last check found them in the build or the live app", len(cans))
+	case shipped == len(cans):
+		return "cannot_verify", fmt.Sprintf("all %d marks read as shipped, but no build or fetch is recorded: run the check with a build", len(cans))
+	case inSource == len(cans):
+		return "closed_source_only", fmt.Sprintf("all %d marks are in the source, but no check has confirmed they ship: run the check with a build", len(cans))
+	}
+	open := make([]string, 0, len(cans)-shipped)
+	for _, c := range cans {
+		if c.Status != tripwire.StatusShipped && c.Status != tripwire.StatusLive {
+			open = append(open, c.Value)
+		}
+	}
+	sort.Strings(open)
+	detail = fmt.Sprintf("%d of %d marks ship; %d are in the source and %d were not found", shipped, len(cans), inSource, missing)
+	if len(open) > 0 && len(open) <= 8 {
+		detail += ": " + strings.Join(open, ", ")
+	} else if len(open) > 8 {
+		detail += ": " + strings.Join(open[:8], ", ") + fmt.Sprintf(" and %d more", len(open)-8)
+	}
+	return "still_open", detail
 }
 
 // honestItem reports the honest files' state in the detected web root.
@@ -374,13 +459,15 @@ func fetchText(ctx context.Context, httpc *http.Client, target string) (body, co
 	return string(raw), resp.Header.Get("Content-Type"), resp.StatusCode, nil
 }
 
-// Verify answers whether one item is closed, using the app as it is on disk.
+// Verify answers whether one item is closed, using the app as it is on disk and,
+// for T-canaries, the marks and the statuses their last check left in the store.
 //
 // closed is not "a file exists": for M-trap it also needs the content published
-// and the signature valid, and .sentinel/ ignored when the folder is a git repo.
-// Anything else is still_open with a detail naming what is missing, because a
-// verdict that does not say what is left is not actionable.
-func Verify(app App, s Settings, id string, pub ed25519.PublicKey) (verdict, detail string) {
+// and the signature valid, and .sentinel/ ignored when the folder is a git repo;
+// for T-canaries it needs every mark shipped or live. Anything else is still_open
+// with a detail naming what is missing, because a verdict that does not say what
+// is left is not actionable.
+func Verify(app App, s Settings, id string, cans []tripwire.Canary, pub ed25519.PublicKey) (verdict, detail string) {
 	if app.Kind == "url" || (app.Root == "" && app.URL != "") {
 		return "cannot_verify", "this app is a URL; add its source folder to verify"
 	}
@@ -389,13 +476,13 @@ func Verify(app App, s Settings, id string, pub ed25519.PublicKey) (verdict, det
 	}
 	p := Detect(app.Root)
 	if id == ItemCanaries {
-		// The marks are already planted or not: the values live in the store, and
-		// a verify call has none of them. What the source carries is Tripwire's
-		// own decoy module, which is the durable proof.
-		if file, ok := tripwire.PlantedFile(store.App{ID: app.ID, Name: app.Name, Root: app.Root}); ok {
-			return "closed", "the Tripwire marks are planted in " + file
-		}
-		return "still_open", "no Tripwire decoy module found in the source"
+		// The marks and their last checked status live in the store, which a
+		// verify call has none of: the caller passes them, and the verdict is what
+		// the last Tripwire check found. Closed only when every mark shipped or was
+		// served live; closed_source_only when every one is in the source and
+		// nothing built it; still_open naming what is missing. A module file on
+		// disk proves a patch ran, not that the marks ship, so it is not used.
+		return CanariesVerdict(cans)
 	}
 	// The contract's rule: an item is closed when PatchFor reports it applied.
 	// A caller without the Maze public key cannot build the trap patch at all, so

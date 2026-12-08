@@ -536,7 +536,7 @@ func TestPatchForTrapExpressCommonJS(t *testing.T) {
 	if _, err := WriteTrap(root, tf, priv); err != nil {
 		t.Fatalf("WriteTrap: %v", err)
 	}
-	if v, detail := Verify(app, testSettings(), ItemTrap, pub); v != "still_open" {
+	if v, detail := Verify(app, testSettings(), ItemTrap, nil, pub); v != "still_open" {
 		// still_open here is about the signature pair, not about the middleware:
 		// the code half must not be what stops it.
 		if strings.Contains(detail, "middleware file") {

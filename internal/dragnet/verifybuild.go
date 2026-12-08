@@ -27,6 +27,10 @@ const buildTimeout = 5 * time.Minute
 type BuildOptions struct {
 	Atoms   []Atom
 	Timeout time.Duration // 0 means five minutes
+	// AtomsSkipMaps leaves sourcemaps out of the atom search. A .map holds the
+	// original sources, so a mark found only there shipped to nobody: Tripwire
+	// sets this to tell "the bundle carries it" from "the map remembers it".
+	AtomsSkipMaps bool
 }
 
 // BuildScan is what a verification build produced and what it held.
@@ -182,7 +186,7 @@ func VerifyBuild(ctx context.Context, root string, opts BuildOptions) (BuildScan
 		return BuildScan{Command: cmd, Reason: reason}, nil
 	}
 
-	scan, err := scanBuildOutput(tree, opts.Atoms)
+	scan, err := scanBuildOutput(tree, opts.Atoms, opts.AtomsSkipMaps)
 	if err != nil {
 		return BuildScan{}, err
 	}
@@ -372,7 +376,7 @@ func copyFile(from, to string) error {
 
 // scanBuildOutput reads the output folders of a build under tree and records
 // which of atoms appear in it, the sourcemaps it holds and the rules' findings.
-func scanBuildOutput(tree string, atoms []Atom) (BuildScan, error) {
+func scanBuildOutput(tree string, atoms []Atom, skipMaps bool) (BuildScan, error) {
 	want := make(map[string]bool, len(atoms))
 	for _, a := range atoms {
 		want[a.Hash] = true
@@ -397,8 +401,10 @@ func scanBuildOutput(tree string, atoms []Atom) (BuildScan, error) {
 			}
 			text := string(body)
 			scan.Files++
-			for h := range AtomsFound(text, want) {
-				scan.Found[h] = true
+			if ext := path.Ext(p); !(skipMaps && ext == ".map") {
+				for h := range AtomsFound(text, want) {
+					scan.Found[h] = true
+				}
 			}
 			switch path.Ext(p) {
 			case ".map":

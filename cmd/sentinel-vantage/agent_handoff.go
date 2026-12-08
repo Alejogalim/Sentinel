@@ -171,10 +171,21 @@ func writeProtectionHandoff(w http.ResponseWriter, r *http.Request, st *store.St
 		License:      row.License,
 		TrapPrefix:   row.TrapPrefix,
 	}
+	// T-canaries is the one item the agent cannot infer: it needs the exact
+	// values, so they are resolved before the plan is built and the item is
+	// reported against them. With none stored, the first plant invents and
+	// stores a set, exactly as Fortify's own preview and apply do.
+	wantsCanaries := slices.Contains(ids, protect.ItemCanaries)
 	cans, err := tripwire.List(r.Context(), st, app.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+	if wantsCanaries && len(cans) == 0 {
+		if cans, err = tripwire.Ensure(r.Context(), st, app, 3); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	// The prompt names the trap spec, which embeds the install's public key: a
 	// preview is a step toward implementing it, so the key is created here.
@@ -206,9 +217,20 @@ func writeProtectionHandoff(w http.ResponseWriter, r *http.Request, st *store.St
 		}
 		covered = append(covered, plan.Items[i])
 	}
+	// T-canaries is the one item whose values the agent cannot infer: the prompt
+	// carries them verbatim, and only for the trip where they were asked for.
+	var briefs []handoff.CanaryBrief
+	if wantsCanaries {
+		for _, c := range cans {
+			briefs = append(briefs, handoff.CanaryBrief{
+				Value: c.Value, Kind: c.Kind, Placement: c.Placement, Status: c.Status,
+			})
+		}
+	}
 	prompt := handoff.BuildProtectionPrompt(handoff.ProtectionInput{
 		AppID: app.ID, AppName: app.Name, Folder: folder,
-		Profile: plan.Profile, Items: covered, Trap: plan.Trap, Settings: settings, PublicKey: pub,
+		Profile: plan.Profile, Items: covered, Trap: plan.Trap, Settings: settings,
+		Canaries: briefs, PublicKey: pub,
 	})
 	count := len(covered)
 	if dryRun {

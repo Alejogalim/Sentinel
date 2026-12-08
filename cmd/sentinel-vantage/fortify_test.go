@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/events"
@@ -464,17 +465,56 @@ func TestFortifyApplyTCanariesGoesThroughTripwire(t *testing.T) {
 	if len(cans) == 0 {
 		t.Fatal("no canaries were stored")
 	}
-	// Tripwire's own module carries the marks and the entry imports it, which is
-	// exactly what the Tripwire screen reports as planted.
-	var all strings.Builder
-	for _, rel := range fortifySourceFiles(t, root) {
-		all.Write(mustReadFile(t, rel))
+	// Tripwire's own module carries the automatic kinds — the code names, the
+	// decoy route and SKU, the style name and the page tag — and the entry imports
+	// it, which is exactly what the Tripwire screen reports as planted. The
+	// app-visible kinds (copy, seed, storage, error, config) are values an agent
+	// places inside a screen or a loader, so they are stored and handed to the
+	// agent, not written by this patch.
+	auto := map[string]bool{}
+	for _, k := range tripwire.AutoKinds() {
+		auto[k] = true
 	}
+	// The patch writes the module and the entry under src/, the style name into
+	// the shipped stylesheet and the page tag into index.html, so the search reads
+	// every file of the tree rather than src/ alone.
+	var all strings.Builder
+	walkErr := filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil || d.IsDir() || strings.Contains(p, string(filepath.Separator)+".git"+string(filepath.Separator)) {
+			return werr
+		}
+		all.Write(mustReadFile(t, p))
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatal(walkErr)
+	}
+	// A page tag needs an index.html with a head to go in; this fixture's document
+	// has none, so the patch leaves that one alone rather than malform the file.
+	html, _ := os.ReadFile(filepath.Join(root, "index.html"))
+	headless := !strings.Contains(string(html), "<head")
+	planted, deferred := 0, 0
 	for _, c := range cans {
+		if !auto[c.Kind] {
+			deferred++
+			continue
+		}
+		if c.Kind == "meta" && headless {
+			deferred++
+			continue
+		}
+		planted++
 		if !strings.Contains(all.String(), c.Value) {
-			t.Errorf("mark %q is stored but not in the planted source", c.Value)
+			t.Errorf("mark %q (%s) is stored but not in the planted source", c.Value, c.Kind)
 		}
 	}
+	if planted == 0 {
+		t.Fatal("no automatic mark was stored, so the patch planted nothing")
+	}
+	if deferred == 0 {
+		t.Fatal("no agent-placed mark was stored, so the set has nothing for an agent to place")
+	}
+	t.Logf("MEASURE: Fortify T-canaries planted %d automatic marks, left %d for the agent", planted, deferred)
 }
 
 // TestFortifyApplyNeedsAFolder covers the URL app: there is no source to patch.
@@ -897,6 +937,74 @@ func TestFortifyMCPApplyTrapWritesCodeOnly(t *testing.T) {
 	}
 	if detail := fieldOf(t, text, "detail"); !strings.Contains(detail, "publish") {
 		t.Errorf("detail = %q, want it to name the publish step", detail)
+	}
+}
+
+// TestAgentLaunchTCanariesCarriesTheMarks is the injection contract: a launch
+// whose scope is T-canaries hands the agent the app's stored values verbatim,
+// with each one's placement, so it can put a specific mark in a specific place
+// instead of inventing its own.
+func TestAgentLaunchTCanariesCarriesTheMarks(t *testing.T) {
+	isolateHome(t)
+	srv, st := newCore(t)
+	root := fortifyVite(t)
+	app := fortifyApp(t, st, "Fortify Marks", root)
+
+	// A set with one mark of a kind the patch cannot place, so the report names
+	// the work only an agent can do.
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := tripwire.SaveCanaries(context.Background(), st, app.ID, []tripwire.Canary{
+		{Value: "ledgerAliasV7", Kind: "function", Where: "src/main.tsx", Created: now,
+			Placement: "src/lib/ledger.ts — the exported helper", Origin: "template", Status: "new"},
+		{Value: "Every deck is scheduled twice nightly", Kind: "copy", Where: "src/main.tsx", Created: now,
+			Placement: "src/screens/Stats.tsx — the empty-state paragraph", Origin: "template", Status: "new"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, body := call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
+		"appId": app.ID, "protectionIds": []string{"T-canaries"}, "agent": "claude", "dryRun": true,
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("launch with T-canaries: %d %s", res.StatusCode, body)
+	}
+	var got struct {
+		Prompt string `json:"prompt"`
+		Count  int    `json:"count"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Count != 1 {
+		t.Fatalf("count = %d, want 1 item", got.Count)
+	}
+	for _, want := range []string{
+		"## Tripwire marks (T-canaries)",
+		"ledgerAliasV7",
+		"Every deck is scheduled twice nightly",
+		"src/screens/Stats.tsx — the empty-state paragraph",
+		"never paraphrased",
+		"verify_fix",
+		"T-canaries",
+	} {
+		if !strings.Contains(got.Prompt, want) {
+			t.Errorf("the prompt does not carry %q:\n%s", want, got.Prompt)
+		}
+	}
+
+	// A scope without T-canaries says nothing about the marks: they travel only
+	// where they were asked for.
+	res, body = call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
+		"appId": app.ID, "protectionIds": []string{"M-honest"}, "agent": "claude", "dryRun": true,
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("launch with M-honest: %d %s", res.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.Prompt, "ledgerAliasV7") {
+		t.Errorf("a prompt without T-canaries carries a mark:\n%s", got.Prompt)
 	}
 }
 

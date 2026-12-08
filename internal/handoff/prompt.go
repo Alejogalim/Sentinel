@@ -216,6 +216,16 @@ func excerpt(s string, n int) string {
 	return s
 }
 
+// CanaryBrief is one Tripwire mark as the agent is told about it: the value it
+// must place, the kind of place it goes, and where. The value is printed
+// verbatim — an agent that paraphrased it would plant a mark nothing decodes.
+type CanaryBrief struct {
+	Value     string
+	Kind      string
+	Placement string // the sentence naming file and spot, when one is known
+	Status    string // what the last check found: new, in_source, shipped, live, missing
+}
+
 // ProtectionInput is Fortify's plan for one app, as a coding agent is told about
 // it. Items are the protections the user picked; Profile and Trap describe the
 // app they land in.
@@ -227,6 +237,10 @@ type ProtectionInput struct {
 	Items    []protect.Item
 	Trap     protect.TrapState
 	Settings protect.Settings
+	// Canaries are the app's Tripwire marks, filled only when T-canaries is one of
+	// the requested items: the agent has to place these exact values, and no
+	// other source of them exists for it.
+	Canaries []CanaryBrief
 	// PublicKey is the install's Maze public key, the half the generated
 	// middleware embeds so the app can verify its own trap content. Nil when the
 	// install has no key: a stack with no generator still needs the spec, and the
@@ -265,6 +279,10 @@ func BuildProtectionPrompt(in ProtectionInput) string {
 	}
 	fmt.Fprintf(&b, "- Trap content published: %s\n\n", yesNo(in.Trap.Published))
 
+	if s := marksSection(in.Canaries); s != "" {
+		b.WriteString(s)
+	}
+
 	for i, it := range in.Items {
 		fmt.Fprintf(&b, "## %d. %s (%s)\n\n", i+1, it.Title, it.ID)
 		fmt.Fprintf(&b, "- Item: %s\n", it.ID)
@@ -293,11 +311,135 @@ func BuildProtectionPrompt(in ProtectionInput) string {
 	b.WriteString("5. Never commit `.sentinel/`. The trap content carries the marks Sentinel later searches for, and this repository may be public; it is git-ignored on purpose and ships with the server, not with the source.\n")
 	b.WriteString("6. Never link the trap prefix from any page, sitemap or navigation. Nothing Sentinel writes is hidden, but it must not be advertised either.\n")
 	b.WriteString("7. Never publish trap content yourself. Do not write `.sentinel/trap.json` or its signature: signing is a person's action in Sentinel, and content an agent signs is content no human reviewed.\n")
-	fmt.Fprintf(&b, "8. When a protection is in place, call the Sentinel MCP tool `verify_fix` with appId %d and that item's id. Read the verdict. `closed` means it is in place. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times in total. `cannot_verify` means stop and report it.\n", in.AppID)
+	fmt.Fprintf(&b, "8. When a protection is in place, call the Sentinel MCP tool `verify_fix` with appId %d and that item's id. Read the verdict. `closed` means it is in place. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times in total. `closed_source_only` (T-canaries with no build) means every mark is in the source but nothing proved it ships. `cannot_verify` means stop and report it.\n", in.AppID)
 	b.WriteString("9. `M-trap` stays `still_open` until a person publishes its content in Sentinel: the code alone serves nothing. Report that as done-pending-publish, not as a failure.\n")
 	b.WriteString("10. If the Sentinel MCP tools are not available in this session, say so and tell the user to press the matching button in Sentinel instead.\n")
 	b.WriteString("11. Finish with one table: protection, what changed, and the verdict (`closed`, `still_open`, `cannot_verify`, or `skipped` with the reason).\n")
 	return b.String()
+}
+
+// marksSection is the Tripwire half of the protection prompt: the exact values,
+// where each one goes, the constraint that makes each kind actually ship, and
+// what would make a mark worthless. It is empty when the caller named no marks.
+//
+// The values are printed verbatim on purpose. A mark is evidence only if a copy
+// carries the same string Sentinel holds; paraphrasing one, even to make it read
+// better, destroys the only property it has.
+func marksSection(cans []CanaryBrief) string {
+	if len(cans) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Tripwire marks (T-canaries)\n\n")
+	fmt.Fprintf(&b, "These %d values are marks only this app carries. They are not findings and nothing here is scored: when someone copies the app, one of these strings in their code is how you prove where it came from. Place every one of them, exactly as written.\n\n", len(cans))
+	b.WriteString("Values must appear exactly, character for character, never paraphrased, reworded, reformatted or translated. A mark that reads slightly better is a mark that no longer decodes.\n\n")
+	b.WriteString("```text\n")
+	for _, c := range cans {
+		b.WriteString(c.Value + "\n")
+	}
+	b.WriteString("```\n\n")
+	b.WriteString("### Where each one goes\n\n")
+	for _, c := range cans {
+		fmt.Fprintf(&b, "- `%s` — %s; %s", c.Value, kindLabel(c.Kind), placementOf(c))
+		if strings.TrimSpace(c.Status) != "" {
+			fmt.Fprintf(&b, "; last check: %s", c.Status)
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("\n### How each kind ships\n\n")
+	b.WriteString("A mark that exists only in source that never runs is not planted. Each kind has one place it survives:\n\n")
+	for _, kind := range markKinds() {
+		if rule, ok := kindShipRule[kind]; ok {
+			fmt.Fprintf(&b, "- %s: %s\n", kindLabel(kind), rule)
+		}
+	}
+	b.WriteString("\nSentinel's own automatic patch writes only the code kinds, the style name and the page tag (function, field, endpoint, sku, css, meta). Every other kind has to land inside a screen, a data loader, a handler body or a storage call that only you can place: that is why this prompt carries the values.\n\n")
+	b.WriteString("### What makes a mark worthless\n\n")
+	b.WriteString("- Never in a comment. Comments are stripped by the bundler and teach a copyist that comments are untrustworthy.\n")
+	b.WriteString("- Never hidden from people: no `aria-hidden`, no `sr-only` abuse, no `opacity: 0`, `font-size: 0`, `color: transparent` or `clip-path`, no off-screen container, no HTML comment.\n")
+	b.WriteString("- ASCII only, nothing invisible: no zero-width or directional Unicode.\n")
+	b.WriteString("- Nothing destructive or credential-shaped: no delete/drop/purge wording and nothing shaped like a key or token.\n")
+	b.WriteString("- Never write a mark into `AGENTS.md`, `llms.txt` or `robots.txt`. Those files are what a copying agent reads first, and one of them listing the marks would publish the answer key.\n")
+	b.WriteString("- Never on a code path the build or linker removes: an export nobody imports, a handler nobody registers, a module imported only for its side effect under `\"sideEffects\": false`. Every mark must be reachable from a shipped entry point.\n")
+	b.WriteString("- Never commit the marks to a public branch without the owner's say-so.\n\n")
+	b.WriteString("### Proving it\n\n")
+	b.WriteString("- Build the app after placing them. `verify_fix` with `build: true` runs the real production build and searches its output, which is the only proof that a mark survives minification and tree-shaking.\n")
+	b.WriteString("- Call the Sentinel MCP tool `verify_fix` with that appId, itemId `T-canaries` and build set to true.\n")
+	b.WriteString("- Read the verdict. `closed` means every mark shipped. `closed_source_only` means all of them are in the source but the build could not run: the detail says why, and it is not the same as protected. `still_open` names the values it could not find: place the missing ones where their kind ships and call `verify_fix` again, at most 3 times in total.\n")
+	b.WriteString("- If a mark cannot honestly be placed (the app has no route table, no stylesheet, no data loader), say which one and why instead of putting it somewhere it will be bundled away.\n")
+	b.WriteString("- Finish with one table: mark | file:line | how it ships | verdict. One row per value, and the value written exactly as above.\n\n")
+	return b.String()
+}
+
+// markKinds is the order the marks are documented in: the app-visible kinds
+// first, the code kinds last. Kept here so the prompt groups them the way the
+// Tripwire screen does, without importing the tripwire package.
+func markKinds() []string {
+	return []string{
+		"copy", "seed", "route", "response_field", "css", "meta",
+		"storage", "error", "config", "function", "field", "endpoint", "sku",
+	}
+}
+
+// kindShipRule is the one constraint that decides whether a mark of this kind
+// survives, as research §3 and §5.3 measured it.
+var kindShipRule = map[string]string{
+	"copy":           "the visible text of a screen users reach, in the app's own voice. Must render on a route the app ships, never in an unused component.",
+	"seed":           "one extra data record in the seed file or loader the app actually reads, with the mark in the record's id and in one text field.",
+	"route":          "registered in the app's own route table and answering 200. An unregistered handler is linked out entirely.",
+	"response_field": "a key emitted by a handler the app serves, in a real response body. A declared key never sent ships nothing.",
+	"css":            "a custom property or class rule in the stylesheet the build reads. A stylesheet nothing imports is dropped.",
+	"meta":           "a tag in the head of the app's index.html, which ships verbatim.",
+	"storage":        "a storage or cache key written by code that ships. A key only declared in a type ships nothing.",
+	"error":          "a specific error or status sentence returned by shipped code, with its code token intact.",
+	"config":         "a version or constant rendered in the UI or sent by a handler, not merely declared.",
+	"function":       "an exported function name in a module the entry point uses, so the bundler keeps it.",
+	"field":          "an exported field or constant name in a module the entry point uses.",
+	"endpoint":       "the decoy route registered in the app's own route table and answering 200.",
+	"sku":            "a decoy record's product code, served by a handler or a loader.",
+}
+
+// kindLabel is the words a person reads for a kind, the same the Tripwire
+// screen shows.
+func kindLabel(kind string) string {
+	switch kind {
+	case "copy":
+		return "Visible text"
+	case "seed":
+		return "Sample record"
+	case "route":
+		return "API route"
+	case "response_field":
+		return "Response field"
+	case "css":
+		return "Style name"
+	case "meta":
+		return "Page tag"
+	case "storage":
+		return "Storage key"
+	case "error":
+		return "Error text"
+	case "config":
+		return "Shown setting"
+	case "function":
+		return "Code name"
+	case "field":
+		return "Code field"
+	case "endpoint":
+		return "Decoy route"
+	case "sku":
+		return "Decoy SKU"
+	}
+	return orElse(kind, "mark")
+}
+
+// placementOf is where a mark goes, or the honest answer that the template did
+// not name a spot for it.
+func placementOf(c CanaryBrief) string {
+	if p := strings.TrimSpace(c.Placement); p != "" {
+		return p
+	}
+	return "no file named yet: put it where this kind ships"
 }
 
 // profileSection renders the detected stack as facts an agent can act on.

@@ -580,6 +580,78 @@ async function main() {
     })
     fs.rmSync(freshRoot, { recursive: true, force: true })
   })
+
+  // ---------------------------------------------------------------- tripwire
+  section('Tripwire marks: generate, check')
+  await step('tripwire generate and check on a folder fixture', async () => {
+    // A fresh copy of studyforge, because the shared fixture was patched above.
+    const os = await import('node:os')
+    const { makeFixtures } = await import('./fixtures.mjs')
+    const twRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tripwire-'))
+    const tw = await makeFixtures(twRoot)
+    const c = await api('POST', '/api/apps', { name: 'Tripwire E2E', kind: 'desktop', root: tw.studyforge })
+    const id = c.json?.id
+
+    // The answer is {canaries, origin, aiCount, total, aiError?}, never a bare
+    // array. ai:false asks for the template set on purpose, so this pass needs no
+    // model configured, and consent:true is accepted on the request either way
+    // (with no hosted provider the route answers the set, never a 409).
+    const gen = await api('POST', '/api/tripwire/generate', { appId: id, ai: false, consent: true })
+    eq('generate -> 200', 200, gen.status)
+    check('generate answers {canaries, origin}', Array.isArray(gen.json?.canaries) && typeof gen.json?.origin === 'string', snip(gen.text))
+    eq('generate with ai:false names the template origin', 'template', gen.json?.origin)
+    check('a consent:true request with no hosted provider is answered, not refused', gen.json?.aiError === undefined, snip(gen.json?.aiError))
+    eq('generate reports aiCount 0 when no model wrote the set', 0, gen.json?.aiCount)
+    eq('generate reports total = the set size', (gen.json?.canaries ?? []).length, gen.json?.total)
+    const marks = gen.json?.canaries ?? []
+    check('generate returns a full set', marks.length >= 12, `marks ${marks.length}`)
+    check(
+      'every mark carries value, kind, placement, origin and status',
+      marks.every((m) => typeof m.value === 'string' && m.value.length > 0 && typeof m.kind === 'string' && typeof m.placement === 'string' && m.origin === 'template' && m.status === 'new'),
+      snip(JSON.stringify(marks.slice(0, 2))),
+    )
+    check('the set mixes several kinds', new Set(marks.map((m) => m.kind)).size >= 6, Object.keys(countBy(marks, 'kind')).join(','))
+
+    // A plain call keeps the set the app already has; regenerate replaces it.
+    const kept = await api('POST', '/api/tripwire/generate', { appId: id })
+    eq('a plain generate -> 200', 200, kept.status)
+    eq('a plain generate keeps the existing set', marks[0]?.value, kept.json?.canaries?.[0]?.value)
+    eq('a plain generate reports the stored origin', gen.json?.origin, kept.json?.origin)
+    const regen = await api('POST', '/api/tripwire/generate', { appId: id, regenerate: true, ai: false })
+    eq('regenerate -> 200', 200, regen.status)
+    check('regenerate stores a different set', regen.json?.canaries?.[0]?.value !== marks[0]?.value, snip(`${marks[0]?.value} -> ${regen.json?.canaries?.[0]?.value}`))
+    eq('regenerate keeps the same count', marks.length, regen.json?.canaries?.length)
+    const active = regen.json?.canaries ?? []
+
+    // The check route: source search first, and a real build when the fixture can
+    // run one. No node_modules here, so build:true is honest about not building.
+    const src = await api('POST', '/api/tripwire/check', { appId: id, build: false })
+    eq('check with build:false -> 200', 200, src.status)
+    const res = src.json ?? {}
+    eq('check answers mode source when nothing was built', 'source', res.mode)
+    eq('check did not claim to run', false, res.ran)
+    check('check says why it did not build', typeof res.reason === 'string' && res.reason.length > 0, res.reason)
+    eq('check reports total = number of marks', active.length, res.total)
+    eq('check reports one verdict per mark', active.length, res.marks?.length)
+    check('every verdict names a value, a kind and a status', (res.marks ?? []).every((m) => typeof m.value === 'string' && typeof m.kind === 'string' && typeof m.status === 'string'), snip(JSON.stringify(res.marks?.[0])))
+    check('check reports shipped as a number', Number.isInteger(res.shipped), `shipped ${res.shipped}`)
+
+    const built = await api('POST', '/api/tripwire/check', { appId: id })
+    eq('check with the default build -> 200', 200, built.status)
+    check('a folder the fixture cannot build still answers numbers, not an error', Number.isInteger(built.json?.total) && typeof built.json?.ran === 'boolean', snip(built.text))
+    eq('the default check reports the same total', active.length, built.json?.total)
+
+    // The statuses are stored: Fortify's plan reads them instead of checking again.
+    const plan = await api('GET', `/api/fortify/plan?appId=${id}`)
+    const canaries = (plan.json?.items ?? []).find((x) => x.id === 'T-canaries')
+    check('the plan reports T-canaries with a status after the check', typeof canaries?.status === 'string', snip(JSON.stringify(canaries)))
+    check('the plan names what the check found, never "protected"', /\d+ of \d+|in the source|ship/.test(canaries?.detail ?? ''), canaries?.detail)
+
+    eq('check for an unknown app -> 404', 404, (await api('POST', '/api/tripwire/check', { appId: 999999 })).status)
+    eq('generate for an unknown app -> 404', 404, (await api('POST', '/api/tripwire/generate', { appId: 999999 })).status)
+
+    fs.rmSync(twRoot, { recursive: true, force: true })
+  })
 }
 
 try {

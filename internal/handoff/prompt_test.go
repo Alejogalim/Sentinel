@@ -172,3 +172,68 @@ func TestBuildProtectionPromptOmitsTheSpecWhenSentinelGenerates(t *testing.T) {
 		t.Errorf("the prompt does not name the files the patch writes:\n%s", got)
 	}
 }
+
+// TestBuildProtectionPromptCarriesTheMarks is T-canaries: every value appears
+// verbatim, one per line, with its kind and placement, the per-kind shipping
+// rule, the prohibitions, and the verification loop with build:true.
+func TestBuildProtectionPromptCarriesTheMarks(t *testing.T) {
+	cans := []CanaryBrief{
+		{Value: "ledgerAliasV7", Kind: "function", Placement: "src/lib/ledger.ts — the exported helper", Status: "in_source"},
+		{Value: "Every deck is scheduled twice nightly", Kind: "copy", Placement: "src/screens/Stats.tsx — the empty-state paragraph", Status: "missing"},
+		{Value: "--studyforge-rail-v7", Kind: "css", Placement: "src/index.css — a :root custom property", Status: "shipped"},
+	}
+	got := BuildProtectionPrompt(ProtectionInput{
+		AppID: 9, AppName: "Studyforge", Folder: "/work/studyforge",
+		Profile: protect.Profile{Framework: "vite", WebRoot: "public"},
+		Items: []protect.Item{{
+			ID: protect.ItemCanaries, Title: "Plant Tripwire marks", Status: protect.StatusPartial,
+			Detail: "3 of 12 marks ship",
+		}},
+		Settings: protect.Settings{TrapPrefix: "/legacy-export"},
+		Canaries: cans,
+	})
+
+	// Every value, exactly once per form the prompt shows it in.
+	for _, c := range cans {
+		if !strings.Contains(got, c.Value) {
+			t.Errorf("the prompt does not carry mark %q:\n%s", c.Value, got)
+		}
+	}
+	for _, want := range []string{
+		"## Tripwire marks (T-canaries)",
+		"3 values are marks only this app carries",
+		"never paraphrased",
+		// Kind and placement per mark.
+		"`ledgerAliasV7` — Code name; src/lib/ledger.ts",
+		"`Every deck is scheduled twice nightly` — Visible text",
+		"last check: missing",
+		"last check: shipped",
+		// The per-kind shipping rules.
+		"registered in the app's own route table and answering 200",
+		"the stylesheet the build reads",
+		"the visible text of a screen users reach",
+		// Only the automatic kinds are Sentinel's.
+		"Sentinel's own automatic patch writes only the code kinds, the style name and the page tag",
+		// The prohibitions.
+		"Never in a comment", "aria-hidden", "ASCII only", "credential-shaped",
+		"Never write a mark into `AGENTS.md`",
+		// The verification loop.
+		"itemId `T-canaries` and build set to true", "at most 3 times in total",
+		"`closed_source_only`",
+		"mark | file:line | how it ships | verdict",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the prompt does not mention %q:\n%s", want, got)
+		}
+	}
+	// The marks travel only when they were asked for.
+	without := BuildProtectionPrompt(ProtectionInput{
+		AppID: 9, AppName: "Studyforge", Folder: "/work/studyforge",
+		Profile:  protect.Profile{Framework: "vite"},
+		Items:    []protect.Item{{ID: protect.ItemHonest, Title: "Tell agents the rules", Status: protect.StatusMissing}},
+		Settings: protect.Settings{TrapPrefix: "/legacy-export"},
+	})
+	if strings.Contains(without, "Tripwire marks") || strings.Contains(without, cans[0].Value) {
+		t.Errorf("a prompt without T-canaries carries the marks:\n%s", without)
+	}
+}

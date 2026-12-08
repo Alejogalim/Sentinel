@@ -162,7 +162,12 @@ POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | f
                                          exactly one of findingId / findingIds[] / all:true / protectionIds[] (400 otherwise);
                                          protectionIds hands Fortify's protections over instead of findings: the prompt carries the profile,
                                          each item's files and state, and the full middleware spec for an agent_only M-trap. An id not in the
-                                         plan is a 404. many findings = one report, most
+                                         plan is a 404. When T-canaries is among the ids the prompt also carries a Tripwire marks section:
+                                         every stored value verbatim (one per line), its kind, its placement, the per-kind shipping rule,
+                                         the prohibitions, "values must appear exactly, never paraphrased", and the loop
+                                         verify_fix {itemId:"T-canaries", build:true} in at most 3 rounds ending in a
+                                         mark | file:line | how it ships | verdict table. Only the automatic kinds can be written by
+                                         Sentinel; the agent places the rest. many findings = one report, most
                                          severe first, fixed one by one with verify_fix after each, on branch sentinel/agent-<appId>-<UTC time>
                                          Fix with agent: opens a terminal in the app's folder and starts the chosen coding agent
                                          with a report of the finding and the Sentinel MCP server (`sentinel-vantage mcp --write <folder>`).
@@ -194,9 +199,32 @@ GET    /api/maze/stats?appId=             -> { decoyHits, agentRequests, humanRe
                                              three are kept for compatibility: agentRequests and humanRequests
                                              count sessions; the four added fields are additive
 GET    /api/tripwire/canaries?appId=      -> [ canary ]
-POST   /api/tripwire/generate { appId, regenerate? } -> [ canary ]  (a plain call keeps an app's
-                                             existing active set; {regenerate:true} retires it and
-                                             stores a new one - retired marks stay decodable)
+POST   /api/tripwire/generate { appId, regenerate?, ai? (default true), consent? }
+                                          -> { canaries:[canary], origin:"ai"|"template", aiCount, total, aiError? }
+                                             (BREAKING: was a bare array. A plain call keeps an app's
+                                             existing active set and answers it; {regenerate:true} retires
+                                             that set and stores a new one - retired marks stay decodable.
+                                             With ai:true and a provider configured (the same settings row
+                                             Dragnet's triage and Maze's draft use) the set is proposed from
+                                             a bounded sample of the app; no provider, or a model that
+                                             fails, falls back to the template set and aiError says why.
+                                             The route never fails because of the model. A hosted provider runs
+                                             only with consent:true in this request AND the install's consentPreview
+                                             setting, exactly as Dragnet, Lineup and Carbon gate a cloud call; a local
+                                             model needs neither, and a refused cloud call is still a 200 carrying the
+                                             template set with aiError="cloud AI needs consent in Settings; this set
+                                             came from templates". aiCount is how many marks the model wrote and
+                                             total the set size, so the screen can say "N of M written by AI" rather
+                                             than claim the whole set; origin is "ai" as soon as one mark is.)
+POST   /api/tripwire/check { appId, build? (default true) } -> CheckResult
+                                             A source search always runs; build:true and a folder runs the
+                                             project's own production build on a throwaway copy (Go servers
+                                             are compiled and grepped). A URL-only app is fetched live.
+                                             CheckResult = { mode:"build"|"live"|"source", ran, reason, command,
+                                             marks:[{value,kind,status,where}], shipped, total }; status is
+                                             new | in_source | shipped | live | missing. The per-mark statuses
+                                             are persisted, so Fortify's plan and the MCP verdict read them
+                                             instead of building again. Budget: 2 min generate, 8 min check.
 POST   /api/tripwire/patch/preview { appId } -> { diff, files, hash }  (409: app has no folder)
 POST   /api/tripwire/patch/apply { appId, branch?, diffHash } -> { applied, path, branch?, from? }
                                              (409: no folder, already planted, or diffHash no longer
@@ -211,7 +239,10 @@ GET    /api/fortify/plan?appId=          -> { profile, items[], trap, settings:{
                                          Fortify's app-specific protections. NOT findings: never in the report, never in Exposure,
                                          never counted in "Fix N automatically". items is always T-canaries, M-honest, M-trap in that order,
                                          each with {id,title,why,status,detail,files[],autofix}; status is missing | applied | partial | present |
-                                         not_applicable | agent_only. The trap prefix is generated once and stored, so it never moves.
+                                         not_applicable | agent_only. T-canaries' status comes from the statuses the last
+                                         Tripwire check stored (a plan never builds): applied when every mark shipped or is
+                                         live, partial when some are in source or shipped, missing when none are. The trap prefix
+                                         is generated once and stored, so it never moves.
 PUT    /api/fortify/settings { appId, canonicalUrl, contact, license } -> same as plan
                                          400 when canonicalUrl is not empty or http(s) <= 200, contact is not empty or printable
                                          ASCII <= 120, or license is not empty or printable ASCII <= 200 (each is written verbatim into
@@ -239,16 +270,26 @@ DELETE /api/license                      -> same, Free
 // app = { id, name, kind:"web|desktop", root?, url?, license?, contact?, created }
 //   license and contact are what Maze's honest files tell agents: the terms of use
 //   and who to ask for permission. Empty falls back to a labelled placeholder.
-// canary = { value, kind:"function|field|endpoint|sku", where, created }
-//   value is shaped like the app's own naming (a function name, a field, a route, a SKU code); where is the
-//   file or route the patch plants it in. Canaries live only in SQLite, never in a committed file.
+// canary = { value, kind, where, created, placement, origin:"ai"|"template", status, checked? }
+//   kind is one of copy | seed | route | response_field | css | meta | storage | error | config |
+//   function | field | endpoint | sku. value is shaped like the app's own text, data or code; where is the bare
+//   file the patch edits (or the wire, for a URL app); placement is the sentence a person reads, naming the
+//   file and the spot inside it. status is what the last check found: new | in_source | shipped | live |
+//   missing. Only the automatic kinds (function, field, endpoint, sku, css, meta) can be written by Sentinel;
+//   the rest are values an agent places, which is why the agent handoff prompt prints them. Canaries live only
+//   in SQLite, never in a committed file.
 // report = { target, kind:"url|folder", exposure (null = not measured; lower is better), score, structural, findings[], scannedAt, files, bytes, duration, notes? }
 ```
 
 ```go
-// internal/tripwire — canaries, the source patch that plants them, and the decoder
-type Canary struct{ Value, Kind, Where string; Created time.Time }
-func Generate(app store.App, n int) []Canary                      // shaped from the app's own naming
+// internal/tripwire — marks, the source patch that plants them, the check and the decoder
+type Canary struct{ Value, Kind, Where string; Created time.Time; Placement, Origin, Status string; Checked *time.Time }
+type CheckResult struct{ Mode string; Ran bool; Reason, Command string; Marks []MarkCheck; Shipped, Total int }
+func Generate(app store.App, n int) []Canary                      // template path, shaped from the app's own naming
+func Propose(ctx, client ai.Client, app store.App, n int) ([]Canary, error)  // AI path; nil client or an error falls back to Generate
+func Check(ctx, app store.App, cans []Canary, build bool, httpc *http.Client) (CheckResult, error)
+func SaveCheck(ctx, st *store.Store, appID int64, res CheckResult) error      // per-mark status + checked
+func AutoKinds() []string                                         // the kinds the deterministic patch places
 func List(ctx, st *store.Store, appID int64) ([]Canary, error)    // what Witness and Maze take
 func Preview(app store.App, cans []Canary) (Patch, error)          // reviewable diff, writes nothing
 func Apply(app store.App, cans []Canary) (Patch, error)            // writes it; 409 when already planted

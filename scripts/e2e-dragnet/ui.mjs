@@ -26,6 +26,10 @@ const TOAST_MS = 30000 // fix-all and agent-driven toasts follow real work, not 
 // route is here for a core that predates Fortify: the panel then renders nothing,
 // and step 11 is what fails loudly if that core is the one under test.
 const NOT_FOUND_OK = new Set(['/api/dragnet/report', '/api/dragnet/history', '/api/fortify/plan', '/favicon.ico'])
+// A core whose /api/tripwire/check route has not landed answers 404 there. Tripwire
+// disables the button with a reason on that answer, so the request is tolerated and
+// step 12 fails loudly instead of the whole run tripping on the network log.
+const CHECK_ROUTE = '/api/tripwire/check'
 
 const ids = {} // app name -> id
 const pageErrors = []
@@ -171,6 +175,7 @@ page.on('console', (m) => {
   // Chromium logs every failed subresource as a console error; only the whitelisted ones are dropped.
   if (url && /Failed to load resource/.test(text)) {
     if (status === 404 && NOT_FOUND_OK.has(url.pathname)) return
+    if (status === 404 && url.pathname === CHECK_ROUTE) return
     if (url.pathname === '/api/apps' && allowRejections.statuses.has(status)) return
   }
   consoleErrors.push(text)
@@ -181,6 +186,10 @@ page.on('response', (r) => {
   const u = new URL(r.url())
   const method = r.request().method()
   if (status === 404 && method === 'GET' && NOT_FOUND_OK.has(u.pathname)) return
+  if (status === 404 && method === 'POST' && u.pathname === CHECK_ROUTE) {
+    expectedRejections.push(`${status} ${method} ${u.pathname} (no check route in this core)`)
+    return
+  }
   if (allowRejections.on && method === 'POST' && u.pathname === '/api/apps' && status < 500) {
     expectedRejections.push(`${status} ${method} ${u.pathname}`)
     allowRejections.statuses.add(status)
@@ -815,8 +824,108 @@ await step('11. Protections: three rows, honest-file preview, apply on a branch'
   await shot('11-protections')
 })
 
-// ---------------------------------------------------------------- 12. Final: errors and requests
-section('12. Final: page errors, console errors, failed or error requests')
+// ---------------------------------------------------------------- 12. Tripwire: three steps on a folder app
+await step('12. Tripwire: generate, marks by kind, apply on a branch, check', async () => {
+  await pickApp('StudyForge')
+  await goScreen('Tripwire')
+  const steps = page.getByRole('region', { name: /Make marks|Your marks|Put them in your app/ })
+  check('Tripwire paints its three steps', (await until(async () => (await steps.count()) === 3, 20000)), `regions=${await steps.count()}`)
+  // The shell owns the app picker: the screen itself must not offer a second one.
+  const appCombos = page.getByRole('combobox', { name: /^App/ })
+  check('only the shell has an app picker', (await appCombos.count()) === 1, `comboboxes=${await appCombos.count()}`)
+  check('the app picker sits outside the step cards', (await page.getByRole('region', { name: /Make marks/ }).getByRole('combobox').count()) === 0)
+  check('Tripwire has no h1 of its own', (await page.locator('main h1').count()) === 1)
+
+  const genBtn = page.getByRole('button', { name: /^(Generate marks|Regenerate)$/ })
+  check('step 1 offers a generate action', await visible(genBtn))
+  // Fortify's plan already touched this app's marks, so the button may read
+  // "Regenerate": that path asks first, and the confirm has to be answered or
+  // the modal blocks every later click.
+  if ((await genBtn.innerText()).trim() === 'Regenerate') {
+    await genBtn.click()
+    const confirm = page.getByRole('dialog', { name: /Replace these marks\?/ })
+    check('regenerate asks before replacing the set', !!(await until(() => visible(confirm), 10000)))
+    await confirm.getByRole('button', { name: 'Regenerate', exact: true }).click()
+    await confirm.waitFor({ state: 'hidden' })
+  } else {
+    await genBtn.click()
+  }
+  // Only body rows carry a mark; the kind header rows hold the label alone.
+  const rows = page.locator('main table tbody[data-kind] tr').filter({ has: page.locator('code') })
+  const listed = await until(async () => (await rows.count()) >= 8, 60000)
+  check('generate lists at least 8 marks', !!listed, `rows=${await rows.count()}`)
+  const kinds = new Set(
+    await page.locator('main table tbody[data-kind]').evaluateAll((els) => els.map((e) => e.getAttribute('data-kind'))),
+  )
+  const FRIENDLY = ['Visible text', 'Sample record', 'API route', 'Response field', 'Style name', 'Page tag', 'Storage key', 'Error text', 'Shown setting', 'Code name', 'Code field', 'Decoy route', 'Decoy SKU']
+  const groupText = await page.locator('main table th[scope=colgroup]').allInnerTexts()
+  check('kinds are grouped under friendly labels', groupText.length >= 4 && groupText.every((t) => FRIENDLY.some((f) => t.includes(f))), groupText.join(' | '))
+  check('marks cover more than one kind', kinds.size >= 4, [...kinds].join(','))
+  check('origin line says how the set was made', await seeText(/written by AI from your app|Made by AI from your app|Made from templates/, 10000))
+  check('every mark row carries a status chip with text', (await rows.allInnerTexts()).every((t) => /New|In source|Ships|Live|Missing/.test(t)))
+  await shot('12-tripwire-marks')
+
+  // Apply automatically: a dialog with the real diff, then a branch of its own.
+  const gitTry = (...args) => {
+    try {
+      return git(ctx.fixtures.studyforge, ...args)
+    } catch (e) {
+      return `(git failed: ${String(e?.message ?? e).split('\n')[0]})`
+    }
+  }
+  const prevBranch = gitTry('rev-parse', '--abbrev-ref', 'HEAD')
+  await page.getByRole('button', { name: 'Apply automatically', exact: true }).click()
+  const dlg = page.getByRole('dialog')
+  await dlg.waitFor({ state: 'visible' })
+  check('apply dialog is titled', (await until(async () => /Apply marks automatically/.test(await dlg.innerText()), 15000)), (await dlg.innerText()).slice(0, 120))
+  check('apply dialog shows a diff', (await until(async () => /Proposed patch/.test(await dlg.innerText()), 20000)), (await dlg.innerText()).slice(0, 200))
+  await dlg.getByRole('button', { name: 'Apply on a branch', exact: true }).click()
+  check('apply closes the dialog', !!(await until(async () => !(await visible(dlg)), 60000)))
+  // Apply commits on a branch of its own and puts you back where you were, so
+  // HEAD is expected to be unchanged: the new branch is the one the screen names.
+  check('apply leaves the working tree on its original branch', gitTry('rev-parse', '--abbrev-ref', 'HEAD') === prevBranch, `now=${gitTry('rev-parse', '--abbrev-ref', 'HEAD')}`)
+  const branchLine = await until(async () => {
+    const m = /Patch committed on branch (\S+)/.exec(await page.locator('main').innerText())
+    return m ? m[1].replace(/\.$/, '') : false
+  }, 20000)
+  check('screen names the branch it wrote', !!branchLine, String(branchLine || 'no branch line'))
+  check('that branch is a tripwire branch, not the one you were on', !!branchLine && /^sentinel\/(fix-)?tripwire/.test(branchLine) && branchLine !== prevBranch, `before=${prevBranch} branch=${branchLine}`)
+  check('git has the branch the screen named', !!branchLine && gitTry('branch', '--list', branchLine).includes(branchLine), gitTry('branch', '--list', 'sentinel/*'))
+  check('a branch is not checked out, so the screen says to merge before Check', await seeText(/Merge or check out/, 5000))
+
+  // Check: a build or a live fetch reads the marks back out.
+  const chk = page.getByRole('button', { name: /^(Check|Building your app…)$/ })
+  check('step 3 offers Check', await visible(chk))
+  const checkResp = page
+    .waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/tripwire/check', { timeout: 180000 })
+    .catch((e) => e)
+  await chk.click()
+  const resp = await checkResp
+  check('check request answered', !(resp instanceof Error) && resp.status() < 300, resp instanceof Error ? resp.message.split('\n')[0] : `status=${resp.status()}`)
+  const summary = await until(async () => {
+    const text = await page.locator('main').innerText()
+    const m = /(\d+) of (\d+) marks? ships?/.exec(text)
+    if (m) return m[0]
+    // A fixture with no node_modules cannot be built, and a core without the route
+    // cannot measure at all: either way the screen must say why, with no number.
+    if (/No number to show:|The check could not run/.test(text)) return 'unbuilt (reason shown)'
+    if (/no check route yet/.test(text)) return 'check route missing from this core'
+    return false
+  }, 120000)
+  check('check lands either a real count or the reason it could not measure', !!summary, summary || 'no summary and no reason')
+  check('per-mark status chips after the check', (await rows.allInnerTexts()).some((t) => /Ships|Live|In source|Missing/.test(t)))
+  await shot('12-tripwire-check')
+
+  // Decode lives in a collapsed section: closed until asked for.
+  const decodeToggle = page.getByRole('button', { name: /Check a suspected copy/ })
+  check('decode sits in a collapsed section', (await decodeToggle.getAttribute('aria-expanded')) === 'false')
+  await decodeToggle.click()
+  check('decode opens on request', (await decodeToggle.getAttribute('aria-expanded')) === 'true' || (await until(async () => (await decodeToggle.getAttribute('aria-expanded')) === 'true')))
+  check('decode offers its textarea', await visible(page.getByLabel('Captured response')))
+})
+
+// ---------------------------------------------------------------- 13. Final: errors and requests
+section('13. Final: page errors, console errors, failed or error requests')
 check('no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 check('no console errors (whitelisted 404s and expected rejections excluded)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
 check('no failed or 4xx/5xx requests (whitelisted ones excluded)', badRequests.length === 0, badRequests.slice(0, 5).join(' | '))

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -58,7 +59,7 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 		},
 		{
 			Name:        "verify_fix",
-			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, a search of the folder for the marks for T-canaries, and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). With build:true a Dragnet item's production build runs the project's own build script on a scratch copy: that is project code, so it needs --write, and it runs inside bwrap without network when bwrap is installed, otherwise unsandboxed. Its output is searched for the finding and for sourcemaps; without build:true the verdict is closed_source_only. A secret closes as closed_pending_rotation until a person records the rotation in Sentinel; MCP cannot record it. Records the verdict. An item still open after two checks is needs_human.",
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, for T-canaries a Tripwire check of the source and, with build:true, of the real build output (closed only when every mark ships, closed_source_only when they are all in source but nothing was built), and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). With build:true a Dragnet item's production build runs the project's own build script on a scratch copy: that is project code, so it needs --write, and it runs inside bwrap without network when bwrap is installed, otherwise unsandboxed. Its output is searched for the finding and for sourcemaps; without build:true the verdict is closed_source_only. A secret closes as closed_pending_rotation until a person records the rotation in Sentinel; MCP cannot record it. Records the verdict. An item still open after two checks is needs_human.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1},"build":{"type":"boolean"}}`, []string{"appId", "itemId"}),
 			Call:        e.toolVerifyFix,
 		},
@@ -72,7 +73,7 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 			// Write is set because the call stores the app's canary set when it has none.
 			Name:        "plant_canaries",
 			Write:       true,
-			Description: "Preview planting Tripwire canaries in the app's source (item T-canaries). Keeps the app's canary set if it has one, else makes one, then answers the diff, the diffHash and a self-check that finds every mark on a scratch copy. Changes no file: apply_fix with the diffHash writes it.",
+			Description: "Preview planting Tripwire marks in the app's source (item T-canaries). Keeps the app's mark set if it has one, else proposes one from the app (AI when a provider is configured, templates otherwise) and stores it, then answers the diff, the diffHash and a self-check that finds every mark on a scratch copy. Changes no file: apply_fix with the diffHash writes it.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
 			Call:        e.toolPlantCanaries,
 		},
@@ -217,12 +218,31 @@ func (e *mcpEnv) toolPlantCanaries(ctx context.Context, args json.RawMessage) (o
 	if strings.TrimSpace(app.Root) == "" {
 		return nil, &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to plant canaries in"}
 	}
-	if err := e.call(ctx, http.MethodPost, "/api/tripwire/generate", map[string]any{"appId": app.ID}, nil); err != nil {
+	// Generate answers {canaries, origin, aiError?}; a plain call keeps the set the
+	// app already holds, so this is the place a first plant invents one.
+	var gen struct {
+		Canaries []tripwire.Canary `json:"canaries"`
+		Origin   string            `json:"origin"`
+		AICount  int               `json:"aiCount"`
+		Total    int               `json:"total"`
+		AIError  string            `json:"aiError"`
+	}
+	if err := e.call(ctx, http.MethodPost, "/api/tripwire/generate", map[string]any{"appId": app.ID}, &gen); err != nil {
 		return nil, err
 	}
 	out, hash, err = e.preview(ctx, app, itemCanaries, "")
 	if err != nil {
 		return nil, err
+	}
+	// The caller sees which set it got, how much of it a model wrote, and when the
+	// model was unusable, why: the origin decides whether the values read like this
+	// app or like the templates.
+	if m, ok := out.(map[string]any); ok {
+		m["origin"] = gen.Origin
+		m["aiCount"] = gen.AICount
+		if gen.AIError != "" {
+			m["aiError"] = gen.AIError
+		}
 	}
 	return out, nil
 }
@@ -357,7 +377,7 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 	case a.ItemID == itemHardenBuild:
 		verdict, detail, err = e.verifyHarden(ctx, app)
 	case a.ItemID == itemCanaries:
-		verdict, detail, err = e.verifyCanaries(ctx, app)
+		verdict, detail, err = e.verifyCanaries(ctx, app, a.Build)
 	case a.ItemID == itemPerimeter:
 		verdict, detail, err = verifyPerimeter(app, a.Upstream)
 	case a.ItemID == itemHonest, a.ItemID == itemTrap:
@@ -816,7 +836,20 @@ func (e *mcpEnv) resolveCanaries(ctx context.Context, app store.App) (resolvedIt
 			if err != nil {
 				return nil, err
 			}
-			values := tripwire.Values(cans)
+			// The deterministic patch plants the automatic kinds only: a copy
+			// mark, a seed record or a storage key has to land inside a screen or
+			// a loader, which is the agent's job. The self-check therefore proves
+			// what the patch can prove, and says how many marks are left to place.
+			auto := map[string]bool{}
+			for _, k := range tripwire.AutoKinds() {
+				auto[k] = true
+			}
+			var planted []string
+			for _, c := range cans {
+				if auto[c.Kind] {
+					planted = append(planted, c.Value)
+				}
+			}
 			dir, cleanup, err := dragnet.CopyTree(app.Root)
 			if err != nil {
 				return nil, err
@@ -827,15 +860,16 @@ func (e *mcpEnv) resolveCanaries(ctx context.Context, app store.App) (resolvedIt
 			if _, err := tripwire.Apply(scratch, cans); err != nil {
 				return nil, err
 			}
-			dec, err := tripwire.DecodePath(dir, values, "")
+			dec, err := tripwire.DecodePath(dir, planted, "")
 			if err != nil {
 				return nil, err
 			}
-			hits := distinctHits(dec.Hits, values)
+			hits := distinctHits(dec.Hits, planted)
 			return map[string]any{
-				"closed":       len(values) > 0 && hits == len(values),
+				"closed":       len(planted) > 0 && hits == len(planted),
 				"marksDecoded": hits,
-				"marks":        len(values),
+				"marks":        len(planted),
+				"agentPlaced":  len(cans) - len(planted),
 			}, nil
 		},
 		Apply: func(ctx context.Context, branch bool) (string, string, error) {
@@ -1108,7 +1142,11 @@ func (e *mcpEnv) verifyProtection(ctx context.Context, app store.App, itemID str
 	if err != nil {
 		return "", "", err
 	}
-	verdict, detail := protect.Verify(papp, settings, itemID, e.protectPublic())
+	cans, err := tripwire.List(ctx, e.st, app.ID)
+	if err != nil {
+		return "", "", err
+	}
+	verdict, detail := protect.Verify(papp, settings, itemID, cans, e.protectPublic())
 	return verdict, detail, nil
 }
 
@@ -1161,29 +1199,162 @@ func (e *mcpEnv) verifyHarden(ctx context.Context, app store.App) (string, strin
 	return "still_open", "the root's Vite config still ships source maps or keeps console and debugger", nil
 }
 
-// verifyCanaries searches the folder for every planted mark. A folder where the
-// marks are not all found is still_open; with no marks at all nothing is planted.
-func (e *mcpEnv) verifyCanaries(ctx context.Context, app store.App) (string, string, error) {
-	if strings.TrimSpace(app.Root) == "" {
-		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there are no source files to search"}
+// verifyCanaries answers whether the marks actually ship, through Tripwire's own
+// check so the MCP verdict and the Tripwire screen's cannot disagree.
+//
+// The contract's three outcomes: closed only when every mark is shipped (a build
+// found it) or live (a URL served it); closed_source_only when every mark is in
+// the source but the build could not run, with the reason; still_open naming the
+// values that were not found at all. A mark that is merely in source is not
+// protected — a bundler that drops it drops the evidence with it.
+func (e *mcpEnv) verifyCanaries(ctx context.Context, app store.App, build bool) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" && strings.TrimSpace(app.URL) == "" {
+		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder and no address, so there is nothing to check"}
 	}
 	cans, err := tripwire.List(ctx, e.st, app.ID)
 	if err != nil {
 		return "", "", err
 	}
-	values := tripwire.Values(cans)
-	if len(values) == 0 {
+	if len(cans) == 0 {
 		return "still_open", "no canaries are planted: run plant_canaries first", nil
 	}
-	dec, err := tripwire.DecodePath(app.Root, values, "")
+	// A build is project code and needs a throwaway copy, so it only runs when the
+	// caller asked and the folder is writable; without it the check still answers,
+	// from source, and says so.
+	runBuild := build && strings.TrimSpace(app.Root) != ""
+	note := ""
+	if runBuild && !e.writable(app.Root) {
+		runBuild = false
+		note = "the build was not run because this folder is not under a --write root; "
+	}
+	res, err := tripwire.Check(ctx, app, cans, runBuild, nil)
 	if err != nil {
 		return "", "", err
 	}
-	hits := distinctHits(dec.Hits, values)
-	if hits == len(values) {
-		return "closed", fmt.Sprintf("the folder holds all %d planted marks", len(values)), nil
+	if err := tripwire.SaveCheck(ctx, e.st, app.ID, res); err != nil {
+		return "", "", err
 	}
-	return "still_open", fmt.Sprintf("the folder holds %d of %d planted marks", hits, len(values)), nil
+	return canaryVerdict(res, note)
+}
+
+// canaryVerdict turns one check into the ledger's verdict vocabulary.
+//
+// closed needs the check to have actually measured something (a build or a live
+// fetch, res.Ran) and every mark to be shipped or live. A source search alone
+// proves where a mark is written, not that it survives the bundler, so it can
+// close at most closed_source_only, and only with the real reason no build ran.
+// A check that could not look at all is cannot_verify, never a claim. The values
+// that are open are named, because "still open" without them is not actionable.
+func canaryVerdict(res tripwire.CheckResult, note string) (string, string, error) {
+	if res.Total == 0 {
+		return "still_open", "no marks are planted for this app: run plant_canaries first", nil
+	}
+	// A check that filled no mark at all never looked: a site that could not be
+	// read returns before it examines anything, while a source search always
+	// reports every mark it was given.
+	if len(res.Marks) == 0 {
+		return "cannot_verify", "the check could not look: " + orDash(strings.TrimSpace(res.Reason)), nil
+	}
+	var shipped, inSource, missing []string
+	for _, m := range res.Marks {
+		switch m.Status {
+		case tripwire.StatusShipped, tripwire.StatusLive:
+			shipped = append(shipped, m.Value)
+		case tripwire.StatusInSource:
+			inSource = append(inSource, m.Value)
+		default:
+			missing = append(missing, m.Value)
+		}
+	}
+	// The caller's note wins over the check's own sentence: when the build was
+	// suppressed for a reason the check cannot know (no --write root, no consent),
+	// Check reports "not requested", which would blame the caller for our refusal.
+	reason := strings.TrimSpace(note)
+	if reason == "" {
+		reason = strings.TrimSpace(res.Reason)
+	}
+
+	switch {
+	case len(missing) == 0 && len(inSource) == 0:
+		if !res.Ran {
+			// Statuses say "shipped" but nothing measured it: that cannot be
+			// closed on, and the reason is what makes the verdict actionable.
+			return "cannot_verify", "the marks read as shipped but no build or fetch ran: " + orDash(reason), nil
+		}
+		return "closed", fmt.Sprintf("all %d marks ship: %s", res.Total, shipList(res, shipped)), nil
+
+	case len(missing) == 0:
+		if res.Ran {
+			// The build ran and these marks did not reach its output. They are
+			// written in source that the bundler drops, which is fixable.
+			detail := fmt.Sprintf("%d of %d marks are built but not in the output — move them to code that ships: %s",
+				len(inSource), res.Total, joinNames(inSource))
+			if reason != "" {
+				detail += "; " + reason
+			}
+			return "still_open", detail, nil
+		}
+		// Every mark is in the source and no build or fetch ran: the honest answer
+		// is the source-only close, with the reason the build did not happen.
+		if reason == "" {
+			reason = "no build or fetch was run, so shipping is unproven"
+		}
+		return "closed_source_only", fmt.Sprintf("all %d marks are in the source, but shipping was not verified: %s", res.Total, reason), nil
+
+	case len(shipped) == 0 && len(inSource) == 0:
+		// Every mark is absent from a source search that did run: nothing is
+		// planted, which is open, not unverifiable (a check that could not look
+		// returned no marks at all, above).
+		detail := fmt.Sprintf("none of the %d marks are in the source: %s", res.Total, joinNames(missing))
+		if reason != "" {
+			detail += "; " + reason
+		}
+		return "still_open", detail, nil
+	}
+
+	detail := fmt.Sprintf("%d of %d marks are not in the source", len(missing), res.Total)
+	if len(missing) > 0 {
+		detail += ": " + joinNames(missing)
+	}
+	if len(inSource) > 0 {
+		detail += fmt.Sprintf("; %d more are only in source and may not survive a build: %s", len(inSource), joinNames(inSource))
+	}
+	if reason != "" {
+		detail += "; " + reason
+	}
+	return "still_open", detail, nil
+}
+
+// orDash is a reason, or a placeholder when none was recorded: an empty sentence
+// after a colon reads as a bug.
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "no reason was recorded"
+	}
+	return s
+}
+
+// joinNames lists at most eight values, so a detail stays readable while still
+// naming what to go and fix.
+func joinNames(xs []string) string {
+	sorted := append([]string(nil), xs...)
+	sort.Strings(sorted)
+	if len(sorted) <= 8 {
+		return strings.Join(sorted, ", ")
+	}
+	return strings.Join(sorted[:8], ", ") + fmt.Sprintf(" and %d more", len(sorted)-8)
+}
+
+// shipList says where the marks were found, so "closed" is not a claim without a
+// source: a build and a live fetch are different evidence.
+func shipList(res tripwire.CheckResult, live []string) string {
+	switch res.Mode {
+	case "build":
+		return fmt.Sprintf("%d found in the built output", len(live))
+	case "live":
+		return fmt.Sprintf("%d found in what the app serves live", len(live))
+	}
+	return fmt.Sprintf("%d found", len(live))
 }
 
 // state says where one item stands, from its ledger rows: needs_human when it

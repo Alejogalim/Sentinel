@@ -20,6 +20,14 @@ func atomHash(text string) string {
 	return hex.EncodeToString(sum[:])[:32]
 }
 
+// AtomFor is the atom of a value a caller wants to find in a build later, the
+// way a Tripwire mark is looked for. It is the exported form of atomHash: the
+// scan side hashes what it found, and this hashes what a caller planted, so the
+// two agree without either repeating the hash construction.
+func AtomFor(text string) Atom {
+	return Atom{Kind: "canary", Hash: atomHash(text)}
+}
+
 // secretAtom is the atom of a secret value.
 func secretAtom(value string) Atom {
 	return Atom{Kind: "secret", Hash: atomHash(value)}

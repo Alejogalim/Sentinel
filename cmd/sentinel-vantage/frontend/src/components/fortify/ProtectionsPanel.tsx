@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import {
   api,
@@ -14,8 +14,8 @@ import {
   type TrapPublish,
 } from '../../lib/api'
 import { cn } from '../../lib/utils'
-import { AgentPicker } from '../dragnet/AgentPicker'
 import type { AgentChoice } from '../dragnet/NextStep'
+import { AgentLaunchButton } from '../AgentLaunchButton'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { ProtectionPreviewDialog } from './ProtectionPreviewDialog'
@@ -155,9 +155,6 @@ export function ProtectionsPanel({
   const [saving, setSaving] = useState(false)
   const seeded = useRef(false)
 
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const pickerWrap = useRef<HTMLDivElement>(null)
-  const pickerChevron = useRef<HTMLButtonElement>(null)
   const launching = useRef(false)
 
   const seq = useRef(0)
@@ -199,16 +196,6 @@ export function ProtectionsPanel({
       seq.current++
     }
   }, [enabled, load])
-
-  // An outside press closes the agent picker, as the split button in NextStep does.
-  useEffect(() => {
-    if (!pickerOpen) return
-    function outside(e: MouseEvent) {
-      if (!pickerWrap.current?.contains(e.target as Node)) setPickerOpen(false)
-    }
-    document.addEventListener('mousedown', outside)
-    return () => document.removeEventListener('mousedown', outside)
-  }, [pickerOpen])
 
   const items = plan?.items ?? []
   const trap = plan?.trap ?? null
@@ -504,27 +491,13 @@ export function ProtectionsPanel({
                     ? 'Applying…'
                     : `Apply selected${applicable.length > 0 ? ` (${applicable.length})` : ''}`}
                 </Button>
-                <AgentHandoff
+                <AgentLaunchButton
                   agents={agents}
                   choice={choice}
-                  open={pickerOpen}
-                  wrapRef={pickerWrap}
-                  chevronRef={pickerChevron}
                   disabled={handoff.length === 0}
-                  onToggle={() => setPickerOpen((o) => !o)}
-                  onLaunch={(c) => {
-                    setPickerOpen(false)
-                    void launchAgent(c)
-                  }}
-                  onSave={(c) => {
-                    setPickerOpen(false)
-                    onChoice(c)
-                    window.requestAnimationFrame(() => pickerChevron.current?.focus())
-                  }}
-                  onEscape={() => {
-                    setPickerOpen(false)
-                    window.requestAnimationFrame(() => pickerChevron.current?.focus())
-                  }}
+                  onChoice={onChoice}
+                  onLaunch={(c) => void launchAgent(c)}
+                  pickerLabel="Change the agent and model for protections"
                 />
               </div>
             </div>
@@ -654,87 +627,6 @@ function TrapBlock({
             Only you can do this: Sentinel lints and signs the content it writes into your app.
           </p>
         </div>
-      )}
-    </div>
-  )
-}
-
-/** Hand-to-agent as a button with a chevron: the remembered choice, or the picker. */
-function AgentHandoff({
-  agents,
-  choice,
-  open,
-  wrapRef,
-  chevronRef,
-  disabled,
-  onToggle,
-  onLaunch,
-  onSave,
-  onEscape,
-}: {
-  agents: AgentsResponse | null
-  choice: AgentChoice | null
-  open: boolean
-  wrapRef: RefObject<HTMLDivElement | null>
-  chevronRef: RefObject<HTMLButtonElement | null>
-  disabled: boolean
-  onToggle: () => void
-  onLaunch: (c: AgentChoice) => void
-  onSave: (c: AgentChoice) => void
-  onEscape: () => void
-}) {
-  if (!agents) {
-    return (
-      <Button type="button" variant="secondary" disabled>
-        Agent launcher not available: restart Sentinel
-      </Button>
-    )
-  }
-
-  const noTerminal = !agents.terminal.found
-  const agentName = choice ? (agents.agents.find((a) => a.id === choice.agent)?.name ?? choice.agent) : ''
-  const chosenText = choice ? (choice.model ? `${agentName} · ${choice.model}` : agentName) : 'choose agent'
-
-  return (
-    <div className="flex flex-col items-end gap-1">
-      <div ref={wrapRef} className="relative inline-flex">
-        <Button
-          type="button"
-          variant="secondary"
-          disabled={disabled || noTerminal}
-          onClick={() => (choice ? onLaunch(choice) : onToggle())}
-        >
-          Hand to agent
-          <span className="font-mono text-[11px] font-normal opacity-70">{chosenText}</span>
-        </Button>
-        <Button
-          ref={chevronRef}
-          type="button"
-          variant="secondary"
-          className="w-9 border-l-0 px-0"
-          aria-label="Change the agent and model for protections"
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          disabled={noTerminal}
-          onClick={onToggle}
-        >
-          <ChevronDown className="size-4" strokeWidth={1.5} aria-hidden />
-        </Button>
-        {open && (
-          <div className="absolute right-0 top-full z-40 mt-2">
-            <AgentPicker
-              agents={agents}
-              choice={choice}
-              canLaunch={!noTerminal}
-              onUse={onLaunch}
-              onSave={onSave}
-              onEscape={onEscape}
-            />
-          </div>
-        )}
-      </div>
-      {noTerminal && (
-        <p className="text-[11px] text-ash">No terminal found. Set SENTINEL_TERMINAL, then try again.</p>
       )}
     </div>
   )

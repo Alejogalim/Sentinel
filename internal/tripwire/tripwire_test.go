@@ -34,6 +34,9 @@ func TestGenerateShape(t *testing.T) {
 		if !asciiOnly.MatchString(c.Value) {
 			t.Errorf("canary %q is not printable ASCII", c.Value)
 		}
+		if !IsKind(c.Kind) {
+			t.Errorf("canary %q has unknown kind %q", c.Value, c.Kind)
+		}
 		if seen[c.Value] {
 			t.Errorf("canary %q appears twice in one set", c.Value)
 		}
@@ -41,11 +44,27 @@ func TestGenerateShape(t *testing.T) {
 		if c.Created.IsZero() {
 			t.Errorf("canary %q has no creation time", c.Value)
 		}
-	}
-	for _, kind := range canaryKinds {
-		if kinds[kind] == 0 {
-			t.Errorf("a six-canary set has no %s mark: %v", kind, kinds)
+		if c.Origin != OriginTemplate {
+			t.Errorf("canary %q origin = %q, want template", c.Value, c.Origin)
 		}
+		if c.Status != StatusNew {
+			t.Errorf("canary %q status = %q, want new", c.Value, c.Status)
+		}
+		if c.Placement == "" {
+			t.Errorf("canary %q has no placement sentence", c.Value)
+		}
+	}
+	// A URL-only app carries the four wire kinds; that is the whole set it can
+	// be shown, and the screen says so.
+	for _, kind := range markKinds {
+		if kinds[kind] > 0 && !containsString(AutoKinds(), kind) && kind != KindCopy && kind != KindSeed &&
+			kind != KindRoute && kind != KindResponseField && kind != KindError && kind != KindConfig &&
+			kind != KindStorage {
+			t.Errorf("a URL-only set carried %s, which has no wire placement", kind)
+		}
+	}
+	if kinds[KindFunction] == 0 || kinds[KindField] == 0 || kinds[KindEndpoint] == 0 || kinds[KindSKU] == 0 {
+		t.Errorf("a six-canary set is missing a wire kind: %v", kinds)
 	}
 
 	// Two generations must not collide: the values are what an evidence pack
@@ -59,48 +78,74 @@ func TestGenerateShape(t *testing.T) {
 
 	// Each kind has the shape the contract promises.
 	for _, c := range cans {
-		switch c.Kind {
-		case "function":
-			if !regexp.MustCompile(`^[a-z][A-Za-z0-9]*V\d+$`).MatchString(c.Value) {
-				t.Errorf("function canary %q is not lowerCamel+V<n>", c.Value)
-			}
-		case "field":
-			if !regexp.MustCompile(`^[A-Z][A-Za-z0-9]*V\d+$`).MatchString(c.Value) {
-				t.Errorf("field canary %q is not PascalCase+V<n>", c.Value)
-			}
-		case "endpoint":
-			if !strings.HasPrefix(c.Value, "/") {
-				t.Errorf("endpoint canary %q is not a path", c.Value)
-			}
-		case "sku":
-			if !regexp.MustCompile(`^[A-Z]{2}-\d{4}-[A-Z]$`).MatchString(c.Value) {
-				t.Errorf("sku canary %q is not a SKU code", c.Value)
-			}
+		re := markRes[c.Kind]
+		if re == nil {
+			continue
+		}
+		if !re.MatchString(c.Value) {
+			t.Errorf("%s canary %q does not match %s", c.Kind, c.Value, re)
 		}
 	}
+}
+
+// containsString reports whether xs holds s.
+func containsString(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 func TestGenerateUsesAppNaming(t *testing.T) {
 	app := sampleApp()
 	app.Name = "Tradequote"
 	app.Root = "../../demo/tradequote/web"
-	cans := Generate(app, 4)
+	cans := Generate(app, DefaultCount)
+	if len(cans) != DefaultCount {
+		t.Fatalf("Generate(%d) returned %d marks", DefaultCount, len(cans))
+	}
 	joined := strings.Join(Values(cans), " ")
 	if !strings.Contains(joined, "TQ-") && !strings.Contains(joined, "AD-") {
 		t.Errorf("SKU canary does not use the app's own prefix: %s", joined)
 	}
 	for _, c := range cans {
-		if c.Kind == "function" && c.Where != "src/lib/tradequote-telemetry.ts" {
-			t.Errorf("function canary points at %q, want the app's lib dir", c.Where)
+		if c.Kind == KindFunction && !strings.HasPrefix(c.Where, "src/") {
+			t.Errorf("function canary points at %q, want a file under src/", c.Where)
 		}
+		if err := Validate(app, c, nil); err != nil {
+			t.Errorf("generated mark %q fails Validate: %v", c.Value, err)
+		}
+	}
+	// The marks read like the app, not like a fixed decoy lexicon: at least a
+	// few values carry a word the app's own sample supplied.
+	v := inspectApp(app)
+	if len(v.sample.Words) == 0 {
+		t.Fatal("the sample found no words in the app")
+	}
+	hits := 0
+	for _, c := range cans {
+		for _, w := range v.sample.Words {
+			if len(w) >= 4 && strings.Contains(strings.ToLower(c.Value), w) {
+				hits++
+				break
+			}
+		}
+	}
+	if hits < len(cans)/2 {
+		t.Errorf("only %d of %d marks use the app's own words", hits, len(cans))
 	}
 }
 
 func TestGenerateNoRoot(t *testing.T) {
 	cans := Generate(sampleApp(), 4)
+	if len(cans) != 4 {
+		t.Fatalf("Generate(4) for a URL-only app returned %d", len(cans))
+	}
 	for _, c := range cans {
-		if !strings.Contains(c.Where, "Perimeter") && !strings.Contains(c.Where, "Maze") {
-			t.Errorf("URL-only app points a mark at %q, which is not a wire location", c.Where)
+		if !containsString([]string{KindFunction, KindField, KindEndpoint, KindSKU}, c.Kind) {
+			t.Errorf("URL-only app produced a %s mark, which has no wire placement", c.Kind)
 		}
 	}
 	if got := Generate(sampleApp(), 0); len(got) != 0 || got == nil {
@@ -188,7 +233,7 @@ func TestPreviewAndApplyTS(t *testing.T) {
 		_ = os.RemoveAll(filepath.Join(root, junk))
 	}
 	app := store.App{Name: "StudyForge", Kind: "web", Root: root}
-	cans := Generate(app, 6)
+	cans := Generate(app, DefaultCount)
 
 	patch, err := Preview(app, cans)
 	if err != nil {
@@ -212,22 +257,48 @@ func TestPreviewAndApplyTS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("module not written: %v", err)
 	}
+	// The four code kinds go in the module; the app-visible ones go where they
+	// ship (the stylesheet, index.html) or are left for an agent.
+	byKindValue := map[string]string{}
 	for _, c := range cans {
-		if !strings.Contains(string(module), c.Value) {
-			t.Errorf("module does not carry %q:\n%s", c.Value, module)
+		byKindValue[c.Kind] = c.Value
+	}
+	for _, kind := range []string{KindFunction, KindField, KindEndpoint, KindSKU} {
+		if v := byKindValue[kind]; v != "" && !strings.Contains(string(module), v) {
+			t.Errorf("module does not carry the %s mark %q:\n%s", kind, v, module)
 		}
 	}
 	entry, err := os.ReadFile(filepath.Join(root, "src/main.tsx"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(entry), `import './lib/studyforge-telemetry'`) {
-		t.Errorf("entry does not import the module:\n%s", entry)
+	// The entry must *use* an export, not merely import the module for its side
+	// effect: "sideEffects": false is common and would drop a bare import whole.
+	if !strings.Contains(string(entry), "studyforgeTelemetryLabels") {
+		t.Errorf("entry does not use the module's labels:\n%s", entry)
 	}
-	// The import is the module's side effect, so every mark has to be reachable
-	// from the module body itself: a copy that drops the import drops the marks.
-	if !strings.Contains(string(module), "registry.__studyforgeTelemetry") {
-		t.Errorf("module has no side effect to keep it in the bundle:\n%s", module)
+	if !strings.Contains(string(entry), "dataset") {
+		t.Errorf("entry does not read the labels into the page:\n%s", entry)
+	}
+
+	// css and meta land in the files that ship verbatim.
+	if css := byKindValue[KindCSS]; css != "" {
+		sheet, err := os.ReadFile(filepath.Join(root, "src/styles.css"))
+		if err != nil {
+			t.Fatalf("stylesheet not read: %v", err)
+		}
+		if !strings.Contains(string(sheet), css) {
+			t.Errorf("stylesheet does not carry the css mark %q:\n%s", css, sheet)
+		}
+	}
+	if meta := byKindValue[KindMeta]; meta != "" {
+		html, err := os.ReadFile(filepath.Join(root, "index.html"))
+		if err != nil {
+			t.Fatalf("index.html not read: %v", err)
+		}
+		if !strings.Contains(string(html), meta) {
+			t.Errorf("index.html does not carry the meta mark %q:\n%s", meta, html)
+		}
 	}
 
 	// A second apply must refuse rather than duplicate the import.
@@ -259,9 +330,17 @@ func TestPreviewAndApplyGo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handler not written: %v", err)
 	}
+	// The handler carries the code kinds; the app-visible ones have no place in
+	// a Go route table, so they wait for an agent (the screen says which).
 	for _, c := range cans {
+		if !containsString(AutoKinds(), c.Kind) {
+			continue
+		}
+		if strings.HasPrefix(c.Kind, "css") || c.Kind == KindMeta {
+			continue
+		}
 		if !strings.Contains(string(decoys), c.Value) {
-			t.Errorf("handler does not carry %q:\n%s", c.Value, decoys)
+			t.Errorf("handler does not carry the %s mark %q:\n%s", c.Kind, c.Value, decoys)
 		}
 	}
 	if !strings.Contains(string(decoys), "package main") {

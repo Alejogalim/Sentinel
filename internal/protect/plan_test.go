@@ -350,7 +350,7 @@ func TestBuildPlanKeepsThePrefix(t *testing.T) {
 func TestVerifyHonest(t *testing.T) {
 	pub, _ := newKey(t)
 	d := viteDoc(t)
-	if v, detail := Verify(d.app, testSettings(), ItemHonest, pub); v != "still_open" || detail == "" {
+	if v, detail := Verify(d.app, testSettings(), ItemHonest, nil, pub); v != "still_open" || detail == "" {
 		t.Fatalf("Verify before = %q (%q), want still_open", v, detail)
 	}
 	fx, err := PatchFor(d.app, testSettings(), ItemHonest, nil, pub)
@@ -360,7 +360,7 @@ func TestVerifyHonest(t *testing.T) {
 	if err := dragnet.Apply(d.root, fx); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if v, detail := Verify(d.app, testSettings(), ItemHonest, pub); v != "closed" {
+	if v, detail := Verify(d.app, testSettings(), ItemHonest, nil, pub); v != "closed" {
 		t.Fatalf("Verify after = %q (%q), want closed", v, detail)
 	}
 }
@@ -372,7 +372,7 @@ func TestVerifyTrapNeedsPublishedContent(t *testing.T) {
 	root := copyTree(t, "tradequote")
 	d := doc{root: root, app: App{ID: 50, Name: "Tradequote", Root: root, Kind: "folder"}}
 
-	if v, _ := Verify(d.app, testSettings(), ItemTrap, pub); v != "still_open" {
+	if v, _ := Verify(d.app, testSettings(), ItemTrap, nil, pub); v != "still_open" {
 		t.Fatalf("Verify before = %q, want still_open", v)
 	}
 	fx, err := PatchFor(d.app, testSettings(), ItemTrap, nil, pub)
@@ -382,7 +382,7 @@ func TestVerifyTrapNeedsPublishedContent(t *testing.T) {
 	if err := dragnet.Apply(root, fx); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	v, detail := Verify(d.app, testSettings(), ItemTrap, pub)
+	v, detail := Verify(d.app, testSettings(), ItemTrap, nil, pub)
 	if v != "still_open" {
 		t.Fatalf("Verify with code only = %q, want still_open", v)
 	}
@@ -398,7 +398,7 @@ func TestVerifyTrapNeedsPublishedContent(t *testing.T) {
 		t.Fatalf("WriteTrap: %v", err)
 	}
 	// Not a git repo, so there is nothing to ignore it from: that closes.
-	if v, detail := Verify(d.app, testSettings(), ItemTrap, pub); v != "closed" {
+	if v, detail := Verify(d.app, testSettings(), ItemTrap, nil, pub); v != "closed" {
 		t.Fatalf("Verify after publish = %q (%q), want closed", v, detail)
 	}
 }
@@ -434,17 +434,17 @@ func TestVerifyTrapNeedsGitignore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("web/node_modules/\n"), 0o644); err != nil {
 		t.Fatalf("write .gitignore: %v", err)
 	}
-	v, detail := Verify(d.app, testSettings(), ItemTrap, pub)
+	v, detail := Verify(d.app, testSettings(), ItemTrap, nil, pub)
 	if v != "still_open" || !strings.Contains(detail, "ignored") {
 		t.Fatalf("Verify = %q (%q), want still_open naming the ignore", v, detail)
 	}
-	if v, _ := Verify(d.app, testSettings(), ItemTrap, pub); v != "still_open" {
+	if v, _ := Verify(d.app, testSettings(), ItemTrap, nil, pub); v != "still_open" {
 		t.Fatalf("Verify without the ignore line = %q, want still_open", v)
 	}
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(GitignoreTrapEntry+"\n"), 0o644); err != nil {
 		t.Fatalf("write .gitignore: %v", err)
 	}
-	if v, detail := Verify(d.app, testSettings(), ItemTrap, pub); v != "closed" {
+	if v, detail := Verify(d.app, testSettings(), ItemTrap, nil, pub); v != "closed" {
 		t.Fatalf("Verify with the ignore line = %q (%q), want closed", v, detail)
 	}
 }
@@ -455,24 +455,27 @@ func TestVerifyCannotVerify(t *testing.T) {
 	pub, _ := newKey(t)
 	urlApp := App{ID: 60, Name: "Live", URL: "https://app.example.com", Kind: "url"}
 	for _, id := range []string{ItemCanaries, ItemHonest, ItemTrap} {
-		if v, _ := Verify(urlApp, testSettings(), id, pub); v != "cannot_verify" {
+		if v, _ := Verify(urlApp, testSettings(), id, nil, pub); v != "cannot_verify" {
 			t.Fatalf("Verify(%s) on a URL app = %q, want cannot_verify", id, v)
 		}
 	}
 	next := copyTree(t, "next")
-	if v, _ := Verify(App{ID: 61, Name: "Next", Root: next, Kind: "folder"}, testSettings(), ItemTrap, pub); v != "cannot_verify" {
+	if v, _ := Verify(App{ID: 61, Name: "Next", Root: next, Kind: "folder"}, testSettings(), ItemTrap, nil, pub); v != "cannot_verify" {
 		t.Fatalf("Verify(M-trap) on a Next app = %q, want cannot_verify", v)
 	}
 }
 
-// TestVerifyCanaries plants and then confirms the marks.
+// TestVerifyCanaries is the contract's verdict rule: closed only when every mark
+// shipped or was served live, closed_source_only when every one is in the source
+// and nothing built them, still_open naming what is missing. A module file on
+// disk no longer closes it: planted is not the same as shipped.
 func TestVerifyCanaries(t *testing.T) {
 	root := copyTree(t, "goserver")
 	app := App{ID: 70, Name: "Go Server", Root: root, Kind: "folder"}
 	cans := canarySet()
 
-	if v, _ := Verify(app, testSettings(), ItemCanaries, nil); v != "still_open" {
-		t.Fatalf("Verify before = %q, want still_open", v)
+	if v, _ := Verify(app, testSettings(), ItemCanaries, nil, nil); v != "still_open" {
+		t.Fatalf("Verify with no marks = %q, want still_open", v)
 	}
 	fx, err := PatchFor(app, testSettings(), ItemCanaries, cans, nil)
 	if err != nil {
@@ -481,9 +484,31 @@ func TestVerifyCanaries(t *testing.T) {
 	if err := dragnet.Apply(root, fx); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if v, detail := Verify(app, testSettings(), ItemCanaries, nil); v != "closed" {
-		t.Fatalf("Verify after = %q (%q), want closed", v, detail)
+	// The patch is in the source, but nothing has checked whether the marks ship.
+	planted := withStatus(cans, tripwire.StatusInSource)
+	if v, detail := Verify(app, testSettings(), ItemCanaries, planted, nil); v != "closed_source_only" {
+		t.Fatalf("Verify with the marks in source only = %q (%q), want closed_source_only", v, detail)
 	}
+	// One mark missing keeps it open, and the detail names it.
+	partial := withStatus(cans, tripwire.StatusShipped)
+	partial[2].Status = tripwire.StatusMissing
+	v, detail := Verify(app, testSettings(), ItemCanaries, partial, nil)
+	if v != "still_open" || !strings.Contains(detail, partial[2].Value) {
+		t.Fatalf("Verify with a missing mark = %q (%q), want still_open naming %q", v, detail, partial[2].Value)
+	}
+	if v, detail := Verify(app, testSettings(), ItemCanaries, withStatus(cans, tripwire.StatusShipped), nil); v != "closed" {
+		t.Fatalf("Verify with every mark shipped = %q (%q), want closed", v, detail)
+	}
+}
+
+// withStatus returns cans, each carrying status.
+func withStatus(cans []tripwire.Canary, status string) []tripwire.Canary {
+	out := make([]tripwire.Canary, len(cans))
+	for i, c := range cans {
+		c.Status = status
+		out[i] = c
+	}
+	return out
 }
 
 // gitInit makes root a git repo with one commit, so check-ignore has a tree to
@@ -642,5 +667,51 @@ func TestCheckURLSPAIsNotPresent(t *testing.T) {
 	}
 	if got := item(t, plan, ItemHonest).Status; got != StatusMissing {
 		t.Fatalf("M-honest on an SPA = %q, want missing", got)
+	}
+}
+
+// TestBuildPlanCanariesFromStoredStatuses is the T-canaries item's status machine,
+// from the statuses the last Tripwire check stored: a plan never builds, so it
+// reports what was measured and never claims a mark ships.
+func TestBuildPlanCanariesFromStoredStatuses(t *testing.T) {
+	pub, _ := newKey(t)
+	d := viteDoc(t)
+
+	// Nothing generated yet: missing, and Sentinel can write it.
+	p := planFor(t, d, nil, pub, nil)
+	if got := item(t, p, ItemCanaries); got.Status != StatusMissing || !got.Autofix {
+		t.Fatalf("T-canaries with no marks = %+v, want missing + autofix", got)
+	}
+
+	// Generated, never checked: missing, and the detail says nothing proved it.
+	unchecked := canarySet()
+	p = planFor(t, d, unchecked, pub, nil)
+	if got := item(t, p, ItemCanaries); got.Status != StatusMissing || !strings.Contains(got.Detail, "of") {
+		t.Fatalf("T-canaries unchecked = %+v, want missing with a count", got)
+	}
+
+	// Every mark shipped: applied.
+	p = planFor(t, d, withStatus(unchecked, tripwire.StatusShipped), pub, nil)
+	if got := item(t, p, ItemCanaries); got.Status != StatusApplied {
+		t.Fatalf("T-canaries all shipped = %+v, want applied", got)
+	}
+
+	// Some shipped: partial, with the count of what is left.
+	mixed := withStatus(unchecked, tripwire.StatusShipped)
+	mixed[0].Status = tripwire.StatusInSource
+	mixed[1].Status = tripwire.StatusMissing
+	p = planFor(t, d, mixed, pub, nil)
+	got := item(t, p, ItemCanaries)
+	if got.Status != StatusPartial {
+		t.Fatalf("T-canaries partly shipped = %+v, want partial", got)
+	}
+	if !strings.Contains(got.Detail, "2 of 4") {
+		t.Errorf("detail = %q, want the shipped count", got.Detail)
+	}
+
+	// All in source, no build: still missing, and the detail names the check.
+	p = planFor(t, d, withStatus(unchecked, tripwire.StatusInSource), pub, nil)
+	if got := item(t, p, ItemCanaries); got.Status != StatusMissing || !strings.Contains(got.Detail, "Check") {
+		t.Fatalf("T-canaries all in source = %+v, want missing naming the check", got)
 	}
 }

@@ -567,13 +567,76 @@ export type MazeStats = {
   humanRequests: number
 }
 
-/** One decoy generated in the app's own naming style and planted by the patch. */
+/** Every kind Tripwire v2 generates. Older cores only send the four code kinds. */
+export type CanaryKind =
+  | 'copy'
+  | 'seed'
+  | 'route'
+  | 'response_field'
+  | 'css'
+  | 'meta'
+  | 'storage'
+  | 'error'
+  | 'config'
+  | 'function'
+  | 'field'
+  | 'endpoint'
+  | 'sku'
+
+/** How far a mark got, from the last check. Never read as "safe". */
+export type CanaryStatus = 'new' | 'in_source' | 'shipped' | 'live' | 'missing'
+
+/**
+ * One mark generated in the app's own naming style. `placement` is the spot it
+ * belongs in; `status` is what the last check found, not a promise.
+ */
 export type Canary = {
   value: string
-  kind: 'function' | 'field' | 'endpoint' | 'sku'
+  kind: CanaryKind | string
   /** The file or route the patch puts it in. */
   where: string
   created: string
+  /** A sentence naming the file and the spot, e.g. "src/screens/Stats.tsx — the empty state". */
+  placement?: string
+  /** "ai" when the model wrote it from the app, "template" when Sentinel did. */
+  origin?: 'ai' | 'template' | string
+  status?: CanaryStatus | string
+  /** When the status was last measured; absent when never checked. */
+  checked?: string
+}
+
+/** What POST /api/tripwire/generate answers: the set, how it was made, and why not AI. */
+export type TripwireGenerate = {
+  canaries: Canary[]
+  origin: 'ai' | 'template'
+  /** How many marks the model wrote; absent on a core that predates the count. */
+  aiCount?: number
+  /** How many marks the set holds; absent on a core that predates the count. */
+  total?: number
+  /** Set when the model could not be used; the marks are the template set. */
+  aiError?: string
+}
+
+/** One mark's verdict from POST /api/tripwire/check. */
+export type MarkCheck = {
+  value: string
+  kind: string
+  status: CanaryStatus | string
+  /** file:line in the source, or the built/shared file or URL it shipped in. */
+  where: string
+}
+
+/** What POST /api/tripwire/check measured. `shipped` of `total` is the honest count. */
+export type TripwireCheck = {
+  /** "build" | "live" | "source": how far the check could go. */
+  mode: string
+  ran: boolean
+  /** Why the build or the fetch did not run; empty when it did. */
+  reason: string
+  command: string
+  marks: MarkCheck[]
+  shipped: number
+  total: number
 }
 
 /** A canary found in decoded text, and the mark that travelled with it. */
@@ -1650,11 +1713,25 @@ export const api = {
   tripwireCanaries: (appId: number) =>
     request<Canary[]>(`/api/tripwire/canaries?appId=${appId}`),
   // Without regenerate the core keeps what an app already has; with it the old
-  // canaries are replaced.
-  tripwireGenerate: (appId: number, opts?: { regenerate?: boolean }) =>
-    request<Canary[]>('/api/tripwire/generate', {
+  // canaries are retired and a new set is written. The answer names how the set
+  // was made: by the model from the app, or from templates.
+  // Consent is this request's permission to call a hosted model, the same rule
+  // Dragnet's scan follows: a cloud provider runs only with it, and a local one
+  // needs none, so the screen sends it only when the install's preview setting
+  // lets a cloud call happen without another prompt.
+  tripwireGenerate: (
+    appId: number,
+    opts?: { regenerate?: boolean; ai?: boolean; consent?: boolean },
+  ) =>
+    request<TripwireGenerate>('/api/tripwire/generate', {
       method: 'POST',
-      body: JSON.stringify({ appId, ...opts }),
+      body: JSON.stringify({ appId, ai: true, ...opts }),
+    }),
+  /** What the marks do once the app ships: a build (or a live fetch) reads them back out. */
+  tripwireCheck: (appId: number, opts?: { build?: boolean }) =>
+    request<TripwireCheck>('/api/tripwire/check', {
+      method: 'POST',
+      body: JSON.stringify({ appId, build: true, ...opts }),
     }),
   tripwirePreview: (appId: number) =>
     request<TripwirePatch>('/api/tripwire/patch/preview', {
