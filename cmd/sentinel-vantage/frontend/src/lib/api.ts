@@ -22,6 +22,9 @@ export type CoreApp = {
   kind: 'web' | 'desktop'
   root?: string
   url?: string
+  /** Written into Maze's honest files: the terms, and who to ask for permission. */
+  license?: string
+  contact?: string
   created: string
 }
 
@@ -1328,6 +1331,12 @@ export const api = {
     contact?: string
   }) => request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
   removeApp: (id: number) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
+  /** Patch one app. Only the fields the caller sets are changed. */
+  updateApp: (
+    id: number,
+    patch: { license?: string; contact?: string; name?: string },
+  ) =>
+    request<CoreApp>(`/api/apps/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   scan: (appId: number, opts?: { ai?: boolean; consent?: boolean }) =>
     request<ScanReport>('/api/dragnet/scan', {
       method: 'POST',

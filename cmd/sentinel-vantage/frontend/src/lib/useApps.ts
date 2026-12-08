@@ -18,6 +18,9 @@ export type AppView = {
   url?: string
   /** The source folder, when the app has one: the only apps Vantage can patch. */
   root?: string
+  /** What the honest files tell agents: the terms of use, and who to ask. */
+  license?: string
+  contact?: string
   created: string
 }
 
@@ -32,6 +35,8 @@ function toView(a: CoreApp): AppView {
     hasFolder: Boolean(a.root),
     url: a.url,
     root: a.root,
+    license: a.license,
+    contact: a.contact,
     created: a.created,
   }
 }

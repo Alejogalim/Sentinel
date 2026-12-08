@@ -171,3 +171,28 @@ func TestClearAttributionUnflagsWithoutDeletingTheRow(t *testing.T) {
 		t.Fatalf("ClearAttribution by hash: %v", err)
 	}
 }
+
+func TestAppLicenseAndContactRoundTrip(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+	app, err := st.CreateApp(ctx, App{Name: "Tradequote", Kind: "web", URL: "https://example.org", License: "All rights reserved.", Contact: "legal@example.org"})
+	if err != nil {
+		t.Fatalf("CreateApp: %v", err)
+	}
+	got, err := st.GetApp(ctx, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.License != "All rights reserved." || got.Contact != "legal@example.org" {
+		t.Fatalf("app = %+v, want the terms stored", got)
+	}
+	// A patch changes only what it names.
+	newLicense := "MIT"
+	updated, err := st.UpdateApp(ctx, app.ID, AppPatch{License: &newLicense})
+	if err != nil {
+		t.Fatalf("UpdateApp: %v", err)
+	}
+	if updated.License != "MIT" || updated.Contact != "legal@example.org" {
+		t.Fatalf("patched app = %+v, want licence changed and contact kept", updated)
+	}
+}

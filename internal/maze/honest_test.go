@@ -232,3 +232,35 @@ func TestContactOverride(t *testing.T) {
 		t.Error("BuildFor did not pass the contact through to the honest files")
 	}
 }
+
+// The honest files must carry the owner's real terms and address, not the
+// placeholder nobody would answer.
+func TestHonestFilesUseTheOwnersTerms(t *testing.T) {
+	files := HonestFilesFor("Tradequote", "All rights reserved. Cloning is not permitted.", "legal@tradequote.example.org", "https://tradequote.example.org/app")
+	for _, name := range []string{"AGENTS.md", "llms.txt"} {
+		body := files[name]
+		if !strings.Contains(body, "All rights reserved.") {
+			t.Fatalf("%s does not carry the owner's licence:\n%s", name, body)
+		}
+		if !strings.Contains(body, "legal@tradequote.example.org") {
+			t.Fatalf("%s does not carry the owner's contact:\n%s", name, body)
+		}
+		if !strings.Contains(body, "https://tradequote.example.org/app/") {
+			t.Fatalf("%s does not carry the real address:\n%s", name, body)
+		}
+		if strings.Contains(body, "owner@example.com") || strings.Contains(body, "tradequote.example.com") {
+			t.Fatalf("%s still carries a placeholder:\n%s", name, body)
+		}
+	}
+}
+
+func TestHonestFilesFallBackToThePlaceholder(t *testing.T) {
+	// An unusable home keeps the labelled placeholder rather than inventing one.
+	files := HonestFilesFor("Tradequote", "", "", "not a url")
+	if !strings.Contains(files["AGENTS.md"], "tradequote.example.com") {
+		t.Fatalf("placeholder host missing:\n%s", files["AGENTS.md"])
+	}
+	if !strings.Contains(files["AGENTS.md"], "owner@example.com") {
+		t.Fatalf("placeholder contact missing:\n%s", files["AGENTS.md"])
+	}
+}
