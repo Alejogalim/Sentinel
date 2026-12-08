@@ -21,6 +21,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AddAppDialog } from './components/AddAppDialog'
 import { AsciiRain } from './components/AsciiRain'
+import { SectionTabs, sectionPanelId, sectionTabId } from './components/SectionTabs'
 import { Button } from './components/ui/button'
 import { Select } from './components/ui/select'
 import lockup from './Logo/sentinel-lockup.png'
@@ -38,67 +39,178 @@ import { Tripwire } from './screens/Tripwire'
 import { Posture } from './screens/Posture'
 import { Vantage } from './screens/Vantage'
 import { Witness } from './screens/Witness'
-import { useApps } from './lib/useApps'
+import { useApps, type AppsState } from './lib/useApps'
 import { AppSelectionProvider, useAppSelection } from './lib/appSelection'
-import { useCore, type CoreStatus } from './lib/useCore'
-import { useEvents } from './lib/useEvents'
+import { useCore, type CoreState, type CoreStatus } from './lib/useCore'
+import { useEvents, type EventsState } from './lib/useEvents'
 import { cn } from './lib/utils'
 
 /** Two products, one window: Sentinel defends (gold), Vantage attacks (red). */
 type Brand = 'sentinel' | 'vantage'
-type ScreenId =
-  | 'apps'
-  | 'posture'
-  | 'vantage'
-  | 'dragnet'
-  | 'perimeter'
-  | 'tripwire'
-  | 'maze'
-  | 'witness'
-  | 'lineup'
-  | 'nightscope'
-  | 'carbon'
-  | 'overclock'
-  | 'settings'
 
-type NavItem = {
-  id: ScreenId
+/** The sub-sections. Feature names are settled; these are the tab ids. */
+type SubId =
+  | 'dragnet'
+  | 'tripwire'
+  | 'carbon'
+  | 'perimeter'
+  | 'maze'
+  | 'nightscope'
+  | 'lineup'
+  | 'witness'
+  | 'general'
+  | 'overclock'
+
+/** What the top bar lists. One loop for Sentinel, the attack product for Vantage. */
+type GroupId = 'apps' | 'fortify' | 'live' | 'copies' | 'settings' | 'posture' | 'vantage'
+
+type NavSub = { id: SubId; label: string; question?: string }
+
+type NavGroup = {
+  id: GroupId
   label: string
   icon: LucideIcon
+  /** One line under the group title: what this stage of the loop answers. */
+  question?: string
+  /** In order: the first one is the group's default. */
+  subs?: NavSub[]
 }
 
-const nav: NavItem[] = [
-  { id: 'apps', label: 'Apps', icon: LayoutGrid },
-  { id: 'posture', label: 'Posture', icon: Activity },
-  { id: 'vantage', label: 'Red Team', icon: Crosshair },
-  { id: 'dragnet', label: 'Dragnet', icon: ScanSearch },
-  { id: 'perimeter', label: 'Perimeter', icon: Radar },
-  { id: 'tripwire', label: 'Tripwire', icon: Waypoints },
-  { id: 'maze', label: 'Maze', icon: Route },
-  { id: 'witness', label: 'Witness', icon: Stamp },
-  { id: 'lineup', label: 'Lineup', icon: Rows3 },
-  { id: 'nightscope', label: 'Nightscope', icon: Moon },
-  { id: 'carbon', label: 'Carbon', icon: Gauge },
-  { id: 'overclock', label: 'Overclock', icon: KeyRound },
-  { id: 'settings', label: 'Settings', icon: SettingsIcon },
-]
-
-/** Every screen the shell can show, so a stored key cannot restore a dead one. */
-const NAV_IDS = new Set<ScreenId>(nav.map((n) => n.id))
-
-/** The bar's groups, separated by a hairline rather than a second row of labels. */
-const sections: { key: string; ids: ScreenId[] }[] = [
-  { key: 'overview', ids: ['apps'] },
-  { key: 'attack', ids: ['vantage'] },
-  {
-    key: 'defend',
-    ids: ['dragnet', 'perimeter', 'tripwire', 'maze', 'witness', 'lineup', 'nightscope', 'carbon'],
+/**
+ * The questions mirror `screens/features.tsx` (which stays the source for the
+ * feature copy); Carbon, Maze, Overclock and General are named in the IA spec.
+ */
+const groups: Record<GroupId, NavGroup> = {
+  apps: { id: 'apps', label: 'Apps', icon: LayoutGrid },
+  fortify: {
+    id: 'fortify',
+    label: 'Fortify',
+    icon: ScanSearch,
+    question: 'Make the app harder to copy',
+    subs: [
+      { id: 'dragnet', label: 'Dragnet', question: 'How exposed is my app?' },
+      { id: 'tripwire', label: 'Tripwire', question: 'Catch copies' },
+      { id: 'carbon', label: 'Carbon', question: 'Make shipped code costly to read' },
+    ],
   },
-  { key: 'account', ids: ['overclock', 'settings'] },
-]
+  live: {
+    id: 'live',
+    label: 'Live',
+    icon: Radar,
+    question: 'Watch it while it runs',
+    subs: [
+      { id: 'perimeter', label: 'Perimeter', question: 'Protect it' },
+      { id: 'maze', label: 'Maze', question: 'Feed agents the truth, or decoys' },
+    ],
+  },
+  copies: {
+    id: 'copies',
+    label: 'Copies',
+    icon: Moon,
+    question: 'Find copies and act on them',
+    subs: [
+      { id: 'nightscope', label: 'Nightscope', question: 'Tell me when someone copies' },
+      { id: 'lineup', label: 'Lineup', question: 'Help me act' },
+      { id: 'witness', label: 'Witness', question: 'Prove it is mine' },
+    ],
+  },
+  settings: {
+    id: 'settings',
+    label: 'Settings',
+    icon: SettingsIcon,
+    subs: [
+      { id: 'general', label: 'General', question: 'Core, events, data' },
+      { id: 'overclock', label: 'Overclock', question: 'Your plan' },
+    ],
+  },
+  posture: { id: 'posture', label: 'Posture', icon: Activity },
+  vantage: { id: 'vantage', label: 'Red Team', icon: Crosshair },
+}
 
-/** Vantage is the attack product: the app list and the simulator. */
-const vantageNav: ScreenId[] = ['apps', 'posture', 'vantage', 'settings']
+/** Sentinel is the product loop; Vantage is the attack product. */
+const sentinelGroups: GroupId[] = ['apps', 'fortify', 'live', 'copies', 'settings']
+const vantageGroups: GroupId[] = ['apps', 'posture', 'vantage', 'settings']
+
+const GROUP_IDS = new Set<GroupId>(Object.keys(groups) as GroupId[])
+
+function groupsFor(brand: Brand): GroupId[] {
+  return brand === 'vantage' ? vantageGroups : sentinelGroups
+}
+
+/**
+ * The old flat screen ids, and where each one lives now. The same table serves
+ * the v1 storage migration and Posture's `onGoTo(id)` cross-links.
+ */
+const LEGACY: Record<string, { group: GroupId; sub?: SubId }> = {
+  apps: { group: 'apps' },
+  posture: { group: 'posture' },
+  vantage: { group: 'vantage' },
+  settings: { group: 'settings' },
+  dragnet: { group: 'fortify', sub: 'dragnet' },
+  tripwire: { group: 'fortify', sub: 'tripwire' },
+  carbon: { group: 'fortify', sub: 'carbon' },
+  perimeter: { group: 'live', sub: 'perimeter' },
+  maze: { group: 'live', sub: 'maze' },
+  nightscope: { group: 'copies', sub: 'nightscope' },
+  lineup: { group: 'copies', sub: 'lineup' },
+  witness: { group: 'copies', sub: 'witness' },
+  overclock: { group: 'settings', sub: 'overclock' },
+}
+
+const NAV_KEY = 'sentinel.nav.v2'
+const SCREEN_KEY = 'sentinel.screen.v1'
+const BRAND_KEY = 'sentinel.brand.v1'
+
+/** `{ group, subs }`: the open group, and the sub-section each group last showed. */
+type NavState = { group: GroupId; subs: Partial<Record<GroupId, SubId>> }
+
+function isSub(group: GroupId, value: unknown): value is SubId {
+  return typeof value === 'string' && !!groups[group].subs?.some((s) => s.id === value)
+}
+
+/**
+ * Restores the navigation. A `v2` value that names a group (and valid subs)
+ * wins; without one the old `sentinel.screen.v1` is migrated; anything else,
+ * and a group this brand does not show, lands on Apps.
+ */
+function readNav(brand: Brand): NavState {
+  const shown = new Set(groupsFor(brand))
+  const fallback: NavState = { group: 'apps', subs: {} }
+  try {
+    const raw = localStorage.getItem(NAV_KEY)
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object') {
+        const stored = parsed as { group?: unknown; subs?: unknown }
+        const subs: Partial<Record<GroupId, SubId>> = {}
+        if (stored.subs && typeof stored.subs === 'object') {
+          for (const [key, value] of Object.entries(stored.subs as Record<string, unknown>)) {
+            if (GROUP_IDS.has(key as GroupId) && isSub(key as GroupId, value)) {
+              subs[key as GroupId] = value
+            }
+          }
+        }
+        if (typeof stored.group === 'string' && GROUP_IDS.has(stored.group as GroupId)) {
+          const group = stored.group as GroupId
+          // A group this brand hides still keeps its remembered subs, so switching
+          // back to the brand that shows it returns to the same sub-section.
+          return shown.has(group) ? { group, subs } : { group: 'apps', subs }
+        }
+        return { group: 'apps', subs }
+      }
+    }
+    const legacy = localStorage.getItem(SCREEN_KEY)
+    if (legacy) {
+      const hit = LEGACY[legacy]
+      if (hit && shown.has(hit.group)) {
+        return { group: hit.group, subs: hit.sub ? { [hit.group]: hit.sub } : {} }
+      }
+    }
+  } catch {
+    /* storage disabled or unreadable: the session starts on Apps */
+  }
+  return fallback
+}
 
 export default function App() {
   const core = useCore()
@@ -127,50 +239,80 @@ function Shell({
   core,
   events,
 }: {
-  apps: ReturnType<typeof useApps>['apps']
-  addApp: ReturnType<typeof useApps>['addApp']
-  removeApp: ReturnType<typeof useApps>['removeApp']
+  apps: AppsState['apps']
+  addApp: AppsState['addApp']
+  removeApp: AppsState['removeApp']
   error: string | null
-  core: ReturnType<typeof useCore>
-  events: ReturnType<typeof useEvents>
+  core: CoreState
+  events: EventsState
 }) {
   const { selectedId, setSelectedId } = useAppSelection()
   const [brand, setBrand] = useState<Brand>(() => {
     try {
-      return localStorage.getItem('sentinel.brand.v1') === 'vantage' ? 'vantage' : 'sentinel'
+      return localStorage.getItem(BRAND_KEY) === 'vantage' ? 'vantage' : 'sentinel'
     } catch {
       return 'sentinel'
     }
   })
-  const [screen, setScreenState] = useState<ScreenId>(() => {
-    try {
-      const saved = localStorage.getItem('sentinel.screen.v1')
-      // Only a screen this shell knows, or a stale key would render nothing.
-      if (saved && NAV_IDS.has(saved as ScreenId)) return saved as ScreenId
-    } catch {
-      /* storage disabled: the session starts on Apps */
-    }
-    return 'apps'
-  })
-  // A screen change writes the key, so the next launch opens where this one left.
-  function setScreen(next: ScreenId) {
-    setScreenState(next)
-    try {
-      localStorage.setItem('sentinel.screen.v1', next)
-    } catch {
-      /* storage disabled: in-memory is enough */
-    }
-  }
+  const [nav, setNav] = useState<NavState>(() => readNav(brand))
   const [addOpen, setAddOpen] = useState(false)
   const [navOpen, setNavOpen] = useState(false)
   const headingRef = useRef<HTMLHeadingElement>(null)
 
-  // Moving between features should not leave focus and scroll behind.
+  // The open group, with a guard so a stale group cannot outlive a brand switch.
+  const group = useMemo<GroupId>(
+    () => (groupsFor(brand).includes(nav.group) ? nav.group : 'apps'),
+    [brand, nav.group],
+  )
+  // The first sub-section is the default, so a group needs no stored choice.
+  const sub = nav.subs[group] ?? groups[group].subs?.[0]?.id
+  const definition = groups[group]
+  const tabs = definition.subs ?? []
+
+  const visible = useMemo(() => groupsFor(brand).map((id) => groups[id]), [brand])
+
+  // The key is written after the state settles, so the migration also persists.
+  useEffect(() => {
+    try {
+      localStorage.setItem(NAV_KEY, JSON.stringify({ group: nav.group, subs: nav.subs }))
+    } catch {
+      /* storage disabled: in-memory is enough */
+    }
+  }, [nav])
+
+  /** Opens a group, remembering the sub-section it should show. */
+  function goTo(nextGroup: GroupId, nextSub?: SubId) {
+    setNav((prev) => ({
+      group: nextGroup,
+      subs: nextSub ? { ...prev.subs, [nextGroup]: nextSub } : prev.subs,
+    }))
+  }
+
+  /** Follows an old flat screen id (Posture's buttons still speak that language). */
+  function goToScreen(id: string) {
+    const hit = LEGACY[id]
+    if (!hit) return
+    // Posture can point at a group only Sentinel shows ("See Perimeter"). That is
+    // a request for the defending product, so switch to it and land there: no
+    // changeBrand reset, which would drop the sub-section just asked for.
+    if (!groupsFor(brand).includes(hit.group)) {
+      setBrand('sentinel')
+      try {
+        localStorage.setItem(BRAND_KEY, 'sentinel')
+      } catch {
+        /* storage disabled: the session keeps the brand in memory */
+      }
+    }
+    goTo(hit.group, hit.sub)
+  }
+
+  // A group change is a new page: focus and scroll start at the top. A sub
+  // change keeps the keyboard in the tablist (SectionTabs focuses its tab).
   useEffect(() => {
     headingRef.current?.focus()
     window.scrollTo({ top: 0 })
     setNavOpen(false)
-  }, [screen])
+  }, [group])
 
   // The narrow-window sidebar closes with Escape.
   useEffect(() => {
@@ -182,40 +324,83 @@ function Shell({
     return () => document.removeEventListener('keydown', onKey)
   }, [navOpen])
 
-  const visible = useMemo(
-    () => nav.filter((n) => (brand === 'vantage' ? vantageNav.includes(n.id) : n.id !== 'vantage')),
-    [brand],
-  )
-  const grouped = useMemo(
-    () =>
-      sections
-        .map((s) => ({
-          key: s.key,
-          items: s.ids
-            .map((id) => visible.find((n) => n.id === id))
-            .filter((n): n is NavItem => Boolean(n)),
-        }))
-        .filter((s) => s.items.length > 0),
-    [visible],
-  )
-  const title = screen === 'settings' ? 'Settings' : nav.find((n) => n.id === screen)?.label ?? 'Settings'
-  const showApps = screen !== 'apps' && screen !== 'settings'
-
   function changeBrand(next: Brand) {
     setBrand(next)
     try {
-      localStorage.setItem('sentinel.brand.v1', next)
+      localStorage.setItem(BRAND_KEY, next)
     } catch {
       /* storage disabled: the session keeps the brand in memory */
     }
     // Land on the product's own screen, so the switch is visible immediately.
-    setScreen(next === 'vantage' ? 'vantage' : 'apps')
+    setNav({ group: next === 'vantage' ? 'vantage' : 'apps', subs: nav.subs })
   }
 
   // The canvas reads --color-gold when it paints; tell it the accent moved.
   useEffect(() => {
     window.dispatchEvent(new Event('sentinel:brand'))
   }, [brand])
+
+  const showApps = group !== 'apps' && group !== 'settings'
+  const panelId = sectionPanelId(group)
+  const activeTabId = sub ? sectionTabId(group, sub) : undefined
+
+  const screen = (
+    <>
+      {group === 'apps' && (
+        <Apps
+          apps={apps}
+          status={core.status}
+          error={error}
+          coreError={core.lastError}
+          onAdd={() => setAddOpen(true)}
+          onRemove={removeApp}
+          onReview={(id) => {
+            setSelectedId(id)
+            goTo('fortify', 'dragnet')
+          }}
+          onRestore={(app) =>
+            void addApp({
+              name: app.name,
+              kind: app.isURL ? 'url' : 'folder',
+              target: app.target,
+            })
+          }
+        />
+      )}
+      {group === 'posture' && (
+        <Posture apps={apps} status={core.status} onGoTo={goToScreen} />
+      )}
+      {group === 'vantage' && <Vantage apps={apps} status={core.status} />}
+      {group === 'fortify' && sub === 'dragnet' && (
+        <Dragnet apps={apps} status={core.status} onOpenApps={() => goTo('apps')} />
+      )}
+      {group === 'fortify' && sub === 'tripwire' && <Tripwire apps={apps} status={core.status} />}
+      {group === 'fortify' && sub === 'carbon' && <Carbon status={core.status} />}
+      {group === 'live' && sub === 'perimeter' && (
+        <Monitor onOpenMaze={() => goTo('live', 'maze')} />
+      )}
+      {group === 'live' && sub === 'maze' && <Maze apps={apps} status={core.status} />}
+      {group === 'copies' && sub === 'nightscope' && (
+        <Nightscope
+          apps={apps}
+          status={core.status}
+          onOpenLineup={() => goTo('copies', 'lineup')}
+        />
+      )}
+      {group === 'copies' && sub === 'lineup' && <Lineup apps={apps} status={core.status} />}
+      {group === 'copies' && sub === 'witness' && <Witness apps={apps} status={core.status} />}
+      {group === 'settings' && sub === 'general' && (
+        <Settings
+          status={core.status}
+          version={core.version}
+          events={events.state}
+          eventCount={events.count}
+          mode="advanced"
+        />
+      )}
+      {group === 'settings' && sub === 'overclock' && <Overclock status={core.status} />}
+    </>
+  )
 
   return (
     <div className="relative min-h-screen text-ivory" data-brand={brand}>
@@ -240,17 +425,14 @@ function Shell({
               className="hidden min-[1600px]:flex flex-1 items-center justify-center"
               aria-label="Features"
             >
-              {grouped.map((section, i) => (
-                <div key={section.key} className="flex shrink-0 items-center gap-0.5">
+              {visible.map((item, i) => (
+                <div key={item.id} className="flex shrink-0 items-center gap-0.5">
                   {i > 0 && <span aria-hidden className="mx-2 h-4 w-px bg-seam" />}
-                  {section.items.map((item) => (
-                    <NavButton
-                      key={item.id}
-                      item={item}
-                      active={screen === item.id}
-                      onClick={() => setScreen(item.id)}
-                    />
-                  ))}
+                  <NavButton
+                    item={item}
+                    active={group === item.id}
+                    onClick={() => goTo(item.id)}
+                  />
                 </div>
               ))}
             </nav>
@@ -297,10 +479,10 @@ function Shell({
                   <NavButton
                     key={item.id}
                     item={item}
-                    active={screen === item.id}
+                    active={group === item.id}
                     wide
                     onClick={() => {
-                      setScreen(item.id)
+                      goTo(item.id)
                       setNavOpen(false)
                     }}
                   />
@@ -316,13 +498,19 @@ function Shell({
           className="scroll-thin mx-auto w-full max-w-[88rem] flex-1 pb-10 outline-none"
         >
           <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-            <h1
-              ref={headingRef}
-              tabIndex={-1}
-              className="text-[24px] font-semibold tracking-[-0.015em] text-ivory outline-none"
-            >
-              {title}
-            </h1>
+            <div>
+              <h1
+                ref={headingRef}
+                id="shell-title"
+                tabIndex={-1}
+                className="text-[24px] font-semibold tracking-[-0.015em] text-ivory outline-none"
+              >
+                {definition.label}
+              </h1>
+              {definition.question && (
+                <p className="mt-1 text-sm text-ash">{definition.question}</p>
+              )}
+            </div>
 
             <div className="flex items-center gap-3">
               {showApps && apps.length > 1 && (
@@ -355,67 +543,32 @@ function Shell({
             </div>
           </div>
 
+          {tabs.length > 0 && (
+            <SectionTabs
+              key={group}
+              groupId={group}
+              groupLabel={definition.label}
+              tabs={tabs}
+              activeId={sub ?? tabs[0].id}
+              onSelect={(id) => goTo(group, id as SubId)}
+            />
+          )}
+
           <div className="mt-5">
             <AnimatePresence mode="wait">
               <motion.div
-                key={screen}
+                key={`${group}/${sub ?? ''}`}
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -4, transition: { duration: 0.08 } }}
                 transition={{ duration: 0.16, ease: 'easeOut' }}
                 className="w-full"
+                role={tabs.length > 0 ? 'tabpanel' : undefined}
+                id={tabs.length > 0 ? panelId : undefined}
+                aria-labelledby={tabs.length > 0 ? activeTabId : undefined}
+                tabIndex={tabs.length > 0 ? 0 : undefined}
               >
-                {screen === 'posture' && (
-                  <Posture apps={apps} status={core.status} onGoTo={(id) => setScreen(id as ScreenId)} />
-                )}
-                {screen === 'apps' && (
-                  <Apps
-                    apps={apps}
-                    status={core.status}
-                    error={error}
-                    coreError={core.lastError}
-                    onAdd={() => setAddOpen(true)}
-                    onRemove={removeApp}
-                    onReview={(id) => {
-                      setSelectedId(id)
-                      setScreen('dragnet')
-                    }}
-                    onRestore={(app) =>
-                      void addApp({
-                        name: app.name,
-                        kind: app.isURL ? 'url' : 'folder',
-                        target: app.target,
-                      })
-                    }
-                  />
-                )}
-                {screen === 'vantage' && <Vantage apps={apps} status={core.status} />}
-                {screen === 'dragnet' && (
-                  <Dragnet apps={apps} status={core.status} onOpenApps={() => setScreen('apps')} />
-                )}
-                {screen === 'maze' && <Maze apps={apps} status={core.status} />}
-                {screen === 'witness' && <Witness apps={apps} status={core.status} />}
-                {screen === 'tripwire' && <Tripwire apps={apps} status={core.status} />}
-                {screen === 'lineup' && <Lineup apps={apps} status={core.status} />}
-                {screen === 'nightscope' && (
-                  <Nightscope
-                    apps={apps}
-                    status={core.status}
-                    onOpenLineup={() => setScreen('lineup')}
-                  />
-                )}
-                {screen === 'carbon' && <Carbon status={core.status} />}
-                {screen === 'perimeter' && <Monitor onOpenMaze={() => setScreen('maze')} />}
-                {screen === 'overclock' && <Overclock status={core.status} />}
-                {screen === 'settings' && (
-                  <Settings
-                    status={core.status}
-                    version={core.version}
-                    events={events.state}
-                    eventCount={events.count}
-                    mode="advanced"
-                  />
-                )}
+                {screen}
               </motion.div>
             </AnimatePresence>
           </div>
@@ -459,7 +612,7 @@ function NavButton({
   onClick,
   wide = false,
 }: {
-  item: { id: ScreenId; label: string; icon: LucideIcon }
+  item: { id: GroupId; label: string; icon: LucideIcon }
   active: boolean
   onClick: () => void
   /** Full-width row, for the narrow-window sidebar. */

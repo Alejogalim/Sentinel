@@ -4,6 +4,13 @@ import type { CoreStatus } from './useCore'
 
 export type EventsStatus = 'idle' | 'connecting' | 'live' | 'error'
 
+/** What the shell needs from the stream: its health, and how much arrived. */
+export type EventsState = {
+  state: EventsStatus
+  count: number
+  last: CoreEvent | null
+}
+
 const RECONNECT_MS = 3000
 
 /**
@@ -26,7 +33,7 @@ export function useEvents(
   status: CoreStatus,
   path = '/api/events',
   onEvent?: (event: CoreEvent) => void,
-) {
+): EventsState {
   const [state, setState] = useState<EventsStatus>('idle')
   const [count, setCount] = useState(0)
   const [last, setLast] = useState<CoreEvent | null>(null)

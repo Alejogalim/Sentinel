@@ -21,6 +21,18 @@ export type AppView = {
   created: string
 }
 
+/** What adding an app takes: a name, and an address, a folder, or both. */
+export type AddAppInput = { name: string; kind: 'url' | 'folder' | 'both'; target: string; root?: string }
+
+/** What the shell hands a screen: the list, the two mutations, the last error. */
+export type AppsState = {
+  apps: AppView[]
+  addApp: (input: AddAppInput) => Promise<CoreApp>
+  removeApp: (id: number) => Promise<void>
+  error: string | null
+  loading: boolean
+}
+
 function toView(a: CoreApp): AppView {
   return {
     id: a.id,
@@ -37,7 +49,7 @@ function toView(a: CoreApp): AppView {
 }
 
 /** The list lives in the core's SQLite store. No core, no list — by design. */
-export function useApps(status: CoreStatus) {
+export function useApps(status: CoreStatus): AppsState {
   const [apps, setApps] = useState<AppView[]>([])
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)

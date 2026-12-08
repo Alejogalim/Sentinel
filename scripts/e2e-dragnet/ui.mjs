@@ -84,15 +84,34 @@ async function scanWait(trigger, label) {
   check(`${label}: scan request answered`, r.status() < 300, `status=${r.status()}`)
 }
 
+// The bar lists groups (Apps, Fortify, Live, Copies, Settings); a feature lives
+// inside one of them as a sub-section tab.
+const GROUPS = ['Apps', 'Fortify', 'Live', 'Copies', 'Settings']
+const FEATURE_GROUP = {
+  Dragnet: 'Fortify',
+  Tripwire: 'Fortify',
+  Carbon: 'Fortify',
+  Perimeter: 'Live',
+  Maze: 'Live',
+  Nightscope: 'Copies',
+  Lineup: 'Copies',
+  Witness: 'Copies',
+  General: 'Settings',
+  Overclock: 'Settings',
+}
+
 async function goScreen(name) {
-  const re = new RegExp(`^${name}`)
+  const feature = FEATURE_GROUP[name]
+  const group = feature ?? name
+  if (!GROUPS.includes(group)) throw new Error(`goScreen: unknown screen "${name}"`)
   const nav = page.getByRole('navigation', { name: 'Features' })
-  if (await visible(nav)) {
-    await nav.getByRole('button', { name: re }).first().click()
-  } else {
-    await page.getByRole('button', { name: 'Open sections' }).click()
-    await page.getByRole('navigation', { name: 'Features' }).getByRole('button', { name: re }).first().click()
-  }
+  if (!(await visible(nav))) await page.getByRole('button', { name: 'Open sections' }).click()
+  // The drawer's own nav is the only "Features" nav in the DOM at this point.
+  await page.getByRole('navigation', { name: 'Features' }).getByRole('button', { name: group, exact: true }).first().click()
+  if (!feature) return
+  const tab = page.getByRole('tab', { name, exact: true })
+  check(`"${name}" opens its "${group}" tab`, !!(await until(() => visible(tab), 5000)))
+  await tab.click()
 }
 
 async function chooseOption(combo, optionName) {
@@ -167,9 +186,84 @@ page.on('response', (r) => {
   }
   badRequests.push(`${status} ${method} ${u.pathname}`)
 })
-page.on('requestfailed', (r) => badRequests.push(`failed ${r.request().method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText ?? ''}`))
+// 'requestfailed' hands over a Request, not a Response. A reload aborts whatever is in
+// flight (the SSE stream included): that is the browser closing it, not the product
+// failing — but only while a reload this script asked for is in progress.
+let reloading = false
+page.on('requestfailed', (r) => {
+  const reason = r.failure()?.errorText ?? ''
+  if (reloading && reason === 'net::ERR_ABORTED') return
+  badRequests.push(`failed ${r.method()} ${new URL(r.url()).pathname} ${reason}`)
+})
+/** Reloads the page, tolerating only the aborts the reload itself causes. */
+async function reload() {
+  reloading = true
+  try {
+    await page.reload({ waitUntil: 'load' })
+  } finally {
+    reloading = false
+  }
+}
 
 await page.goto(ctx.core, { waitUntil: 'domcontentloaded' })
+
+// ---------------------------------------------------------------- 1. Navigation: groups, tabs, persistence
+await step('1. Navigation: group bar, sub-section tabs, arrow keys, stored nav', async () => {
+  const bar = page.getByRole('navigation', { name: 'Features' })
+  const barNames = (await bar.getByRole('button').allInnerTexts()).map((t) => t.trim())
+  eq('bar lists exactly the Sentinel groups', 'Apps,Fortify,Live,Copies,Settings', barNames.join(','))
+
+  await goScreen('Fortify')
+  // A feature screen may render its own h1; the shell's carries the group name.
+  const groupTitle = async () => (await page.locator('#shell-title').innerText()).trim()
+  check('group title is "Fortify"', (await groupTitle()) === 'Fortify')
+  const tabs = page.getByRole('tablist', { name: 'Fortify sections' })
+  check('Fortify shows a tablist', await visible(tabs))
+  const dragnet = page.getByRole('tab', { name: 'Dragnet', exact: true })
+  check('tablist has a "Dragnet" tab', await visible(dragnet))
+  check('Dragnet starts selected', (await dragnet.getAttribute('aria-selected')) === 'true')
+  check('tab name is the feature alone, not the question', (await page.getByRole('tab', { name: /How exposed is my app/ }).count()) === 0)
+  const describedBy = await dragnet.getAttribute('aria-describedby')
+  check('the question travels as the tab description', !!describedBy && (await page.locator(`#${describedBy}`).innerText()).includes('How exposed is my app'))
+  check('roving tabindex: selected tab is 0, the others -1', (await dragnet.getAttribute('tabindex')) === '0' && (await page.getByRole('tab', { name: 'Tripwire', exact: true }).getAttribute('tabindex')) === '-1')
+
+  await dragnet.focus()
+  await page.keyboard.press('ArrowRight')
+  const tripwire = page.getByRole('tab', { name: 'Tripwire', exact: true })
+  check('ArrowRight selects Tripwire', (await tripwire.getAttribute('aria-selected')) === 'true')
+  check('ArrowRight moves focus with the selection', await tripwire.evaluate((el) => el === document.activeElement))
+  const tripwireId = await tripwire.getAttribute('id')
+  check('the panel is labelled by the active tab', await until(async () =>
+    (await page.locator('[role=tabpanel]').getAttribute('aria-labelledby')) === tripwireId))
+
+  await reload()
+  const after = page.getByRole('tab', { name: 'Tripwire', exact: true })
+  check('reload restores fortify/tripwire', await visible(after) && (await after.getAttribute('aria-selected')) === 'true')
+  check('storage keeps the open group and its sub-section', await until(async () => {
+    const raw = await page.evaluate(() => localStorage.getItem('sentinel.nav.v2'))
+    if (!raw) return false
+    const v = JSON.parse(raw)
+    return v.group === 'fortify' && v.subs?.fortify === 'tripwire'
+  }))
+
+  // An install that predates the groups stored only a flat screen name.
+  await page.evaluate(() => {
+    localStorage.removeItem('sentinel.nav.v2')
+    localStorage.setItem('sentinel.screen.v1', 'lineup')
+  })
+  await reload()
+  check('stored screen v1 "lineup" opens Copies', (await groupTitle()) === 'Copies')
+  const lineup = page.getByRole('tab', { name: 'Lineup', exact: true })
+  check('stored screen v1 "lineup" selects the Lineup tab', (await lineup.getAttribute('aria-selected')) === 'true')
+
+  // Back to a fresh install, so the rest of the run starts on Apps.
+  await page.evaluate(() => {
+    localStorage.removeItem('sentinel.nav.v2')
+    localStorage.removeItem('sentinel.screen.v1')
+  })
+  await reload()
+  check('no stored nav opens Apps', (await groupTitle()) === 'Apps')
+})
 
 // ---------------------------------------------------------------- 1. Apps: empty state, validation, add apps
 await step('1. Apps: empty state, add-app validation, add four apps', async () => {
