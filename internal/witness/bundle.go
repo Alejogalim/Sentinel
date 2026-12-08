@@ -87,9 +87,19 @@ type TSA struct {
 }
 
 // Rekor is the transparency-log entry and its inclusion proof.
+//
+// The fields after LogIndex are what make the log half checkable by someone
+// else: Body is the entry the log accepted, PublicKey is the witness key that
+// signed it, and the checkpoint inside the proof is the log's signed tree head.
+// A bundle without them is an older one, and its log half can only be checked
+// on the machine that still holds the private key.
 type Rekor struct {
 	UUID           string          `json:"uuid"`
 	LogIndex       int64           `json:"logIndex"`
+	LogID          string          `json:"logID,omitempty"`
+	IntegratedTime int64           `json:"integratedTime,omitempty"`
+	Body           string          `json:"body,omitempty"`      // base64, exactly as the log returned it
+	PublicKey      string          `json:"publicKey,omitempty"` // PEM of the witness key that signed the entry
 	InclusionProof json.RawMessage `json:"inclusionProof,omitempty"`
 }
 

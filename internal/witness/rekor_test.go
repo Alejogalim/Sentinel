@@ -74,7 +74,15 @@ func TestRekorPublishAndVerify(t *testing.T) {
 		t.Fatalf("inclusion proof is incomplete: %+v", proof)
 	}
 
+	if entry.Body == "" || entry.PublicKey == "" || entry.LogID == "" || entry.IntegratedTime == 0 {
+		t.Fatalf("Publish did not store what a third party needs: %+v", entry)
+	}
+
 	b.Rekor = &entry
+	// The log half must verify from the bundle alone: no private key, no network.
+	if problems := verifyRekorOffline(b); len(problems) > 0 {
+		t.Fatalf("offline verification failed: %v", problems)
+	}
 	ok, problems := VerifyRekor(ctx, b)
 	if !ok {
 		t.Fatalf("VerifyRekor = false, problems %v", problems)
@@ -151,4 +159,31 @@ func hasProblem(problems []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// A real checkpoint from the public log: the signature must verify against the
+// key compiled in, and the root and size must come back as they were signed.
+func TestVerifyCheckpointReadsASignedTreeHead(t *testing.T) {
+	note := "rekor.sigstore.dev - 1193050959916656506\n4178374416\ngn3jfKHB2VQOWcJsnPhYDIT0k1aIONRuYD9VONCuh34=\n\n— rekor.sigstore.dev wNI9ajBFAiEAhSrUtM1HfobfguYJg/ZJAHjh6FZXrKlfhdZedDMsjmkCIA7y7ppgxRSdTWsYv8srE2LUYX3EMDJqK3HrYQlWNDZ+\n"
+	root, size, err := verifyCheckpoint(note)
+	if err != nil {
+		t.Fatalf("verifyCheckpoint: %v", err)
+	}
+	if size != 4178374416 {
+		t.Fatalf("tree size = %d, want 4178374416", size)
+	}
+	if root != "827de37ca1c1d9540e59c26c9cf8580c84f493568838d46e603f5538d0ae877e" {
+		// The fixture's root, hex encoded. Pinned so a change to the parser is
+		// visible rather than silently re-interpreted.
+		t.Fatalf("root = %q", root)
+	}
+
+	// The body is what is signed, so editing it must break the signature. (The
+	// signer's name is not signed; the pinned key is what identifies the log.)
+	if _, _, err := verifyCheckpoint(strings.Replace(note, "4178374416", "4178374417", 1)); err == nil {
+		t.Fatal("checkpoint with an edited tree size was accepted")
+	}
+	if _, _, err := verifyCheckpoint(strings.Replace(note, "gn3jfKHB2VQOWcJsnPhYDIT0k1aIONRuYD9VONCuh34=", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 1)); err == nil {
+		t.Fatal("checkpoint with an edited root was accepted")
+	}
 }

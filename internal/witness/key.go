@@ -141,3 +141,20 @@ func checkKeyPerms(path string) {
 		fmt.Fprintf(os.Stderr, "witness: warning: %s is readable by other users (mode %04o), want 0600\n", path, mode)
 	}
 }
+
+// parseWitnessPublicKey reads the PEM public key a bundle names.
+func parseWitnessPublicKey(pemBytes []byte) (ed25519.PublicKey, error) {
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return nil, errors.New("not PEM")
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, ok := pub.(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("not an Ed25519 public key")
+	}
+	return key, nil
+}

@@ -167,7 +167,18 @@ func Publish(ctx context.Context, b Bundle) (Rekor, error) {
 		return Rekor{}, fmt.Errorf("witness: encode rekor proof: %w", err)
 	}
 
-	return Rekor{UUID: uuid, LogIndex: entry.LogIndex, InclusionProof: proofJSON}, nil
+	// Store the entry itself and the public key that signed it. Without these,
+	// "check the log" means "come back to the machine that holds the private key
+	// and ask it" — which is not a third party verifying anything.
+	return Rekor{
+		UUID:           uuid,
+		LogIndex:       entry.LogIndex,
+		LogID:          entry.LogID,
+		IntegratedTime: entry.IntegratedTime,
+		Body:           entry.Body,
+		PublicKey:      string(pubPEM),
+		InclusionProof: proofJSON,
+	}, nil
 }
 
 // VerifyRekor checks the transparency-log half of a bundle: the entry exists at
@@ -182,6 +193,25 @@ func VerifyRekor(ctx context.Context, b Bundle) (bool, []string) {
 		return false, []string{"bundle has no digest"}
 	}
 
+	// A bundle that carries the entry and the public key is checkable anywhere,
+	// without this machine's private key. That is the point of a public log.
+	if b.Rekor.Body != "" && b.Rekor.PublicKey != "" {
+		problems := verifyRekorOffline(b)
+		// A live read is a cross-check, not a requirement: the log is allowed to
+		// be down, and an entry that moved under us is worth reporting but must
+		// not turn a sound offline proof into a failure.
+		if entry, err := readEntry(ctx, b.Rekor.UUID); err == nil {
+			if entry.LogIndex != b.Rekor.LogIndex {
+				problems = append(problems, fmt.Sprintf("the live entry is at log index %d, bundle says %d", entry.LogIndex, b.Rekor.LogIndex))
+			}
+			if entry.Body != b.Rekor.Body {
+				problems = append(problems, "the live entry body differs from the one in the bundle")
+			}
+		}
+		return len(problems) == 0, problems
+	}
+
+	// Legacy bundle: no stored body or key, so only the local machine can check.
 	entry, err := readEntry(ctx, b.Rekor.UUID)
 	if err != nil {
 		return false, []string{"rekor: cannot read entry: " + err.Error()}
@@ -228,8 +258,18 @@ func digestBytes(digest string) ([]byte, error) {
 }
 
 // checkEntryBody proves the logged body is a hashedrekord for b.Digest signed by
-// our key. Every problem names the field, so the UI can say what changed.
+// our key (the local one, or the key the bundle names). Every problem names the
+// field, so the UI can say what changed.
 func checkEntryBody(b Bundle, encoded string) []string {
+	// The legacy path has no stored key: use the local one, as it always did.
+	pubPEM := b.Rekor.PublicKey
+	return checkEntryBodyWithKey(b, encoded, pubPEM)
+}
+
+// checkEntryBodyWithKey is checkEntryBody against an explicit public key, so a
+// bundle can be checked on a machine that never held the private key. An empty
+// PEM falls back to the local key file, which is what older bundles need.
+func checkEntryBodyWithKey(b Bundle, encoded, pubPEM string) []string {
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return []string{"rekor entry body is not base64"}
@@ -264,15 +304,33 @@ func checkEntryBody(b Bundle, encoded string) []string {
 		problems = append(problems, "rekor entry public key is not base64")
 	}
 
-	// Compare against our own key rather than trusting the key in the entry.
-	priv, err := loadKey()
-	if err != nil {
-		problems = append(problems, "cannot check the rekor signature without the witness key: "+err.Error())
-	} else if !bytes.Equal(keyPEM, PublicKeyPEM(priv)) {
-		problems = append(problems, "rekor entry was signed by a different key")
-	} else if len(sig) > 0 {
-		if err := ed25519.VerifyWithOptions(priv.Public().(ed25519.PublicKey), prehash[:], sig,
-			&ed25519.Options{Hash: crypto.SHA512}); err != nil {
+	// Compare against the key that is supposed to have signed: the one the
+	// bundle names, or — for a bundle written before that field existed — the
+	// local key.
+	var pub ed25519.PublicKey
+	if strings.TrimSpace(pubPEM) != "" {
+		parsed, perr := parseWitnessPublicKey([]byte(pubPEM))
+		if perr != nil {
+			problems = append(problems, "rekor entry public key in the bundle is unreadable: "+perr.Error())
+			return problems
+		}
+		if !bytes.Equal(keyPEM, []byte(pubPEM)) {
+			problems = append(problems, "rekor entry was signed by a different key than the one the bundle names")
+		}
+		pub = parsed
+	} else {
+		priv, err := loadKey()
+		if err != nil {
+			problems = append(problems, "cannot check the rekor signature without the witness key: "+err.Error())
+			return problems
+		}
+		pub = priv.Public().(ed25519.PublicKey)
+		if !bytes.Equal(keyPEM, PublicKeyPEM(priv)) {
+			problems = append(problems, "rekor entry was signed by a different key")
+		}
+	}
+	if len(sig) > 0 && pub != nil {
+		if err := ed25519.VerifyWithOptions(pub, prehash[:], sig, &ed25519.Options{Hash: crypto.SHA512}); err != nil {
 			problems = append(problems, "rekor entry signature does not match the bundle digest")
 		}
 	}
@@ -491,4 +549,40 @@ func readEntry(ctx context.Context, uuid string) (logEntry, error) {
 		return logEntry{}, fmt.Errorf("rekor response has no entry %s", uuid)
 	}
 	return entry, nil
+}
+
+// verifyRekorOffline checks the log half from the bundle alone: the entry body
+// attests to this digest, it was signed by the key the bundle names, its audit
+// path reaches the checkpoint's root, and the checkpoint itself is signed by
+// the log whose key is compiled in.
+func verifyRekorOffline(b Bundle) []string {
+	var problems []string
+
+	problems = append(problems, checkEntryBodyWithKey(b, b.Rekor.Body, b.Rekor.PublicKey)...)
+
+	if len(b.Rekor.InclusionProof) == 0 {
+		return append(problems, "rekor entry has no inclusion proof")
+	}
+	var proof inclusionProof
+	if err := json.Unmarshal(b.Rekor.InclusionProof, &proof); err != nil {
+		return append(problems, "rekor inclusion proof is not valid JSON")
+	}
+	if err := proof.verify(b.Rekor.Body); err != nil {
+		problems = append(problems, "rekor inclusion proof: "+err.Error())
+	}
+
+	// The proof's root is only meaningful if the log signed it.
+	if strings.TrimSpace(proof.Checkpoint) == "" {
+		problems = append(problems, "rekor inclusion proof carries no signed checkpoint")
+	} else if root, size, err := verifyCheckpoint(proof.Checkpoint); err != nil {
+		problems = append(problems, "rekor checkpoint: "+err.Error())
+	} else {
+		if root != proof.RootHash {
+			problems = append(problems, "rekor checkpoint root does not match the inclusion proof")
+		}
+		if size != proof.TreeSize {
+			problems = append(problems, "rekor checkpoint tree size does not match the inclusion proof")
+		}
+	}
+	return problems
 }
