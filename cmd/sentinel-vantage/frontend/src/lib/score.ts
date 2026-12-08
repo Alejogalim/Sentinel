@@ -12,24 +12,27 @@ export type ExposureBand = {
   tone: string
   /** Fill colour for the rail. */
   bar: string
+  /** Badge tone for the band word. */
+  badge: 'verdigris' | 'amber' | 'ember' | 'gold' | 'ash'
 }
 
-const NOTHING_FOUND: ExposureBand = { label: 'Nothing found', tone: 'text-gold', bar: 'bg-gold' }
-const ACCEPTED: ExposureBand = { label: 'Accepted', tone: 'text-gold/80', bar: 'bg-gold/60' }
-const NOT_MEASURED: ExposureBand = { label: 'Not measured', tone: 'text-ash', bar: 'bg-ash-dim' }
+// Green, yellow, red: how exposed the app is at a glance.
+const NOTHING_FOUND: ExposureBand = { label: 'Nothing found', tone: 'text-verdigris', bar: 'bg-verdigris', badge: 'verdigris' }
+const ACCEPTED: ExposureBand = { label: 'Accepted', tone: 'text-gold/80', bar: 'bg-gold/60', badge: 'gold' }
+const NOT_MEASURED: ExposureBand = { label: 'Not measured', tone: 'text-ash', bar: 'bg-ash-dim', badge: 'ash' }
 
 const BANDS: Record<Finding['severity'], ExposureBand> = {
-  critical: { label: 'Severe', tone: 'text-ember', bar: 'bg-ember' },
-  high: { label: 'High', tone: 'text-ember', bar: 'bg-ember' },
-  medium: { label: 'Moderate', tone: 'text-gold', bar: 'bg-gold' },
-  low: { label: 'Low', tone: 'text-ash', bar: 'bg-ash' },
+  critical: { label: 'Severe', tone: 'text-ember', bar: 'bg-ember', badge: 'ember' },
+  high: { label: 'High', tone: 'text-ember', bar: 'bg-ember', badge: 'ember' },
+  medium: { label: 'Moderate', tone: 'text-amber', bar: 'bg-amber', badge: 'amber' },
+  low: { label: 'Low', tone: 'text-verdigris', bar: 'bg-verdigris', badge: 'verdigris' },
 }
 
 /**
  * The band word comes from the worst open closable finding. Structural findings
  * never set it. When nothing open is left but a finding was accepted, the band is
  * "Accepted", not "Nothing found": the risk was seen and taken, not gone. "Nothing
- * found" is neutral gold: a clean scan is not a green number.
+ * found" is green, Moderate yellow, High and Severe red.
  */
 export function exposureBand(report: ScanReport): ExposureBand {
   if (exposureOf(report) === null) return NOT_MEASURED

@@ -1,12 +1,13 @@
 import { cn } from '../../lib/utils'
 
-type Tone = 'gold' | 'ash' | 'ember' | 'verdigris'
+type Tone = 'gold' | 'ash' | 'ember' | 'verdigris' | 'amber'
 
 const tones: Record<Tone, string> = {
   gold: 'border-gold/40 text-gold',
   ash: 'border-seam text-ash',
   ember: 'border-ember/40 text-ember',
   verdigris: 'border-verdigris/40 text-verdigris',
+  amber: 'border-amber/40 text-amber',
 }
 
 export function Badge({
