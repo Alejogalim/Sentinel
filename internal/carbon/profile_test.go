@@ -135,9 +135,9 @@ func TestProfileGitHeadOutsideRepo(t *testing.T) {
 }
 
 // TestProfileBaselineRefDirtyRepo is the scan baseline contract: a clean folder
-// names HEAD, a dirty one names a stash commit whose archive holds the
-// modification, HEAD and the stash list are untouched, and the commit is pinned
-// so Snapshot (and git gc) can still reach it.
+// names HEAD, a dirty one names a commit whose archive holds the modification,
+// HEAD, the index and the stash list are untouched, and the commit is pinned
+// per app so Snapshot (and git gc) can still reach it.
 func TestProfileBaselineRefDirtyRepo(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -168,9 +168,9 @@ func TestProfileBaselineRefDirtyRepo(t *testing.T) {
 		t.Fatal("BaselineRef on a modified tree is not dirty")
 	}
 	if ref == "" || ref == head {
-		t.Fatalf("BaselineRef dirty = %q, want a stash commit, not HEAD %q", ref, head)
+		t.Fatalf("BaselineRef dirty = %q, want a baseline commit, not HEAD %q", ref, head)
 	}
-	if pinned := measureGit(t, repo, "rev-parse", "refs/sentinel/carbon-base"); pinned != ref {
+	if pinned := measureGit(t, repo, "rev-parse", baselineRefName(".")); pinned != ref {
 		t.Fatalf("pinned baseline = %q, want %q so gc keeps it", pinned, ref)
 	}
 	if now := measureGit(t, repo, "rev-parse", "HEAD"); now != head {
@@ -178,6 +178,9 @@ func TestProfileBaselineRefDirtyRepo(t *testing.T) {
 	}
 	if list := measureGit(t, repo, "stash", "list"); list != "" {
 		t.Fatalf("stash list = %q, want empty: a baseline must not push a stash", list)
+	}
+	if cached := measureGit(t, repo, "diff", "--cached", "--name-only"); cached != "" {
+		t.Fatalf("index = %q, want empty: a baseline must not stage into the user's index", cached)
 	}
 	body, err := os.ReadFile(filepath.Join(repo, "src", "pricing.ts"))
 	if err != nil {
@@ -187,7 +190,7 @@ func TestProfileBaselineRefDirtyRepo(t *testing.T) {
 		t.Fatalf("working tree = %q, want the modification left in place", body)
 	}
 
-	// Snapshot must accept the stash commit: that is what Verify builds from.
+	// Snapshot must accept the baseline commit: that is what Verify builds from.
 	tree, err := Snapshot(context.Background(), repo, ref)
 	if err != nil {
 		t.Fatalf("Snapshot at baseline: %v", err)
@@ -202,6 +205,73 @@ func TestProfileBaselineRefDirtyRepo(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "99") {
 		t.Fatalf("baseline copy = %q, want the tracked modification", body)
+	}
+}
+
+// TestProfileBaselineRefUntrackedFiles is the working-tree baseline: a new
+// untracked file the app's code imports is part of the commit BaselineRef names,
+// ignored files are not, and the user's index, work tree and stash list are left
+// exactly as they were.
+func TestProfileBaselineRefUntrackedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	measureWriteFile(t, repo, "web/src/app.ts", `import { rate } from "./rate";`+"\n")
+	measureGit(t, repo, "init", "-q")
+	measureGit(t, repo, "config", "user.email", "test@example.com")
+	measureGit(t, repo, "config", "user.name", "Test")
+	measureGit(t, repo, "add", "-A")
+	measureGit(t, repo, "commit", "-qm", "base")
+	head := measureGit(t, repo, "rev-parse", "HEAD")
+
+	// A staged edit and a new file the tracked edit imports, plus an ignored
+	// file the baseline must not pick up.
+	measureWriteFile(t, repo, "web/src/app.ts", `import { rate } from "./rate";`+"\n"+`export const app = rate;`+"\n")
+	measureGit(t, repo, "add", "web/src/app.ts")
+	measureWriteFile(t, repo, "web/src/rate.ts", "export const rate = 7;\n")
+	measureWriteFile(t, repo, ".gitignore", "*.log\n")
+	measureWriteFile(t, repo, "debug.log", "noise\n")
+	indexBefore := measureGit(t, repo, "diff", "--cached", "--name-only")
+
+	ref, dirty, err := BaselineRef(repo)
+	if err != nil {
+		t.Fatalf("BaselineRef: %v", err)
+	}
+	if !dirty || ref == "" || ref == head {
+		t.Fatalf("BaselineRef = %q,%v; want a baseline commit, not HEAD %q", ref, dirty, head)
+	}
+	if pinned := measureGit(t, repo, "rev-parse", baselineRefName(".")); pinned != ref {
+		t.Fatalf("pinned baseline = %q, want %q", pinned, ref)
+	}
+	if indexAfter := measureGit(t, repo, "diff", "--cached", "--name-only"); indexAfter != indexBefore {
+		t.Fatalf("index = %q, want %q unchanged", indexAfter, indexBefore)
+	}
+	if list := measureGit(t, repo, "stash", "list"); list != "" {
+		t.Fatalf("stash list = %q, want empty", list)
+	}
+
+	tree, err := Snapshot(context.Background(), repo, ref)
+	if err != nil {
+		t.Fatalf("Snapshot at baseline: %v", err)
+	}
+	defer tree.Close()
+	body, err := os.ReadFile(filepath.Join(tree.Dir, "web", "src", "rate.ts"))
+	if err != nil {
+		t.Fatalf("baseline copy is missing the untracked file: %v", err)
+	}
+	if !strings.Contains(string(body), "rate = 7") {
+		t.Fatalf("baseline copy rate.ts = %q", body)
+	}
+	body, err = os.ReadFile(filepath.Join(tree.Dir, "web", "src", "app.ts"))
+	if err != nil {
+		t.Fatalf("read app.ts: %v", err)
+	}
+	if !strings.Contains(string(body), "./rate") {
+		t.Fatalf("baseline copy app.ts = %q, want the import", body)
+	}
+	if _, err := os.Stat(filepath.Join(tree.Dir, "debug.log")); !os.IsNotExist(err) {
+		t.Fatalf("baseline copy holds an ignored file: %v", err)
 	}
 }
 

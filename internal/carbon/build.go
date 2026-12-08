@@ -52,6 +52,13 @@ func (t *Tree) Close() error {
 // which contains only committed files, so a measurement at a commit is the same
 // every run.
 //
+// A working-tree copy holds the app folder itself. A ref copy of an app that
+// belongs to a larger Go module (a monorepo, or the demo app inside Sentinel)
+// reproduces the module around it: the module's go.mod and go.sum plus every Go
+// package folder of the module the app depends on are extracted with the app, so
+// the copy's Go build can run from the module root exactly as it does in place.
+// Tree.Dir always names the app folder inside that layout.
+//
 // The copy leaves out .git, node_modules, symlinks and each project's build
 // output, so a stale bundle is never measured as if the build had just written
 // it. node_modules is not copied but linked: every folder with a package.json
@@ -82,9 +89,11 @@ func Snapshot(ctx context.Context, root, ref string) (*Tree, error) {
 		if err != nil {
 			return fail(err)
 		}
-		if err := snapshotArchive(ctx, root, ref, tree.Dir); err != nil {
+		appDir, err := snapshotArchiveRef(ctx, root, ref, tree.Dir)
+		if err != nil {
 			return fail(err)
 		}
+		tree.Dir = appDir
 		tree.Commit = commit
 	} else {
 		if err := snapshotCopyTree(root, tree.Dir); err != nil {
@@ -136,10 +145,174 @@ func snapshotCommit(ctx context.Context, root, ref string) (string, error) {
 	return commit, nil
 }
 
-// snapshotArchive extracts `git archive <ref>` into dst. Only the tar format is
-// used, so nothing outside git's own semantics is involved.
-func snapshotArchive(ctx context.Context, root, ref, dst string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "archive", "--format=tar", ref)
+// snapshotArchiveRef extracts the ref into dst and returns the folder the app
+// lives in inside it. An app that belongs to a module above its folder brings
+// the module files and the module packages it depends on, laid out the way the
+// repository holds them, so go build can run from the module root in the copy.
+func snapshotArchiveRef(ctx context.Context, root, ref, dst string) (string, error) {
+	top, err := snapshotToplevel(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	appRel, err := filepath.Rel(top, root)
+	if err != nil || strings.HasPrefix(appRel, "..") {
+		appRel = "."
+	}
+	appRel = filepath.ToSlash(appRel)
+
+	paths := snapshotArchivePaths(ctx, root, ref, top, appRel)
+	if err := snapshotArchive(ctx, top, ref, dst, paths); err != nil {
+		return "", err
+	}
+	appDir := filepath.Join(dst, filepath.FromSlash(appRel))
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		return "", fmt.Errorf("carbon: archive %s: %w", ref, err)
+	}
+	return appDir, nil
+}
+
+// snapshotToplevel is the repository root the app folder belongs to.
+func snapshotToplevel(ctx context.Context, root string) (string, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		msg := strings.TrimSpace(err.Error())
+		if ee := new(exec.ExitError); errors.As(err, &ee) {
+			if text := strings.TrimSpace(string(ee.Stderr)); text != "" {
+				msg = text
+			}
+		}
+		return "", fmt.Errorf("carbon: snapshot %s: git toplevel: %s", root, msg)
+	}
+	top := strings.TrimSpace(string(out))
+	if top == "" {
+		return "", fmt.Errorf("carbon: snapshot %s: git named no toplevel", root)
+	}
+	return filepath.Clean(top), nil
+}
+
+// snapshotArchivePaths is what the ref archive must hold for the app to build in
+// place: the app folder, and when the app belongs to a module above it inside
+// the repository, that module's go.mod/go.sum and the module packages the app
+// depends on. Paths are relative to the git toplevel. A path that the ref does
+// not have is left out: the working tree may be ahead of the ref, and one
+// missing path must not fail the whole archive.
+func snapshotArchivePaths(ctx context.Context, root, ref, top, appRel string) []string {
+	paths := []string{appRel}
+	seen := map[string]bool{appRel: true}
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+
+	moduleRoot := snapshotModuleAtOrAbove(root)
+	if moduleRoot != "" && moduleRoot != root && snapshotInside(top, moduleRoot) {
+		moduleRel, err := filepath.Rel(top, moduleRoot)
+		if err == nil && !strings.HasPrefix(moduleRel, "..") {
+			prefix := filepath.ToSlash(moduleRel)
+			if prefix == "." {
+				prefix = ""
+			}
+			modulePath := func(name string) string {
+				if prefix == "" {
+					return name
+				}
+				return prefix + "/" + name
+			}
+			for _, name := range []string{"go.mod", "go.sum"} {
+				if snapshotRefHas(ctx, ref, top, modulePath(name)) {
+					add(modulePath(name))
+				}
+			}
+			for _, dir := range snapshotGoDeps(ctx, root, moduleRoot) {
+				rel, err := filepath.Rel(top, dir)
+				if err != nil || strings.HasPrefix(rel, "..") {
+					continue
+				}
+				p := filepath.ToSlash(rel)
+				if snapshotRefHas(ctx, ref, top, p) {
+					add(p)
+				}
+			}
+		}
+	}
+	return paths
+}
+
+// snapshotModuleAtOrAbove is the nearest folder at or above root that holds a
+// go.mod, or "".
+func snapshotModuleAtOrAbove(root string) string {
+	for d := filepath.Clean(root); ; d = filepath.Dir(d) {
+		if snapshotHasGoMod(d) {
+			return d
+		}
+		if d == filepath.Dir(d) {
+			return ""
+		}
+	}
+}
+
+// snapshotInside reports whether dir is top or a folder under it.
+func snapshotInside(top, dir string) bool {
+	rel, err := filepath.Rel(top, dir)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// snapshotRefHas reports whether path exists in ref. "." always does: the ref
+// names a commit, so its tree is there.
+func snapshotRefHas(ctx context.Context, ref, top, path string) bool {
+	if path == "" || path == "." {
+		return true
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", top, "cat-file", "-e", ref+":"+path)
+	return cmd.Run() == nil
+}
+
+// snapshotGoDeps lists the folders of the working tree's module packages the
+// app's Go packages depend on. The toolchain answers; when it cannot (no go,
+// a tree that does not list), the module files and the app folder are still
+// extracted and the build reports what is missing.
+func snapshotGoDeps(ctx context.Context, appRoot, moduleRoot string) []string {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, goBin, "list", "-deps", "-f", "{{.Dir}}", "./...")
+	cmd.Dir = appRoot
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var dirs []string
+	for _, line := range strings.Split(string(out), "\n") {
+		dir := strings.TrimSpace(line)
+		if dir == "" || seen[dir] {
+			continue
+		}
+		rel, err := filepath.Rel(moduleRoot, dir)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		seen[dir] = true
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
+// snapshotArchive extracts `git archive <ref>` into dst, limited to paths when
+// any are named. Only the tar format is used, so nothing outside git's own
+// semantics is involved.
+func snapshotArchive(ctx context.Context, root, ref, dst string, paths []string) error {
+	args := []string{"-C", root, "archive", "--format=tar", ref}
+	if len(paths) > 0 {
+		args = append(args, "--")
+		args = append(args, paths...)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -334,7 +507,14 @@ func snapshotLinkModules(root, tree string) error {
 	})
 }
 
-// snapshotLinkEntries makes dst a folder of symlinks to src's entries.
+// snapshotNodeTempDirs are node_modules folders a build writes into. They are
+// created empty and writable in the copy instead of linked: linking them makes
+// the build write into the app's install (and the sandbox mounts it read-only,
+// so the build fails with EROFS).
+var snapshotNodeTempDirs = map[string]bool{".vite": true, ".vite-temp": true}
+
+// snapshotLinkEntries makes dst a folder of symlinks to src's entries, except
+// for the tool cache folders a build writes into.
 func snapshotLinkEntries(src, dst string) error {
 	entries, err := os.ReadDir(src)
 	if err != nil {
@@ -344,7 +524,14 @@ func snapshotLinkEntries(src, dst string) error {
 		return fmt.Errorf("carbon: link modules %s: %w", src, err)
 	}
 	for _, e := range entries {
-		if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+		target := filepath.Join(dst, e.Name())
+		if e.IsDir() && snapshotNodeTempDirs[e.Name()] {
+			if err := os.Mkdir(target, 0o755); err != nil {
+				return fmt.Errorf("carbon: link modules %s: %w", src, err)
+			}
+			continue
+		}
+		if err := os.Symlink(filepath.Join(src, e.Name()), target); err != nil {
 			return fmt.Errorf("carbon: link modules %s: %w", src, err)
 		}
 	}
@@ -706,17 +893,23 @@ type buildGoMain struct {
 // it cannot be run when it cannot.
 //
 // A copy of a self-contained app has its go.mod inside the tree, and the
-// toolchain runs there. An app that belongs to a bigger module (a monorepo, or
-// the demo app inside Sentinel) has no go.mod of its own: the copy then cannot
-// build it, because the module files and the sibling packages the app imports
-// are above the app folder. For a working-tree measurement the toolchain runs in
-// that module with the app's package path, reading the same working tree the copy
-// was made from and writing only the binary into the copy. A ref measurement
-// refuses instead of silently measuring the working tree as if it were the ref.
+// toolchain runs there. A copy of an app that belongs to a bigger module keeps
+// that module around the app folder (Snapshot extracts it), so the toolchain
+// runs from the copied module root and the pattern is made relative to it. When
+// the module itself was not copied (it lives above the repository), a
+// working-tree measurement runs in the original module with the app's package
+// path, reading the same working tree the copy was made from and writing only
+// the binary into the copy. A ref measurement refuses instead of silently
+// measuring the working tree as if it were the ref.
 func buildGoContext(t *Tree, pattern string) (cwd, rel, dir, reason string) {
 	cwd, rel, dir, found := buildGoModule(t.Dir, pattern)
 	if found {
 		return cwd, rel, dir, ""
+	}
+	if moduleRoot := buildCopyModuleAbove(t.Dir, t.tmp); moduleRoot != "" {
+		if cwd, rel, ok := buildGoPatternFrom(moduleRoot, t.Dir, pattern); ok {
+			return cwd, rel, dir, ""
+		}
 	}
 	moduleRoot := buildModuleAbove(t.root)
 	if moduleRoot == "" {
@@ -734,6 +927,52 @@ func buildGoContext(t *Tree, pattern string) (cwd, rel, dir, reason string) {
 		return "", "", dir, fmt.Sprintf("the app is not inside the Go module at %s", moduleRoot)
 	}
 	return moduleRoot, "./" + filepath.ToSlash(relToModule), dir, ""
+}
+
+// buildCopyModuleAbove is the nearest go.mod folder strictly above the copy's
+// app folder, without leaving the scratch tree. A working-tree copy has none;
+// a ref copy of an app inside a larger module has the module root there.
+func buildCopyModuleAbove(treeDir, scratch string) string {
+	treeDir = filepath.Clean(treeDir)
+	stop := ""
+	if scratch != "" {
+		stop = filepath.Clean(scratch)
+	}
+	for d := filepath.Dir(treeDir); ; d = filepath.Dir(d) {
+		if snapshotHasGoMod(d) {
+			return d
+		}
+		if d == filepath.Dir(d) || d == stop {
+			return ""
+		}
+	}
+}
+
+// buildGoPatternFrom rewrites a pattern written at the app root so it can be
+// run from the module root: "./api" becomes "./demo/app/api", "./..." becomes
+// "./demo/app/...".
+func buildGoPatternFrom(moduleRoot, appDir, pattern string) (cwd, rel string, ok bool) {
+	clean := buildCleanDir(strings.TrimSuffix(pattern, "/..."))
+	target := appDir
+	if clean != "" {
+		target = filepath.Join(appDir, filepath.FromSlash(clean))
+	}
+	relPath, err := filepath.Rel(moduleRoot, target)
+	if err != nil || strings.HasPrefix(relPath, "..") {
+		return "", "", false
+	}
+	rel = "."
+	if relPath != "." {
+		rel = "./" + filepath.ToSlash(relPath)
+	}
+	if strings.Contains(pattern, "...") {
+		if rel == "." {
+			rel = "./..."
+		} else {
+			rel += "/..."
+		}
+	}
+	return moduleRoot, rel, true
 }
 
 // buildModuleAbove is the nearest folder strictly above root that holds a

@@ -415,6 +415,37 @@ func TestMeasureNoBuild(t *testing.T) {
 	}
 }
 
+// TestMeasureBuildReasonReadable is the message a failed build leaves for the
+// UI: a plain sentence, then at most three compiler lines, without colours or
+// the full concatenated log. A Go build that could not run because its module
+// was not copied gets one short sentence.
+func TestMeasureBuildReasonReadable(t *testing.T) {
+	out := BuildOutput{Kind: "web", Reason: "build failed: npx --no-install tsc -b: exit status 2\n" +
+		"web/src/App.tsx(3,5): error TS2307: Cannot find module './lib/types'\n" +
+		"\x1b[31mweb/src/App.tsx(4,5): error TS2307: Cannot find module './lib/format'\x1b[0m\n" +
+		"web/src/App.tsx(5,5): error TS2307: Cannot find module './x'\n" +
+		"web/src/App.tsx(6,5): error TS2307: Cannot find module './y'"}
+	got := measureBuildReason(out)
+	if !strings.HasPrefix(got, "The web build failed on a copy of your app.") {
+		t.Fatalf("reason = %q, want the plain sentence first", got)
+	}
+	lines := strings.Split(got, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("reason = %q, want the sentence and three error lines", got)
+	}
+	if strings.Contains(got, "\x1b") {
+		t.Fatalf("reason = %q, want no colour escapes", got)
+	}
+	if strings.Contains(got, "./y") || strings.Contains(got, "exit status") {
+		t.Fatalf("reason = %q, want neither the fourth line nor the command header", got)
+	}
+
+	skip := BuildOutput{Kind: "go", Reason: "the app is part of the Go module at /repo; a copy of abc has no go.mod, so its Go build was not measured"}
+	if got := measureBuildReason(skip); got != "The Go build was not measured: the app belongs to a Go module above the copied app folder." {
+		t.Fatalf("go skip reason = %q", got)
+	}
+}
+
 // TestMeasureScoreExposure is the scoring table: weights, rounding to five, the
 // leak floor and the band edges.
 func TestMeasureScoreExposure(t *testing.T) {
@@ -727,6 +758,73 @@ func main() { fmt.Println(computeQuote(3)) }
 	out := outs[0]
 	if !out.Ran {
 		t.Fatalf("go build in a module above the app did not run: %+v", out)
+	}
+	if out.Binary == "" || out.Bytes == 0 {
+		t.Fatalf("output = %+v, want the binary in the copy", out)
+	}
+	if !strings.HasPrefix(out.Binary, tree.Dir) {
+		t.Fatalf("binary %q is not inside the copy %q", out.Binary, tree.Dir)
+	}
+}
+
+// TestBuildSnapshotGoModuleAboveAtRef is the ref measurement of the same
+// layout: the copy keeps the module around the app folder and every module
+// package the app imports, so a go build at the ref runs from the copied module
+// root instead of being refused for a missing go.mod.
+func TestBuildSnapshotGoModuleAboveAtRef(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not installed")
+	}
+	root := t.TempDir()
+	measureWriteFile(t, root, "go.mod", "module example.com/mono\n\ngo 1.21\n")
+	measureWriteFile(t, root, "internal/quote/quote.go", `package quote
+
+func Rate(qty int) int { return qty * 12 }
+`)
+	measureWriteFile(t, root, "app/main.go", `package main
+
+import (
+	"fmt"
+
+	"example.com/mono/internal/quote"
+)
+
+func main() { fmt.Println(quote.Rate(3)) }
+`)
+	measureGit(t, root, "init", "-q")
+	measureGit(t, root, "config", "user.email", "test@example.com")
+	measureGit(t, root, "config", "user.name", "Test")
+	measureGit(t, root, "add", "-A")
+	measureGit(t, root, "commit", "-qm", "base")
+	head := measureGit(t, root, "rev-parse", "HEAD")
+
+	appRoot := filepath.Join(root, "app")
+	tree, err := Snapshot(context.Background(), appRoot, head)
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	defer tree.Close()
+	if tree.Commit != head {
+		t.Fatalf("tree commit = %q, want %q", tree.Commit, head)
+	}
+	if !snapshotHasGoMod(filepath.Dir(tree.Dir)) {
+		t.Fatalf("copy %q has no go.mod above the app folder", tree.Dir)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(tree.Dir), "internal", "quote", "quote.go")); err != nil {
+		t.Fatalf("copy is missing the module package the app imports: %v", err)
+	}
+
+	profile := Profile{Serve: []Serve{{Command: Command{Run: "go run .", Source: "test fixture"}}}}
+	outs := BuildTree(context.Background(), tree, profile)
+	if len(outs) != 1 {
+		t.Fatalf("BuildTree = %+v, want one go build", outs)
+	}
+	out := outs[0]
+	if !out.Ran {
+		t.Fatalf("go build at the ref did not run: %+v", out)
 	}
 	if out.Binary == "" || out.Bytes == 0 {
 		t.Fatalf("output = %+v, want the binary in the copy", out)

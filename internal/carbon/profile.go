@@ -9,7 +9,10 @@ package carbon
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1114,13 +1117,13 @@ func GitHead(root string) (string, bool) {
 }
 
 // BaselineRef names what a scan records as the content it just read. A clean
-// folder names HEAD. A dirty folder names a commit made by `git stash create`,
-// which captures the tracked modifications without touching the work tree, the
-// index or the stash list; that commit is pinned under
-// refs/sentinel/carbon-base so `git gc` cannot drop the baseline Verify builds
-// from. Untracked files are not in it: git has no tree entry for them, so a
-// folder whose only change is untracked falls back to HEAD. It returns "" when
-// the folder is not a git repository or the repository has no commit yet, which
+// folder names HEAD. A dirty folder names a commit whose tree is the app's
+// working tree, tracked changes and untracked non-ignored files alike, made
+// through a temporary index: the user's index, work tree and stash are never
+// touched. That commit is pinned under refs/sentinel/carbon-base/<app> per app,
+// so `git gc` cannot drop the baseline Verify builds from and two apps in one
+// repository do not overwrite each other's baseline. It returns "" when the
+// folder is not a git repository or the repository has no commit yet, which
 // Carbon treats as a working-tree baseline.
 func BaselineRef(root string) (ref string, dirty bool, err error) {
 	root = strings.TrimSpace(root)
@@ -1153,23 +1156,166 @@ func BaselineRef(root string) (ref string, dirty bool, err error) {
 		return head, false, nil
 	}
 	if headErr != nil || head == "" {
-		// A repository with no initial commit has no tracked content to stash
-		// and no commit to name.
+		// A repository with no initial commit has no commit to build from.
 		return "", true, nil
 	}
 
-	stash, err := exec.Command("git", "-C", abs, "stash", "create").Output()
+	topOut, err := exec.Command("git", "-C", abs, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
-		return "", false, fmt.Errorf("carbon: baseline %s: git stash create: %w", root, err)
+		return "", false, fmt.Errorf("carbon: baseline %s: git toplevel: %w", root, err)
 	}
-	commit := strings.TrimSpace(string(stash))
-	if commit == "" {
-		// Only untracked changes: git has no tree entry for them, so HEAD is
-		// the honest baseline.
-		return head, true, nil
+	top := strings.TrimSpace(string(topOut))
+	if top == "" {
+		return "", false, fmt.Errorf("carbon: baseline %s: git named no toplevel", root)
 	}
-	if err := exec.Command("git", "-C", abs, "update-ref", "refs/sentinel/carbon-base", commit).Run(); err != nil {
-		return "", false, fmt.Errorf("carbon: baseline %s: pin %s: %w", root, measureShortRef(commit), err)
+	appRel, err := filepath.Rel(top, abs)
+	if err != nil || strings.HasPrefix(appRel, "..") {
+		appRel = "."
+	}
+	appRel = filepath.ToSlash(appRel)
+
+	commit, err := baselineCommit(top, appRel, head)
+	if err != nil {
+		return "", false, fmt.Errorf("carbon: baseline %s: %w", root, err)
 	}
 	return commit, true, nil
+}
+
+// baselineCommit makes the dirty-tree baseline commit through an index of its
+// own. The temporary index is seeded from HEAD, the app's folder is staged into
+// it (so .gitignore applies and untracked files are included), and the resulting
+// tree becomes a commit on top of HEAD. The user's index and work tree are not
+// read as a staging area and are left exactly as they were. The commit is pinned
+// under the app's own ref.
+func baselineCommit(top, appRel, head string) (string, error) {
+	dir, err := os.MkdirTemp("", "sentinel-carbon-index-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	index := filepath.Join(dir, "index")
+	env := baselineGitEnv(index)
+
+	if _, err := baselineGit(top, env, "read-tree", "HEAD"); err != nil {
+		return "", fmt.Errorf("git read-tree: %w", err)
+	}
+	if _, err := baselineGit(top, env, "add", "-A", "--", appRel); err != nil {
+		return "", fmt.Errorf("git add: %w", err)
+	}
+	tree, err := baselineGit(top, env, "write-tree")
+	if err != nil {
+		return "", fmt.Errorf("git write-tree: %w", err)
+	}
+	if tree == "" {
+		return "", fmt.Errorf("git write-tree named no tree")
+	}
+	commit, err := baselineGit(top, nil, "commit-tree", tree, "-p", head, "-m", "sentinel carbon baseline")
+	if err != nil {
+		return "", fmt.Errorf("git commit-tree: %w", err)
+	}
+	if commit == "" {
+		return "", fmt.Errorf("git commit-tree named no commit")
+	}
+	if err := baselineFreeLegacyRef(top); err != nil {
+		return "", err
+	}
+	if _, err := baselineGit(top, nil, "update-ref", baselineRefName(appRel), commit); err != nil {
+		return "", fmt.Errorf("pin %s: %w", measureShortRef(commit), err)
+	}
+	return commit, nil
+}
+
+// baselineFreeLegacyRef moves an older build's single shared baseline ref out of
+// the way: git cannot hold a ref and refs below it at once, and each app now
+// pins its own. The old commit keeps a pinned ref under the same namespace, so a
+// plan that still names it can be built. Both changes are one transaction.
+func baselineFreeLegacyRef(top string) error {
+	out, err := exec.Command("git", "-C", top, "rev-parse", "--verify", "--quiet", "refs/sentinel/carbon-base").Output()
+	if err != nil {
+		return nil
+	}
+	legacy := strings.TrimSpace(string(out))
+	if legacy == "" {
+		return nil
+	}
+	short := legacy
+	if len(short) > 40 {
+		short = short[:40]
+	}
+	keep := "refs/sentinel/carbon-base/legacy-" + short
+	// Git refuses to create a ref below a name that is still a ref, and it
+	// checks that in one transaction, so the shared ref goes first. The old
+	// commit is written back under its own ref at once; if that fails the
+	// shared ref is put back so the commit is not left unpinned.
+	if _, err := baselineGit(top, nil, "update-ref", "-d", "refs/sentinel/carbon-base"); err != nil {
+		return fmt.Errorf("move legacy baseline ref: %w", err)
+	}
+	if _, err := baselineGit(top, nil, "update-ref", keep, legacy); err != nil {
+		_, _ = baselineGit(top, nil, "update-ref", "refs/sentinel/carbon-base", legacy)
+		return fmt.Errorf("move legacy baseline ref: %w", err)
+	}
+	return nil
+}
+
+// baselineGitEnv is the environment for a git command that must not touch the
+// user's index: the index file a baseline stages into is its own.
+func baselineGitEnv(index string) []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_INDEX_FILE=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "GIT_INDEX_FILE="+index)
+}
+
+// baselineGit runs one git command in dir and returns its trimmed output.
+func baselineGit(dir string, env []string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", errors.New(msg)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// baselineRefName is the per-app ref a baseline commit is pinned under. The
+// sanitised app path keeps it readable; a short hash of the exact path keeps two
+// apps that sanitise alike apart.
+func baselineRefName(appRel string) string {
+	return "refs/sentinel/carbon-base/" + baselineRefSlug(appRel)
+}
+
+// baselineRefSlug turns a root-relative app path into a valid ref component.
+func baselineRefSlug(appRel string) string {
+	if appRel == "" || appRel == "." {
+		return "root"
+	}
+	var b strings.Builder
+	for _, r := range appRel {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	slug := strings.Trim(b.String(), "-.")
+	if len(slug) > 80 {
+		slug = slug[:80]
+	}
+	if slug == "" {
+		slug = "app"
+	}
+	sum := sha256.Sum256([]byte(appRel))
+	return slug + "-" + hex.EncodeToString(sum[:4])
 }

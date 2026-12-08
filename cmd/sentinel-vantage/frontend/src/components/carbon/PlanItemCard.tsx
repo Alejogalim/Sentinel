@@ -34,7 +34,7 @@ export function PlanItemCard({
   return (
     <article
       className={cn(
-        'border-b border-seam/70 px-4 py-6 transition-colors last:border-b-0',
+        'border-b border-seam/70 px-4 py-7 transition-colors last:border-b-0 min-[720px]:px-5',
         checked ? 'bg-basalt/60' : 'bg-transparent',
       )}
     >
@@ -90,9 +90,9 @@ export function PlanItemCard({
             </div>
           </div>
 
-          <p className="mt-2 max-w-[70ch] text-[13px] leading-relaxed text-ash">{item.why}</p>
+          <p className="mt-3 max-w-[70ch] text-[13px] leading-relaxed text-ash">{item.why}</p>
 
-          <div className="mt-3 space-y-1 text-[12px] leading-relaxed">
+          <div className="mt-4 space-y-1.5 text-[12px] leading-relaxed">
             <p id={`${inputId}-stops`} className="flex items-start gap-2 text-ivory">
               <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-gold/80" strokeWidth={1.5} aria-hidden />
               <span className="max-w-[84ch]">
@@ -116,7 +116,7 @@ export function PlanItemCard({
           </div>
 
           {item.evidence.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[11px]">
+            <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[11px]">
               <span className="text-ash">In your code</span>
               {item.evidence.map((e, i) => (
                 <span
@@ -143,7 +143,7 @@ export function PlanItemCard({
           )}
 
           {(item.steps.length > 0 || item.files.length > 0) && (
-            <details className="group mt-3 border-t border-seam/60 pt-3">
+            <details className="group mt-4 border-t border-seam/60 pt-4">
               <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[12px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
                 <ChevronDown
                   className="size-3.5 transition-transform group-open:rotate-180"
@@ -152,7 +152,7 @@ export function PlanItemCard({
                 />
                 What will change
               </summary>
-              <div className="mt-2.5 space-y-3 pl-5">
+              <div className="mt-3 space-y-3.5 pl-5">
                 {item.steps.length > 0 && (
                   <ol className="list-decimal space-y-1 text-[13px] leading-relaxed text-ivory/90">
                     {item.steps.map((step, i) => (

@@ -49,7 +49,7 @@ function DeltaMeter({
         aria-valuemax={100}
         aria-valuenow={Math.round(now)}
         aria-valuetext={`${was === null ? 'not measured before' : `${was}% before`}, ${now}% after. ${n}`}
-        className="relative mt-2 h-1 w-full bg-raised"
+        className="relative mt-2.5 h-1 w-full bg-raised"
       >
         <div className="h-full bg-gold/80" style={{ width: `${now}%` }} />
         {was !== null && (
@@ -61,7 +61,7 @@ function DeltaMeter({
           />
         )}
       </div>
-      <p className="mt-1.5 text-[11px] leading-relaxed text-ash">{n}</p>
+      <p className="mt-2 text-[11px] leading-relaxed text-ash">{n}</p>
     </div>
   )
 }
@@ -85,7 +85,7 @@ function Gates({ gates }: { gates: CarbonGate[] }) {
         const word = gateWord(gate)
         const count = gateCount(gate)
         return (
-          <li key={gate.name} className="flex gap-3 py-3">
+          <li key={gate.name} className="flex gap-3 py-3.5">
             <GateIcon icon={word.icon} />
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -194,7 +194,7 @@ export function ResultsPanel({
       </h2>
 
       <div className="p-6 min-[720px]:p-8">
-        <div className="grid grid-cols-1 gap-8 min-[860px]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <div className="grid grid-cols-1 gap-7 [@media(min-width:1280px)_and_(min-height:800px)]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] [@media(min-width:1280px)_and_(min-height:800px)]:gap-10">
           <div>
             <p className="text-[13px] text-ash">Exposure, before and after</p>
             <p className="sr-only">
@@ -265,9 +265,9 @@ export function ResultsPanel({
             )}
           </div>
 
-          <div className="border-t border-seam pt-5 min-[860px]:border-l min-[860px]:border-t-0 min-[860px]:pl-8 min-[860px]:pt-0">
+          <div className="border-t border-seam pt-6 [@media(min-width:1280px)_and_(min-height:800px)]:border-l [@media(min-width:1280px)_and_(min-height:800px)]:border-t-0 [@media(min-width:1280px)_and_(min-height:800px)]:pl-10 [@media(min-width:1280px)_and_(min-height:800px)]:pt-0">
             {rows.length > 0 ? (
-              <div className="space-y-4">
+              <div className="space-y-5">
                 {rows.map((row) => (
                   <DeltaMeter key={row.label} label={row.label} before={row.before} after={row.after} n={row.n} />
                 ))}
@@ -281,12 +281,12 @@ export function ResultsPanel({
         </div>
       </div>
 
-      <div className="border-t border-seam px-6 py-5 min-[720px]:px-8">
+      <div className="border-t border-seam px-6 py-6 min-[720px]:px-8">
         <h3 className="text-[12px] text-ash">Checks on the hardened copy</h3>
         <Gates gates={gates} />
       </div>
 
-      <div className="border-t border-seam px-6 py-5 min-[720px]:px-8">
+      <div className="border-t border-seam px-6 py-6 min-[720px]:px-8">
         <h3 className="text-[12px] text-ash">What this doesn’t cover</h3>
         <p className="mt-1 max-w-[76ch] text-[12px] leading-relaxed text-ash">
           Code that runs on your server, a determined person with enough time, and a leak of your

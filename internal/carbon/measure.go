@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -254,6 +255,7 @@ func measureBuildInfo(results []buildResult) BuildInfo {
 	var info BuildInfo
 	var commands, reasons []string
 	seenCommand := map[string]bool{}
+	seenReason := map[string]bool{}
 	for _, r := range results {
 		out := r.out
 		if out.Command != "" && !seenCommand[out.Command] {
@@ -267,18 +269,72 @@ func measureBuildInfo(results []buildResult) BuildInfo {
 			info.Seconds += out.Seconds
 			continue
 		}
-		if out.Reason != "" {
-			reasons = append(reasons, out.Reason)
+		if out.Reason == "" {
+			continue
 		}
+		reason := measureBuildReason(out)
+		if seenReason[reason] {
+			continue
+		}
+		seenReason[reason] = true
+		reasons = append(reasons, reason)
 	}
 	info.Command = strings.Join(commands, "; ")
-	info.Reason = strings.Join(reasons, "; ")
+	info.Reason = strings.Join(reasons, "\n")
 	info.Seconds = buildRoundSeconds(info.Seconds)
 	if len(results) == 0 {
 		info.Reason = "no build command: the profile names no web or Go build"
 	}
 	return info
 }
+
+// measureBuildReason writes one build that did not run as a plain sentence a
+// user can read. A compiler failure keeps the first three output lines; the
+// rest of the log stays in the build row, not in the stored reason.
+func measureBuildReason(out BuildOutput) string {
+	kind := "web"
+	if out.Kind == "go" {
+		kind = "Go"
+	}
+	if strings.HasPrefix(out.Reason, "the app is part of the Go module") {
+		return "The Go build was not measured: the app belongs to a Go module above the copied app folder."
+	}
+	if strings.HasPrefix(out.Reason, "build timed out") {
+		return fmt.Sprintf("The %s build timed out on a copy of your app.", kind)
+	}
+	if strings.HasPrefix(out.Reason, "build failed:") {
+		sentence := fmt.Sprintf("The %s build failed on a copy of your app.", kind)
+		if lines := measureBuildErrorLines(out.Reason, 3); len(lines) > 0 {
+			sentence += "\n" + strings.Join(lines, "\n")
+		}
+		return sentence
+	}
+	return out.Reason
+}
+
+// measureBuildErrorLines keeps the first n lines of a failed build's output,
+// leaving out the command header and package-manager script banners. Tool
+// colours are stripped: the sentence is read by a person, not a terminal.
+func measureBuildErrorLines(reason string, n int) []string {
+	var lines []string
+	for _, line := range strings.Split(reason, "\n") {
+		line = strings.TrimSpace(measureANSI.ReplaceAllString(line, ""))
+		if line == "" || strings.HasPrefix(line, ">") {
+			continue
+		}
+		if strings.HasPrefix(line, "build failed:") && !strings.Contains(strings.ToLower(line), "error") {
+			continue
+		}
+		lines = append(lines, line)
+		if len(lines) == n {
+			break
+		}
+	}
+	return lines
+}
+
+// measureANSI matches the colour escapes a build tool writes to a terminal.
+var measureANSI = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
 // measureTruthCounts is the n behind every percentage.
 func measureTruthCounts(truth gtTruth) Counts {

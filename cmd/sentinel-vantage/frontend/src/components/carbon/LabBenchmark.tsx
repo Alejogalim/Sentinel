@@ -400,7 +400,7 @@ export function LabBenchmark({ status }: { status: CoreStatus }) {
 
   return (
     <details className="group mt-10 border border-seam bg-basalt">
-      <summary className="flex cursor-pointer list-none items-start justify-between gap-4 px-5 py-4 [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-start justify-between gap-4 px-5 py-5 [&::-webkit-details-marker]:hidden">
         <div>
           <h2 className="text-sm font-medium text-ivory">Lab benchmark</h2>
           <p className="mt-1 max-w-[70ch] text-[12px] leading-relaxed text-ash">
@@ -418,7 +418,7 @@ export function LabBenchmark({ status }: { status: CoreStatus }) {
         </div>
       </summary>
 
-      <div className="border-t border-seam px-5 py-5">
+      <div className="border-t border-seam px-5 py-6">
         <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-sm text-ivory">Two builds, measured against each other</p>

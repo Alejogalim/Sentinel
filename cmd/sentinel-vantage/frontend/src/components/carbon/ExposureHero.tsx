@@ -24,14 +24,14 @@ function Meter({ row }: { row: ComponentRow }) {
         aria-valuemax={100}
         aria-valuenow={Math.round(width)}
         aria-valuetext={row.n}
-        className="mt-2 h-1 w-full overflow-hidden bg-raised"
+        className="mt-2.5 h-1 w-full overflow-hidden bg-raised"
       >
         <div
           className="h-full bg-gold/80 transition-[width] duration-700 ease-out"
           style={{ width: `${width}%` }}
         />
       </div>
-      <p className="mt-1.5 text-[11px] leading-relaxed text-ash">{row.n}</p>
+      <p className="mt-2 text-[11px] leading-relaxed text-ash">{row.n}</p>
     </div>
   )
 }
@@ -87,10 +87,10 @@ export function ExposureHero({
                 ? `Measured at commit ${measurement.commit}.`
                 : 'Measured from the folder as it is now.'}
           </p>
-          <div className="grid grid-cols-1 gap-8 p-6 min-[860px]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] min-[720px]:p-8">
+          <div className="grid grid-cols-1 gap-7 p-6 min-[720px]:p-8 [@media(min-width:1280px)_and_(min-height:800px)]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] [@media(min-width:1280px)_and_(min-height:800px)]:gap-10">
             <div aria-hidden>
               <p className="text-[13px] text-ash">A copier can read</p>
-              <div className="mt-1 flex items-end gap-4">
+              <div className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2">
                 <span
                   className={cn(
                     'font-display text-[64px] leading-[0.9] tracking-[-0.02em] tabular-nums',
@@ -105,10 +105,10 @@ export function ExposureHero({
                   {bandLabel(measurement.band)} exposure
                 </span>
               </div>
-              <p className="mt-4 max-w-[34ch] text-[15px] leading-relaxed text-ivory">
+              <p className="mt-5 max-w-[34ch] text-[15px] leading-relaxed text-ivory">
                 of your sensitive code, straight from what {appName} ships.
               </p>
-              <p className="mt-3 text-[11px] text-ash">
+              <p className="mt-3 text-[11px] leading-relaxed text-ash">
                 {measurement.dirty
                   ? 'Measured from your working tree, including uncommitted changes.'
                   : measurement.commit
@@ -117,8 +117,8 @@ export function ExposureHero({
               </p>
             </div>
 
-            <div className="space-y-4 border-t border-seam pt-5 min-[860px]:border-l min-[860px]:border-t-0 min-[860px]:pl-8 min-[860px]:pt-0">
-              <div role="group" aria-label="What a copier can read" className="space-y-4">
+            <div className="space-y-5 border-t border-seam pt-6 min-[720px]:pt-7 [@media(min-width:1280px)_and_(min-height:800px)]:border-l [@media(min-width:1280px)_and_(min-height:800px)]:border-t-0 [@media(min-width:1280px)_and_(min-height:800px)]:pl-10 [@media(min-width:1280px)_and_(min-height:800px)]:pt-0">
+              <div role="group" aria-label="What a copier can read" className="space-y-5">
                 {rows.map((row) => (
                   <Meter key={row.key} row={row} />
                 ))}
@@ -144,7 +144,7 @@ export function ExposureHero({
       )}
 
       {summary && (
-        <p className="border-t border-seam px-6 py-4 text-[13px] leading-relaxed text-ivory min-[720px]:px-8">
+        <p className="border-t border-seam px-6 py-5 text-[13px] leading-relaxed text-ivory min-[720px]:px-8">
           <span className="block max-w-[78ch]">{summary}</span>
         </p>
       )}

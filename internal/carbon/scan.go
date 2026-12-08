@@ -70,7 +70,7 @@ func Scan(ctx context.Context, app store.App, client ai.Client, model string, pr
 	}
 	jewels := FindCrownJewels(abs, p)
 	// Commit is what was scanned, not just HEAD: a dirty folder records a
-	// stash commit so Measure's ground truth is the content Scan read. A
+	// baseline commit so Measure's ground truth is the content Scan read. A
 	// folder that is not a git repo stays "" (the working tree is the baseline).
 	commit, _, baseErr := BaselineRef(abs)
 	if baseErr != nil {

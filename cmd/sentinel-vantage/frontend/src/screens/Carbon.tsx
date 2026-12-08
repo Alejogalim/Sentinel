@@ -510,7 +510,7 @@ export function Carbon({ status }: { status: CoreStatus }) {
           )}
         </div>
 
-        <section aria-labelledby="carbon-plan-title" className="mt-8">
+        <section aria-labelledby="carbon-plan-title" className="mt-10">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 id="carbon-plan-title" className="text-[17px] font-medium tracking-[-0.01em] text-ivory">
               What to change
@@ -521,7 +521,14 @@ export function Carbon({ status }: { status: CoreStatus }) {
                 : 'Nothing to change'}
             </p>
           </div>
-          <div className="mt-2 border-t border-seam">
+          {plan.items.length > 0 && (
+            <p className="mt-2 max-w-[76ch] text-[12px] leading-relaxed text-ash">
+              {verify
+                ? 'Check again after your agent makes another change. A change that fails is marked on its card.'
+                : 'Recommended changes are selected. Your agent works on a branch and reverts anything that breaks the app.'}
+            </p>
+          )}
+          <div className="mt-4 border-t border-seam">
             {plan.items.length > 0 ? (
               plan.items.map((item: CarbonItem, index) => {
                 const verdict = verdicts.get(item.id)
@@ -545,7 +552,7 @@ export function Carbon({ status }: { status: CoreStatus }) {
           </div>
         </section>
 
-        <div className="mt-5">
+        <div className="mt-6">
           <RejectedDisclosure plan={plan} />
           <OriginNote plan={plan} />
         </div>
@@ -561,59 +568,50 @@ export function Carbon({ status }: { status: CoreStatus }) {
 
       {content}
 
+      <LabBenchmark status={status} />
+
       {showFooter && plan && (
-        <div className="sticky bottom-0 z-20 -mx-6 mt-8 border-t border-seam bg-void px-6 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              {plan.items.length > 0 ? (
-                <>
-                  <p className="text-sm text-ivory">
-                    {selected.size} of {plan.items.length}{' '}
-                    {plan.items.length === 1 ? 'change' : 'changes'} selected
-                  </p>
-                  <p className="mt-0.5 max-w-[70ch] text-[11px] leading-relaxed text-ash">
-                    {verify
-                      ? 'Check again after your agent makes another change. A change that fails is marked on its card.'
-                      : 'Recommended changes are selected. Your agent works on a branch and reverts anything that breaks the app.'}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <p className="text-sm text-ivory">Nothing to change</p>
-                  <p className="mt-0.5 max-w-[70ch] text-[11px] leading-relaxed text-ash">
-                    Rescan after you change the app.
-                  </p>
-                </>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {verify ? (
-                <Button
-                  variant="primary"
-                  onClick={check}
-                  loading={carbon.starting === 'verify'}
-                >
-                  Check my app
+        <>
+          <div aria-hidden className="h-16" />
+          <div
+            data-carbon-footer
+            className="sticky bottom-0 z-20 -mx-6 border-t border-seam bg-void px-6 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <p className="text-sm text-ivory">
+                {plan.items.length > 0
+                  ? `${selected.size} of ${plan.items.length} ${
+                      plan.items.length === 1 ? 'change' : 'changes'
+                    } selected`
+                  : 'Nothing to change — rescan after you change the app.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {verify ? (
+                  <Button
+                    variant="primary"
+                    onClick={check}
+                    loading={carbon.starting === 'verify'}
+                  >
+                    Check my app
+                  </Button>
+                ) : plan.items.length > 0 ? (
+                  <AgentLaunch
+                    agents={agents}
+                    choice={choice}
+                    disabled={selected.size === 0}
+                    busy={launchBusy}
+                    onChoice={setChoice}
+                    onLaunch={(c) => void harden(c)}
+                  />
+                ) : null}
+                <Button variant="secondary" onClick={rescan} disabled={carbon.starting !== null}>
+                  Rescan
                 </Button>
-              ) : plan.items.length > 0 ? (
-                <AgentLaunch
-                  agents={agents}
-                  choice={choice}
-                  disabled={selected.size === 0}
-                  busy={launchBusy}
-                  onChoice={setChoice}
-                  onLaunch={(c) => void harden(c)}
-                />
-              ) : null}
-              <Button variant="secondary" onClick={rescan} disabled={carbon.starting !== null}>
-                Rescan
-              </Button>
+              </div>
             </div>
           </div>
-        </div>
+        </>
       )}
-
-      <LabBenchmark status={status} />
 
       <ScanConsentDialog
         open={consentOpen}
