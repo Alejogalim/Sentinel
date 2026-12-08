@@ -35,3 +35,5 @@ sk-test-1234567890abcdefghij
 sk-proj-AbCdEf1234GhIjKl5678MnOp
 sk-proj-0123456789abcdefghij
 AKIAQ3ZT7MVRWPLNXK4B
+# Carbon scan fixtures: Stripe's documented example key (internal/carbon/scan_test.go, internal/carbon/testdata/scan/tradequote/web/src/config.ts).
+sk_live_4eC39HqLyjWDarjtT1zdp7dc

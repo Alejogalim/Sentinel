@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/carbon"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/fixplan"
 	"github.com/Alejogalim/sentinel/internal/mcp"
@@ -147,7 +148,7 @@ func (e *mcpEnv) tools() []mcp.Tool {
 		},
 		{
 			Name:        "get_fix_plan",
-			Description: "Ordered fix plan (schema sentinel.fixplan/v1) from the stored findings: severity first, autofix first, at most maxItems (default 10, cap 25). Risk is reported as unknown. Also answers protections: Fortify's plan items (T-canaries, M-honest, M-trap) with their status, detail and files. They are not findings — never scored, never counted in Exposure, and not cut by maxItems — and each one is previewed and applied with preview_fix/apply_fix by its item id.",
+			Description: "Ordered fix plan (schema sentinel.fixplan/v1) from the stored findings: severity first, autofix first, at most maxItems (default 10, cap 25). Risk is reported as unknown. Also answers protections: Fortify's plan items (T-canaries, M-honest, M-trap) with their status, detail and files. They are not findings — never scored, never counted in Exposure, and not cut by maxItems — and each one is previewed and applied with preview_fix/apply_fix by its item id. A `hardening` array carries Carbon's stored plan items (C-...) for the app, empty when it was never scanned; verify_fix accepts each of those ids.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"maxItems":{"type":"integer","minimum":1,"maximum":25}}`, []string{"appId"}),
 			Call:        e.toolFixPlan,
 		},
@@ -681,7 +682,24 @@ func (e *mcpEnv) toolFixPlan(ctx context.Context, args json.RawMessage) (any, er
 	} else {
 		plan.Protections = prot
 	}
-	return plan, nil
+	// Carbon's plan is additive in the same way: its items are hardening work, not
+	// findings, so they are never scored or cut. A store error is logged and
+	// leaves the list empty instead of failing the fix plan over it.
+	hardening := []carbon.Item{}
+	if hp, ok, err := carbon.LoadPlan(ctx, e.st, app.ID); err != nil {
+		fmt.Fprintf(os.Stderr, "mcp: loading Carbon's plan for app %d: %v\n", app.ID, err)
+	} else if ok && hp.Items != nil {
+		hardening = hp.Items
+	}
+	return fixPlanAnswer{Plan: plan, Hardening: hardening}, nil
+}
+
+// fixPlanAnswer is the fix plan plus Carbon's hardening items. The embedded plan
+// keeps the sentinel.fixplan/v1 shape byte for byte; `hardening` is additive,
+// like `protections`, and never enters the ordered findings or their counts.
+type fixPlanAnswer struct {
+	fixplan.Plan
+	Hardening []carbon.Item `json:"hardening"`
 }
 
 // protections is Fortify's plan for the app, reduced to what an agent works from.

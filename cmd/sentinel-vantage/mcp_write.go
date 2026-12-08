@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/carbon"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/fixplan"
 	"github.com/Alejogalim/sentinel/internal/maze"
@@ -59,7 +60,7 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 		},
 		{
 			Name:        "verify_fix",
-			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, for T-canaries a Tripwire check of the source and, with build:true, of the real build output (closed only when every mark ships, closed_source_only when they are all in source but nothing was built), and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). With build:true a Dragnet item's production build runs the project's own build script on a scratch copy: that is project code, so it needs --write, and it runs inside bwrap without network when bwrap is installed, otherwise unsandboxed. Its output is searched for the finding and for sourcemaps; without build:true the verdict is closed_source_only. A secret closes as closed_pending_rotation until a person records the rotation in Sentinel; MCP cannot record it. Records the verdict. An item still open after two checks is needs_human.",
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, for T-canaries a Tripwire check of the source and, with build:true, of the real build output (closed only when every mark ships, closed_source_only when they are all in source but nothing was built), and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). With build:true a Dragnet item's production build runs the project's own build script on a scratch copy: that is project code, so it needs --write, and it runs inside bwrap without network when bwrap is installed, otherwise unsandboxed. Its output is searched for the finding and for sourcemaps; without build:true the verdict is closed_source_only. A secret closes as closed_pending_rotation until a person records the rotation in Sentinel; MCP cannot record it. Records the verdict. An item still open after two checks is needs_human. For a C- item (Carbon's hardening plan) it runs the build, test and smoke gates for that item and answers closed, still_open, cannot_verify, or still_open with a detail starting BROKE THE APP: when the change broke the app, which the agent must revert.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1},"build":{"type":"boolean"}}`, []string{"appId", "itemId"}),
 			Call:        e.toolVerifyFix,
 		},
@@ -382,8 +383,10 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 		verdict, detail, err = verifyPerimeter(app, a.Upstream)
 	case a.ItemID == itemHonest, a.ItemID == itemTrap:
 		verdict, detail, err = e.verifyProtection(ctx, app, a.ItemID)
+	case carbonItemID.MatchString(a.ItemID):
+		verdict, detail, err = e.verifyHardening(ctx, app, a.ItemID)
 	default:
-		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet) or R- (Red Team), or are H-build, T-canaries, P-perimeter, M-honest or M-trap"}
+		err = &mcp.ToolError{Code: "not_found", Message: "item ids start with D- (Dragnet), R- (Red Team) or C- (Carbon hardening), or are H-build, T-canaries, P-perimeter, M-honest or M-trap"}
 	}
 	if err != nil {
 		return nil, err
@@ -417,6 +420,79 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 		"verifyCount": row.VerifyCount,
 		"status":      status,
 	}, nil
+}
+
+// verifyHardening proves one Carbon plan item the way POST /api/carbon/verify
+// does: the plan is loaded, the item's gates run against the working tree, and
+// the result is stored with the plan's statuses updated and the after
+// measurement saved when the build produced one. The MCP verdict uses the
+// contract's mapping: a change that broke the app reads still_open with a detail
+// starting BROKE THE APP:, so the prompt's revert rule can fire on it.
+func (e *mcpEnv) verifyHardening(ctx context.Context, app store.App, itemID string) (string, string, error) {
+	if strings.TrimSpace(app.Root) == "" {
+		return "", "", &mcp.ToolError{Code: "conflict", Message: "this app has no source folder: Carbon verifies a folder, not a URL"}
+	}
+	plan, ok, err := carbon.LoadPlan(ctx, e.st, app.ID)
+	if err != nil {
+		return "", "", err
+	}
+	if !ok {
+		return "", "", &mcp.ToolError{Code: "conflict", Message: "this app has no hardening plan yet: scan it in Carbon first"}
+	}
+	known := false
+	for _, item := range plan.Items {
+		if item.ID == itemID {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return "", "", &mcp.ToolError{Code: "not_found", Message: fmt.Sprintf("hardening item %s is not in this app's plan", itemID)}
+	}
+
+	// Run the same job POST /api/carbon/verify starts, so an HTTP verify and
+	// this call cannot rewrite the plan at the same time. A job already holding
+	// the app is a refused resource: the agent calls again when it finishes
+	// instead of racing a second build over the same folder.
+	var result carbon.VerifyResult
+	job, err := carbon.Start(app.ID, carbon.JobKindVerify, func(ctx context.Context, progress carbon.Progress) error {
+		var runErr error
+		result, runErr = carbonVerifyRun(ctx, e.st, app, []string{itemID}, progress)
+		return runErr
+	})
+	if err != nil {
+		if errors.Is(err, carbon.ErrJobRunning) {
+			return "", "", &mcp.ToolError{
+				Code:    "conflict",
+				Message: fmt.Sprintf("Carbon is already working on this app (%s); call verify_fix again when it finishes", job.Kind),
+			}
+		}
+		return "", "", err
+	}
+	if _, err := carbon.Wait(ctx, app.ID); err != nil {
+		return "", "", err
+	}
+	for _, v := range result.Items {
+		if v.ID != itemID {
+			continue
+		}
+		verdict, detail := carbonMCPVerdict(v)
+		return verdict, detail, nil
+	}
+	return carbon.VerdictCannotVerify, "Sentinel's verification answered no verdict for " + itemID, nil
+}
+
+// carbonMCPVerdict maps one Carbon verdict to verify_fix's answer. A change that
+// broke the app reads still_open with the BROKE THE APP: prefix the agent prompt
+// looks for; cannot_verify is passed through, never rounded to a pass.
+func carbonMCPVerdict(v carbon.ItemVerdict) (string, string) {
+	switch v.Verdict {
+	case carbon.VerdictClosed, carbon.VerdictStillOpen, carbon.VerdictCannotVerify:
+		return v.Verdict, v.Detail
+	case carbon.VerdictBrokeApp:
+		return carbon.VerdictStillOpen, "BROKE THE APP: " + v.Detail
+	}
+	return carbon.VerdictCannotVerify, v.Detail
 }
 
 // branchInHead reports whether the commit at the tip of branch is contained in
@@ -706,6 +782,11 @@ const (
 	itemHonest = protect.ItemHonest
 	itemTrap   = protect.ItemTrap
 )
+
+// carbonItemID is Carbon's plan item ids, the ^C-[a-z0-9-]+$ shape the catalog
+// defines. Matching it here routes a C- id to Carbon's gates instead of letting
+// it fall through to the not_found answer.
+var carbonItemID = regexp.MustCompile(`^C-[a-z0-9-]+$`)
 
 // resolvedItem is one fix the fix tools can preview, check and apply, whatever
 // kind of item it is. Diff and Files are what a reviewer reads; SelfCheck proves
