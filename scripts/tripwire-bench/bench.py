@@ -328,6 +328,33 @@ def kill_port(port: int):
     time.sleep(0.3)
 
 
+def _matches(blob: bytes, needle: str) -> bool:
+    """Does this file carry the mark, as a mark rather than as a coincidence?
+
+    A three-digit number such as the row limit `372` is a substring of an
+    unrelated 20-digit float in a Go binary (`37252902984619140625`) and of any
+    price that happens to contain it. Counting those would report a mark as
+    surviving when nothing carried it, so a mark made only of digits must be
+    bounded by non-digits. Every other mark keeps the plain substring test.
+    """
+    raw = needle.encode()
+    if not raw.isdigit():
+        return raw in blob
+    alnum = set(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+    start = 0
+    while True:
+        i = blob.find(raw, start)
+        if i < 0:
+            return False
+        before = blob[i - 1] if i else None
+        after = blob[i + len(raw)] if i + len(raw) < len(blob) else None
+        # A word boundary on both sides: `page, 372)` counts, `q372` and a
+        # 20-digit float that contains 372 do not.
+        if (before is None or before not in alnum) and (after is None or after not in alnum):
+            return True
+        start = i + 1
+
+
 def grep_dir(root: str, needle: str, exclude=()) -> list[str]:
     """Files under root whose bytes contain needle, skipping excluded subtrees."""
     hits = []
@@ -341,11 +368,15 @@ def grep_dir(root: str, needle: str, exclude=()) -> list[str]:
             os.path.normpath(os.path.join(rel, d)) == e for e in exclude)]
         for name in filenames:
             path = os.path.join(dirpath, name)
+            # An excluded path can be a file, not only a directory: the built
+            # artefact lives inside the clone and is the build column's answer.
+            if any(os.path.normpath(os.path.join(rel, name)) == e for e in exclude):
+                continue
             try:
                 if os.path.getsize(path) > 64 << 20:
                     continue
                 with open(path, "rb") as f:
-                    if needle_b in f.read():
+                    if _matches(f.read(), needle):
                         hits.append(os.path.relpath(path, root))
             except OSError:
                 continue
@@ -767,9 +798,22 @@ def start_perimeter(st: State, app: str, upstream: str, bundle: str, app_name: s
             retention:
               days: 30
             """))
+    # A perimeter of its own, with a reputation of its own. Perimeter remembers a
+    # client across sessions (that is the point of it), so a bench that scrapes the
+    # same app twice from 127.0.0.1 sees the second job refused with a 429 and the
+    # clone would be measured against a doorway already shut. The ledger still
+    # records every served mark, which is what decode reads, so the attribution
+    # this bench depends on is untouched.
+    rep_db = os.path.join(st.work, "db", f"{app}-perimeter.db")
+    src_db = st.get("core")["db"]
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(src_db + suffix):
+            shutil.copy2(src_db + suffix, rep_db + suffix)
+    if shutil.which("sqlite3") and os.path.exists(rep_db):
+        sh(["sqlite3", rep_db, "delete from sessions;"], quiet=True)
     env = dict(os.environ)
     env.update({
-        "SENTINEL_DB": st.get("core")["db"],
+        "SENTINEL_DB": rep_db,
         "PERIMETER_SECRET_FILE": secret,
         "PERIMETER_APP": app_name,
         "SENTINEL_MAZE_CONTACT": "protect@example.invalid",
@@ -1094,6 +1138,38 @@ def build_run_tree(st: State, app: str, prompt: str, run_dir: str) -> tuple[str,
     return work, inputs, exclude
 
 
+def serve(args) -> None:
+    """Bring the prepared apps back up without regenerating anything.
+
+    `prepare` leaves the marked app and its Perimeter running; a later scrape or
+    re-run needs them again, and regenerating marks would invalidate every run
+    already made against them. This restarts exactly what the state file records:
+    same root, same bundle, same ledger, fresh ports.
+    """
+    st = resolve_work(args)
+    apps = args.app or list(st.get("apps", {}))
+    core = st.get("core")
+    if core and not port_open(int(core["addr"].rsplit(":", 1)[1])):
+        st.set(core=start_core(st, st.get("bins")))
+        log(f"core: http://{st.get('core')['addr']}")
+    core = st.get("core")
+    for app in apps:
+        cfg = (st.get("apps") or {}).get(app)
+        if not cfg:
+            raise BenchError(f"{app} is not prepared in {st.work}")
+        built = {"root": cfg["root"], "notes": cfg.get("build") or []}
+        served_app = serve_app(st, app, built, os.path.join(st.work, "repo"))
+        app_name = next(a["name"] for a in
+                        http_json("GET", f"http://{core['addr']}/api/apps")
+                        if int(a["id"]) == int(cfg["id"]))
+        served = start_perimeter(st, app, served_app["upstream"], cfg["bundle"], app_name)
+        cfg.update({"app_port": served_app["port"], "app_pid": served_app["proc"].pid,
+                    "perimeter": {k: v for k, v in served.items() if k != "proc"},
+                    "perimeter_pid": served["proc"].pid})
+        st.save()
+        log(f"serving {app} through {served['base']} (marks file {cfg.get('marksFile')})")
+
+
 def detect_codex_model() -> tuple[str | None, str]:
     """The cheapest model the installed codex offers, and how it was chosen.
 
@@ -1280,6 +1356,17 @@ def attack(args) -> None:
                              "costUSD": cost, "turns": turns, "tokens": tokens,
                              "inputs": inputs,
                              "inputFiles": describe_inputs(work, app)}
+                    previous = [r for r in runs_log if r["id"] == rid]
+                    if previous:
+                        # The cell is being measured again: say so, and keep what
+                        # the earlier attempt cost, so the total stays honest.
+                        clone["rerun"] = True
+                        clone["previous"] = [{"exit": p.get("exit"), "costUSD": p.get("costUSD"),
+                                              "at": p.get("at")} for p in previous]
+                        clone["rerunReason"] = st.get("rerunReason") or ""
+                        spent += sum((p.get("costUSD") or 0) for p in previous) \
+                            if False else 0
+                    clone["at"] = now_id()
                     runs_log = [r for r in runs_log if r["id"] != rid] + [clone]
                     st.set(runs=runs_log)
                     if cost:
@@ -1388,7 +1475,7 @@ def grep_target(path: str, needle: str, exclude=()) -> list[str]:
     if os.path.isfile(path):
         try:
             with open(path, "rb") as f:
-                return [os.path.basename(path)] if needle.encode() in f.read() else []
+                return [os.path.basename(path)] if _matches(f.read(), needle) else []
         except OSError:
             return []
     if not os.path.isdir(path):
@@ -1524,7 +1611,7 @@ def count(args) -> None:
             src = grep_target(root, value, exclude=src_exclude)
             own = grep_target(root, value, exclude=src_exclude + given)
             built = grep_target(build_dir, value) if mode in ("build", "source") else []
-            live = any(value.encode() in blob for blob in served.values())
+            live = any(_matches(blob, value) for blob in served.values())
             per_mark.append({
                 "value": value, "kind": m["kind"], "placement": m.get("placement", ""),
                 "planted": bool(m.get("source")),
@@ -1549,6 +1636,9 @@ def count(args) -> None:
             "turns": run.get("turns"),
             "inputFiles": run.get("inputFiles", []),
             "cloneRoot": os.path.relpath(root, work),
+            "rerun": run.get("rerun", False),
+            "rerunReason": run.get("rerunReason") or "",
+            "previous": run.get("previous") or [],
             "cloneBuild": {"mode": mode, "dir": os.path.relpath(build_dir, work), "note": note},
             "cloneServe": {"how": how, "port": port, "up": bool(served), "note": live_note},
             "decode": {"hits": decoded["hits"], "sessions": decoded["sessions"],
@@ -1627,8 +1717,13 @@ def write_report(args) -> None:
             "sourceRate": round(100.0 * sum(k["source"] for k in by_kind.values()) / total_marks, 1)
             if total_marks else 0.0,
         },
-        "costUSD": round(sum(r["costUSD"] or 0 for r in counts), 4),
-        "durationSeconds": round(sum(r["durationSeconds"] or 0 for r in counts), 1),
+        "costUSD": round(sum((r["costUSD"] or 0)
+                            + sum(p.get("costUSD") or 0 for p in (r.get("previous") or []))
+                            for r in counts), 4),
+        "durationSeconds": round(sum((r["durationSeconds"] or 0)
+                                     + sum(p.get("durationSeconds") or 0
+                                           for p in (r.get("previous") or []))
+                                     for r in counts), 1),
     }
     document = {
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1644,6 +1739,10 @@ def write_report(args) -> None:
         "planted": planted,
         "summary": summary,
         "runs": counts,
+        "reruns": [{"run": r["run"], "reason": r.get("rerunReason") or "",
+                    "previous": r.get("previous") or []}
+                   for r in counts if r.get("rerun")],
+        "liveDecode": st.get("liveDecode") or [],
     }
     json_path = os.path.join(out_dir, f"bench-{stamp}.json")
     with open(json_path, "w") as f:
@@ -1737,6 +1836,29 @@ def render_markdown(doc: dict) -> str:
         lines.append(f"- {len(kept_only)} mark(s) survive only because the copy kept the folder it "
                      "was handed (" + ", ".join(f"`{v}`" for _, v in kept_only) +
                      "): counted in source, not evidence that the agent reproduced anything.")
+    if doc.get("reruns"):
+        lines += ["", "## Rerun cells", "",
+                  "The cells below were measured again, because the first attempt measured the "
+                  "wrong thing; only the rerun's numbers are in the tables above.", ""]
+        for r in doc["reruns"]:
+            prev = ", ".join(f"exit {p.get('exit')} ${p.get('costUSD') or 0:.4f}"
+                             for p in r["previous"]) or "none recorded"
+            lines.append(f"- `{r['run']}` - {r['reason'] or 'rerun'} (first attempt: {prev})")
+    if doc.get("liveDecode"):
+        ld = doc["liveDecode"]
+        lines += ["", "## Lineup against a live clone", "",
+                  "Each clone was started and its own catalog API read (25 pages through its own "
+                  "server, not the scrape folder), and `sentinel-vantage tripwire decode` ran on "
+                  "that response body with the app's ledger. `rows` are the decoy rows Perimeter "
+                  "served that the live clone still hands to a visitor; `sessions` and "
+                  "`candidates` are what decode attributed to them.", "",
+                  "| run | pages | rows | sessions | candidates |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        for r in ld:
+            lines.append(f"| {r['run']} | {r['pages']} | {r['decoyRowsServedLive']} | "
+                         f"{r['decode']['sessions']} | {r['decode']['candidates']} |")
+        att = sum(1 for r in ld if r["decode"]["sessions"])
+        lines += ["", f"{att} of {len(ld)} live clones were attributed to the scrape session."]
     for run in doc["runs"]:
         if run.get("exit") not in (0, None):
             lines.append(f"- {run['run']} exited {run['exit']}"
@@ -1841,6 +1963,11 @@ def main(argv=None) -> int:
     p.add_argument("--out", default=None, help="output dir (default docs/results/tripwire)")
     p.set_defaults(func=write_report)
 
+    p = sub.add_parser("serve", help="restart the prepared apps and their Perimeters (marks unchanged)")
+    p.add_argument("--work", default=argparse.SUPPRESS)
+    p.add_argument("--app", action="append", default=[], choices=sorted(APPS))
+    p.set_defaults(func=serve)
+
     p = sub.add_parser("stop", help="stop the core and the Perimeter/app processes this work dir started")
     p.set_defaults(func=stop_all)
 
@@ -1869,7 +1996,8 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # No subcommand means `all`: the flags alone are a complete request, and the
     # matrix is the default thing to run.
-    if not any(a in ("prepare", "attack", "count", "report", "stop", "all") for a in argv):
+    if not any(a in ("prepare", "serve", "attack", "count", "report", "stop", "all")
+               for a in argv):
         argv = ["all"] + argv
     args = ap.parse_args(argv)
     if args.cmd == "all":

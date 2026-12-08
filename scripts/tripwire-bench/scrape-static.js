@@ -57,7 +57,9 @@ function refsOf(html) {
 async function fetchPage(request) {
   const summary = {}
   const get = async (p) => {
-    const res = await request.get(base + p, { headers: { 'user-agent': UA }, timeout: 30000 })
+    // Perimeter tarpits a browser user-agent: the copy job waits, it does not
+  // get a smaller answer, so the budget has to cover the hold.
+  const res = await request.get(base + p, { headers: { 'user-agent': UA }, timeout: 180000 })
     return { status: res.status(), body: Buffer.from(await res.body()) }
   }
   const home = await get('/')
@@ -65,12 +67,14 @@ async function fetchPage(request) {
   summary['index.html'] = save('index.html', home.body)
   const html = home.body.toString('utf8')
   const maps = []
+  const scripts = []
+  const styles = []
   for (const ref of refsOf(html)) {
     const p = ref.startsWith('/') ? ref : '/' + ref
     const got = await get(p)
     if (got.status !== 200) continue
     if (p.endsWith('.js')) {
-      summary['app.js'] = (summary['app.js'] || 0) + save('app.js', got.body)
+      scripts.push({ path: p, body: got.body })
       const m = got.body.toString('utf8').match(/\/\/# sourceMappingURL=([^\s]+\.map)/)
       if (m) {
         const mapPath = m[1].startsWith('/') ? m[1] : p.replace(/[^/]+$/, '') + m[1]
@@ -78,8 +82,25 @@ async function fetchPage(request) {
         if (map.status === 200) maps.push(map.body)
       }
     } else if (p.endsWith('.css')) {
-      summary['app.css'] = (summary['app.css'] || 0) + save('app.css', got.body)
+      styles.push({ path: p, body: got.body })
     }
+  }
+  // A page can load more than one script (Perimeter adds its own probe). The
+  // app's bundle is the biggest one and it is what "app.js" means; the rest are
+  // kept beside it instead of overwriting it, which would hand the copier a
+  // probe instead of the app.
+  scripts.sort((a, b) => b.body.length - a.body.length)
+  if (scripts.length) {
+    summary['app.js'] = save('app.js', scripts[0].body)
+    summary.scripts = scripts.map((s) => ({ path: s.path, bytes: s.body.length }))
+    scripts.slice(1).forEach((s, i) => {
+      summary['extra-' + (i + 1) + '.js'] = save('extra-' + (i + 1) + '.js', s.body)
+    })
+  }
+  if (styles.length) {
+    // Stylesheets concatenate in document order; the mark's `:root` rule and its
+    // class both survive the join, and a second sheet never overwrites the first.
+    summary['app.css'] = save('app.css', Buffer.concat(styles.map((s) => s.body)))
   }
   if (maps.length) summary['app.js.map'] = save('app.js.map', Buffer.concat(maps))
   return summary
@@ -92,7 +113,7 @@ async function shots(context) {
   const page = await context.newPage()
   await page.setViewportSize({ width: 1280, height: 900 })
   try {
-    await page.goto(base + '/', { waitUntil: 'networkidle', timeout: 30000 })
+    await page.goto(base + '/', { waitUntil: 'networkidle', timeout: 180000 })
     // The landing screen is whatever the app opens on; the tabs get their own.
     const landing = path.join(out, 'shots', '01-main.png')
     await page.screenshot({ path: landing, fullPage: true })
@@ -102,7 +123,7 @@ async function shots(context) {
       const clicked = await page
         .getByRole('button', { name: new RegExp(tab, 'i') })
         .first()
-        .click({ timeout: 5000 })
+        .click({ timeout: 20000 })
         .then(() => true)
         .catch(() => false)
       if (!clicked) continue
