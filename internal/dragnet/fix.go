@@ -306,21 +306,37 @@ func suggestSourcemap(root string, f Finding) (Fix, error) {
 		}
 		after := append([]string(nil), lines...)
 		after[i] = m[1] + "sourcemap: false" + m[2] + sourcemapWhy
-		diff, files := buildPatch([]fileEdit{{
-			path:   rel,
-			before: joinLines(lines, nl),
-			after:  joinLines(after, nl),
-		}})
-		return Fix{
-			FindingID: f.ID,
-			Title:     "Stop shipping source maps",
-			Kind:      KindSourcemap,
-			Path:      rel,
-			Diff:      diff,
-			Files:     files,
-		}, nil
+		return sourcemapPatch(f, rel, lines, after, nl), nil
 	}
-	return Fix{}, fmt.Errorf("%w: %s has no whole-line sourcemap: true", errNoFix, rel)
+	// The inline form, `build: { sourcemap: true }`: only the value changes, so
+	// the rest of the line keeps its formatting.
+	for i, line := range lines {
+		at, ok := inlineSourcemapTrue(line)
+		if !ok {
+			continue
+		}
+		after := append([]string(nil), lines...)
+		after[i] = line[:at] + "false" + line[at+len("true"):]
+		return sourcemapPatch(f, rel, lines, after, nl), nil
+	}
+	return Fix{}, fmt.Errorf("%w: %s has no sourcemap: true to turn off", errNoFix, rel)
+}
+
+// sourcemapPatch is the patch that turns the maps off in rel, from before to after.
+func sourcemapPatch(f Finding, rel string, before, after []string, nl bool) Fix {
+	diff, files := buildPatch([]fileEdit{{
+		path:   rel,
+		before: joinLines(before, nl),
+		after:  joinLines(after, nl),
+	}})
+	return Fix{
+		FindingID: f.ID,
+		Title:     "Stop shipping source maps",
+		Kind:      KindSourcemap,
+		Path:      rel,
+		Diff:      diff,
+		Files:     files,
+	}
 }
 
 // findViteConfig walks up from the finding towards the root, so a map built in
@@ -408,8 +424,55 @@ func hasSourcemapTrue(root, rel string) bool {
 		if sourcemapFlagRe.MatchString(line) {
 			return true
 		}
+		if _, ok := inlineSourcemapTrue(line); ok {
+			return true
+		}
 	}
 	return false
+}
+
+// inlineSourcemapRe finds a `sourcemap: true` property anywhere on a line.
+var inlineSourcemapRe = regexp.MustCompile(`\bsourcemap\s*:\s*true\b`)
+
+// inlineSourcemapTrue returns the offset of the `true` in the one `sourcemap: true`
+// property on line that sits in code, outside strings and comments. It reports
+// false when there are none or several: which one to change is then a human's call.
+func inlineSourcemapTrue(line string) (int, bool) {
+	code := codeBytes(line)
+	at, n := 0, 0
+	for _, m := range inlineSourcemapRe.FindAllStringIndex(line, -1) {
+		if !code[m[0]] {
+			continue
+		}
+		at = m[1] - len("true")
+		n++
+	}
+	return at, n == 1
+}
+
+// codeBytes marks the bytes of a line that are code: not inside a quoted string
+// and not after a // comment.
+func codeBytes(line string) []bool {
+	code := make([]bool, len(line))
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case c == '/' && i+1 < len(line) && line[i+1] == '/':
+			return code
+		default:
+			code[i] = true
+		}
+	}
+	return code
 }
 
 // sharedDepth counts the leading path segments two strings have in common.

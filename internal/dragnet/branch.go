@@ -124,13 +124,26 @@ func restoreFiles(root string, files []string) error {
 // not in HEAD. Paths are root-relative, which git resolves against the working
 // directory it runs in.
 func refuseDirty(root string, fx Fix) error {
-	if len(fx.Files) == 0 {
-		return nil
+	dirty, err := dirtyFiles(root, fx.Files)
+	if err != nil {
+		return err
 	}
-	args := append([]string{"status", "--porcelain", "--untracked-files=normal", "--"}, fx.Files...)
+	if len(dirty) > 0 {
+		return fmt.Errorf("fix: refusing to branch: uncommitted changes to %s", strings.Join(dirty, ", "))
+	}
+	return nil
+}
+
+// dirtyFiles lists the files among files that have changes not in HEAD: the
+// rule refuseDirty enforces, for callers that skip a fix instead of failing.
+func dirtyFiles(root string, files []string) ([]string, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	args := append([]string{"status", "--porcelain", "--untracked-files=normal", "--"}, files...)
 	out, err := gitOut(root, args...)
 	if err != nil {
-		return fmt.Errorf("fix: check the tree: %w", err)
+		return nil, fmt.Errorf("fix: check the tree: %w", err)
 	}
 	var dirty []string
 	for _, line := range strings.Split(out, "\n") {
@@ -140,10 +153,7 @@ func refuseDirty(root string, fx Fix) error {
 		// Porcelain v1: two status columns, a space, then the path.
 		dirty = append(dirty, strings.Trim(strings.TrimSpace(line[3:]), `"`))
 	}
-	if len(dirty) > 0 {
-		return fmt.Errorf("fix: refusing to branch: uncommitted changes to %s", strings.Join(dirty, ", "))
-	}
-	return nil
+	return dirty, nil
 }
 
 // freeBranch returns base, or base-2, base-3… when an earlier branch already

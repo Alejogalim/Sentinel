@@ -839,6 +839,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	registerAgentRoutes(mux, st)
 	registerDismissRoutes(mux, st)
 	registerApplyAllRoute(mux, st)
+	registerFixPlanRoute(mux, st)
 	registerHistoryRoutes(mux, st)
 	mux.HandleFunc("POST /api/witness/snapshot", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

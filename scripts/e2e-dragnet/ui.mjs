@@ -429,7 +429,16 @@ await step('5. StudyForge: hero, fix-all automatically, toast, delta, history, f
   await shot('05-studyforge-hero')
 
   const toast = page.getByText(/Applied 5 fix/).first()
+  check('button explains it is patches without AI', await seeText(/no AI/i, 5000))
   await page.getByRole('button', { name: /^Fix 5 automatically/ }).click()
+  const adlg = page.getByRole('dialog')
+  await adlg.waitFor({ state: 'visible', timeout: 10000 })
+  check('auto-fix dialog says no AI is involved', await visible(adlg.getByText(/No AI is involved/)))
+  await adlg.getByText(/new branch/i).first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {})
+  check('auto-fix dialog says it is saved on a new branch', await visible(adlg.getByText(/new branch/i)), (await adlg.innerText()).slice(0, 300))
+  eq('git is untouched before confirming', sfBranchBefore, git(ctx.fixtures.studyforge, 'rev-parse', '--abbrev-ref', 'HEAD'))
+  await shot('05-autofix-dialog')
+  await adlg.getByRole('button', { name: /^Apply 5 fixes/ }).click()
   const toastShown = await toast.waitFor({ state: 'visible', timeout: TOAST_MS }).then(() => true, () => false)
   check('fix-all toast "Applied 5 fixes"', toastShown)
   const toastTxt = toastShown ? await toast.innerText() : ''

@@ -11,17 +11,19 @@ import (
 
 // registerApplyAllRoute serves "Apply all fixes": every automatic fix the app's
 // folder offers is applied in turn, then the folder is rescanned so the response
-// and the stored report show what is left.
+// and the stored report show what is left. branch defaults to true; a folder
+// that cannot take a branch is written in place, and mode says which happened.
 func registerApplyAllRoute(mux *http.ServeMux, st *store.Store) {
 	mux.HandleFunc("POST /api/dragnet/fix/apply-all", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AppID  int64 `json:"appId"`
-			Branch bool  `json:"branch"`
+			Branch *bool `json:"branch"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
+		branch := body.Branch == nil || *body.Branch
 		app, err := st.GetApp(r.Context(), body.AppID)
 		if err != nil {
 			writeError(w, appErrorStatus(err), err)
@@ -36,7 +38,7 @@ func registerApplyAllRoute(mux *http.ServeMux, st *store.Store) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		out, err := dragnet.ApplyAllAutofix(app.Root, body.Branch, dismissed)
+		out, err := dragnet.ApplyAllAutofix(app.Root, branch, dismissed)
 		if err != nil {
 			// Some fixes may already be on disk: bring the stored report in line with
 			// the folder before answering, so the screen never shows stale findings.
@@ -62,10 +64,19 @@ func registerApplyAllRoute(mux *http.ServeMux, st *store.Store) {
 		if applied == nil {
 			applied = []dragnet.AppliedFix{}
 		}
+		skipped := out.Skipped
+		if skipped == nil {
+			skipped = []dragnet.SkippedFix{}
+		}
 		resp := map[string]any{
 			"applied":   applied,
+			"skipped":   skipped,
 			"remaining": len(rep.Findings),
+			"mode":      out.Mode,
 			"score":     rep.Score,
+		}
+		if out.ModeReason != "" {
+			resp["modeReason"] = out.ModeReason
 		}
 		if out.Branch != "" {
 			resp["branch"] = out.Branch

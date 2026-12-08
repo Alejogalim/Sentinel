@@ -149,9 +149,12 @@ GET    /api/dragnet/report?appId=         -> report (404 before the first scan)
 POST   /api/dragnet/fix/preview { appId, findingId } -> fix
 POST   /api/dragnet/fix/apply   { appId, findingId, branch? } -> { applied, path, branch?, from? }
                                          branch: committed on sentinel/fix-<id>; from: the branch left behind
-POST   /api/dragnet/fix/apply-all { appId, branch? } -> { applied:[{findingId,title,path}], remaining, branch?, from?, score }
-                                         every automatic fix, rescanning between fixes (max 20 rounds), on ONE branch sentinel/fix-all-<UTC time>;
-                                         the fresh report is stored. applied[].findingId is the id of that round's scan, not stable across rounds.
+POST   /api/dragnet/fix/apply-all { appId, branch? (default true) } -> { applied:[{findingId,title,path}], skipped:[{findingId,title,path,reason}], remaining, mode:"branch|in_place", modeReason?, branch?, from?, score }
+                                         every automatic fix (deterministic patches, no AI), rescanning between fixes (max 20 rounds). Branch mode: ONE branch
+                                         sentinel/fix-all-<UTC time>; a fix whose files have uncommitted changes is skipped, not fatal. Not a git work tree / detached HEAD /
+                                         no commits (or branch:false) -> in_place with modeReason. The fresh report is stored. applied[].findingId is that round's scan id.
+POST   /api/dragnet/fix/plan { appId } -> { fixes:[{findingId,title,kind,path,files}], git:{repo,branch?,detached?,hasCommits?}, mode, modeReason?, blocked:[{findingId,title,path,reason}] }
+                                         read-only preview of apply-all (the Fix N automatically dialog). A finding is autofix:true only if Suggest can patch it.
 GET    /api/dragnet/history?appId=&limit= -> [ { scannedAt, score, findings, critical, high, medium, low } ]   oldest first, one row per stored report
                                          verify_fix (every item kind) ends with a fresh scan stored the same way, so the screen and the score follow the folder.
 GET    /api/agents                       -> { terminal:{found,name}, agents:[{id:"claude|codex|opencode",name,installed,models[]}] }

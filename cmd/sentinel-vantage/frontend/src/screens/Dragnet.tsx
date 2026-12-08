@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, type DismissResult, type Finding } from '../lib/api'
+import { api, type ApplyAllResult, type DismissResult, type Finding } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { AiTriageToggle } from '../components/AiTriageToggle'
 import { AgentFixDialog } from '../components/AgentFixDialog'
@@ -8,6 +8,7 @@ import { DismissFindingDialog } from '../components/DismissFindingDialog'
 import { DismissedList } from '../components/DismissedList'
 import { FixDialog } from '../components/FixDialog'
 import { FindingList } from '../components/dragnet/FindingList'
+import { AutoFixDialog } from '../components/dragnet/AutoFixDialog'
 import { NextStep, type AgentChoice } from '../components/dragnet/NextStep'
 import { ScoreHero } from '../components/dragnet/ScoreHero'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
@@ -40,7 +41,9 @@ export function Dragnet({
   const selectedRef = useRef<number | null>(selected)
   const { choice, setChoice, agents } = useAgentChoice()
 
-  const [applyingAuto, setApplyingAuto] = useState(false)
+  const [autoOpen, setAutoOpen] = useState(false)
+  /** Copyability when the automatic fixes were opened, for the result toast's "before → after". */
+  const autoFrom = useRef(0)
   const [actionError, setActionError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
 
@@ -120,6 +123,7 @@ export function Dragnet({
     setFixFor(null)
     setAgentFor(null)
     setDismissFor(null)
+    setAutoOpen(false)
     setDismissNote(null)
     setDismissedCount(null)
     setActionError(null)
@@ -166,31 +170,33 @@ export function Dragnet({
     })
   }
 
-  async function fixAuto() {
-    if (selected === null || applyingAuto || !report) return
-    const appId = selected
-    const before = copyabilityOf(report.score)
-    setApplyingAuto(true)
-    setActionError(null)
-    try {
-      const res = await api.dragnetApplyAll(appId, { branch: true })
-      if (appId !== selectedRef.current) return
-      const after = copyabilityOf(res.score)
-      const n = res.applied.length
+  /** Opens the automatic fixes for review. Nothing is written until the dialog's Apply. */
+  function openAutoFix() {
+    if (selected === null || !report) return
+    autoFrom.current = copyabilityOf(report.score)
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setAutoOpen(true)
+  }
+
+  /** The dialog applied the fixes: say what happened, then re-read the report. */
+  async function autoApplied(appId: number, res: ApplyAllResult) {
+    if (appId !== selectedRef.current) return
+    const before = autoFrom.current
+    const after = copyabilityOf(res.score)
+    const n = res.applied.length
+    const word = n === 1 ? 'fix' : 'fixes'
+    if (n === 0) pushToast('No automatic fix was applied.')
+    else if (res.mode === 'branch' && res.branch)
       pushToast(
-        n === 0
-          ? 'No automatic fix was applied.'
-          : `Applied ${n} ${n === 1 ? 'fix' : 'fixes'}${res.branch ? ` on ${res.branch}` : ''}. Copyability ${before} → ${after}`,
+        `Applied ${n} ${word} on ${res.branch}. Copyability ${before} → ${after}. Review: git diff ${res.from ?? 'HEAD'}..${res.branch}`,
       )
-      await refresh().catch(() => {
-        if (appId === selectedRef.current)
-          setActionError('The fixes applied, but the report did not refresh. Scan again to see the new score.')
-      })
-    } catch (e) {
-      if (appId === selectedRef.current) setActionError((e as Error).message)
-    } finally {
-      setApplyingAuto(false)
-    }
+    else pushToast(`Applied ${n} ${word} in place. Copyability ${before} → ${after}.`)
+    const k = res.skipped.length
+    if (k > 0) pushToast(`${k} ${k === 1 ? 'fix' : 'fixes'} skipped: ${res.skipped[0].reason}`)
+    await refresh().catch(() => {
+      if (appId === selectedRef.current)
+        setActionError('The fixes applied, but the report did not refresh. Scan again to see the new score.')
+    })
   }
 
   async function launchAgent(c: AgentChoice) {
@@ -267,7 +273,7 @@ export function Dragnet({
     if (uiState === 'never' || uiState === 'clean') void startScan()
     else if (uiState === 'working') void checkNow()
     else if (uiState === 'ready') {
-      if (autofixable > 0) void fixAuto()
+      if (autofixable > 0) openAutoFix()
       else if (hasFolder && choice) void launchAgent(choice)
     }
   }
@@ -380,12 +386,11 @@ export function Dragnet({
             hasFolder={hasFolder}
             counts={counts}
             autofixable={autofixable}
-            applyingAuto={applyingAuto}
             agents={agents}
             choice={choice}
             error={actionError}
             onScan={() => void startScan()}
-            onFixAuto={() => void fixAuto()}
+            onFixAuto={openAutoFix}
             onFixWithAgent={(c) => void launchAgent(c)}
             onChangeChoice={setChoice}
             onCheckNow={() => void checkNow()}
@@ -435,6 +440,19 @@ export function Dragnet({
 
       {selected !== null && (
         <>
+          <AutoFixDialog
+            key={selected}
+            open={autoOpen}
+            onOpenChange={(o) => {
+              if (!o) {
+                setAutoOpen(false)
+                restoreFocus()
+              }
+            }}
+            appId={selected}
+            onApplied={(res) => void autoApplied(selected, res)}
+          />
+
           <FixDialog
             // Remount per finding so a previous patch never flashes in the new one.
             key={fixFor?.id ?? 'none'}

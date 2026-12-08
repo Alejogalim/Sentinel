@@ -89,3 +89,42 @@ func TestApplyAllRouteUnknownApp(t *testing.T) {
 		t.Fatalf("apply-all for unknown app: %d %s, want 404", res.StatusCode, body)
 	}
 }
+
+func TestApplyAllRouteAsksForBranchByDefault(t *testing.T) {
+	srv, st := newCore(t)
+	root := applyAllFolder(t, applyAllDebugSrc)
+	app := dismissApp(t, st, "default branch app", root)
+
+	res, body := call(t, srv, http.MethodPost, "/api/dragnet/fix/apply-all", map[string]any{"appId": app.ID})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("apply-all: %d %s", res.StatusCode, body)
+	}
+	var got struct {
+		Mode       string `json:"mode"`
+		ModeReason string `json:"modeReason"`
+		Skipped    []any  `json:"skipped"`
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Mode != dragnet.ModeInPlace || got.ModeReason != "this folder is not a git repository" {
+		t.Errorf("mode %q reason %q, want in place with the reason branch was not possible", got.Mode, got.ModeReason)
+	}
+	if got.Skipped == nil {
+		t.Errorf("skipped must serialize as an array, got %s", body)
+	}
+}
+
+func TestApplyAllRouteBranchFalseHasNoReason(t *testing.T) {
+	srv, st := newCore(t)
+	root := applyAllFolder(t, applyAllDebugSrc)
+	app := dismissApp(t, st, "in place app", root)
+
+	res, body := call(t, srv, http.MethodPost, "/api/dragnet/fix/apply-all", map[string]any{"appId": app.ID, "branch": false})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("apply-all: %d %s", res.StatusCode, body)
+	}
+	if strings.Contains(string(body), "modeReason") || !strings.Contains(string(body), `"mode":"in_place"`) {
+		t.Errorf("branch false must answer in place with no reason, got %s", body)
+	}
+}

@@ -194,11 +194,29 @@ export type ScanPoint = {
   low: number
 }
 
+/** What POST /api/dragnet/fix/plan returns: the automatic fixes apply-all would try, in order. Read-only. */
+export type FixPlan = {
+  fixes: { findingId: string; title: string; kind: string; path: string; files: string[] }[]
+  /** The folder's git state, as the core found it. */
+  git: { repo: boolean; branch?: string; detached?: boolean; hasCommits?: boolean }
+  /** "branch" commits the fixes on a new branch; "in_place" edits the files directly. */
+  mode: 'branch' | 'in_place'
+  /** Why a branch cannot be used; present only when mode is in_place. */
+  modeReason?: string
+  /** Fixes whose files have uncommitted changes. In branch mode they are skipped. */
+  blocked: { findingId: string; title: string; path: string; reason: string }[]
+}
+
 /** What POST /api/dragnet/fix/apply-all reports: every automatic fix applied in one go, then a fresh scan. */
 export type ApplyAllResult = {
   applied: { findingId: string; title: string; path: string }[]
+  /** Fixes that were not applied, each with the core's reason. */
+  skipped: { findingId: string; title: string; path: string; reason: string }[]
   /** Findings left after the rescan. */
   remaining: number
+  mode: 'branch' | 'in_place'
+  /** Why the run fell back to in place; present only then. */
+  modeReason?: string
   /** Present only when the fixes were committed on a branch of their own. */
   branch?: string
   from?: string
@@ -1257,6 +1275,12 @@ export const api = {
     request<ApplyAllResult>('/api/dragnet/fix/apply-all', {
       method: 'POST',
       body: JSON.stringify({ appId, ...opts }),
+    }),
+  /** Read-only: what apply-all would do for this app. Writes nothing. */
+  dragnetFixPlan: (appId: number) =>
+    request<FixPlan>('/api/dragnet/fix/plan', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
     }),
   // Dismissal routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). DismissFindingDialog and DismissedList show that inline.

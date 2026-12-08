@@ -427,5 +427,6 @@ func ScanFolderWith(ctx context.Context, root string, opts Options) (Report, err
 	}
 
 	finish(&rep, started)
+	settleAutofix(read.abs, rep.Findings)
 	return rep, nil
 }

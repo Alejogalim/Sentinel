@@ -29,7 +29,6 @@ function AgentSplit({
   primaryKey,
   agents,
   choice,
-  disabled,
   onLaunch,
   onSave,
 }: {
@@ -38,7 +37,6 @@ function AgentSplit({
   primaryKey: boolean
   agents: AgentsResponse | null
   choice: AgentChoice | null
-  disabled: boolean
   onLaunch: (c: AgentChoice) => void
   onSave: (c: AgentChoice) => void
 }) {
@@ -64,7 +62,7 @@ function AgentSplit({
   }
 
   const noTerminal = !agents.terminal.found
-  const launchOff = noTerminal || disabled
+  const launchOff = noTerminal
   const agentName = choice ? (agents.agents.find((a) => a.id === choice.agent)?.name ?? choice.agent) : ''
   const chosenText = choice ? (choice.model ? `${agentName} · ${choice.model}` : agentName) : 'choose agent'
 
@@ -158,7 +156,6 @@ export function NextStep({
   hasFolder,
   counts,
   autofixable,
-  applyingAuto,
   agents,
   choice,
   error,
@@ -172,7 +169,6 @@ export function NextStep({
   hasFolder: boolean
   counts: FindingCounts
   autofixable: number
-  applyingAuto: boolean
   agents: AgentsResponse | null
   choice: AgentChoice | null
   error?: string | null
@@ -186,7 +182,6 @@ export function NextStep({
   const agentProps = {
     agents,
     choice,
-    disabled: applyingAuto,
     onLaunch: onFixWithAgent,
     onSave: onChangeChoice,
   }
@@ -233,10 +228,13 @@ export function NextStep({
   } else if (autofixable > 0) {
     actions = (
       <div className="flex flex-wrap items-start gap-3">
-        <Button variant="primary" loading={applyingAuto} onClick={onFixAuto}>
-          {applyingAuto ? 'Applying…' : `Fix ${autofixable} automatically`}
-          {!applyingAuto && <Kbd>F</Kbd>}
-        </Button>
+        <div className="flex flex-col items-start gap-2">
+          <Button variant="primary" onClick={onFixAuto}>
+            Fix {autofixable} automatically
+            <Kbd>F</Kbd>
+          </Button>
+          <p className="text-[12px] text-ash">Fixed patches, no AI. You confirm before anything is written.</p>
+        </div>
         {manual > 0 && (
           <AgentSplit
             {...agentProps}

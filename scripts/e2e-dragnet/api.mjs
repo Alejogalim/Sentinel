@@ -358,7 +358,7 @@ async function main() {
       const auto = rows.filter((r) => r.autofix)
       eq('before apply-all: 5 automatic rows', 5, auto.length)
 
-      const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s })
+      const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s, branch: false })
       eq('apply-all -> 200', 200, r.status)
       eq('apply-all applied the 5 automatic fixes', 5, r.json?.applied?.length)
       check('apply-all raises the score above 17', r.json?.score > 17, `score ${r.json?.score}`)
@@ -366,7 +366,7 @@ async function main() {
       check('apply-all edited vite.config.ts (sourcemap no longer true)', !readFile(path.join(S, 'vite.config.ts')).includes('sourcemap: true'), snip(readFile(path.join(S, 'vite.config.ts'))))
       check('apply-all left changes in the studyforge working tree', git(S, 'status', '--porcelain').length > 0, git(S, 'status', '--porcelain').split('\n').slice(0, 3).join(' | '))
 
-      const again = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s })
+      const again = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s, branch: false })
       const rep = (await report(A.s)).json?.findings ?? []
       remainingAfterApply = rep.length
       eq('apply-all remaining is the number of findings in the stored report', rep.length, r.json?.remaining)
@@ -423,6 +423,48 @@ async function main() {
   const auditText = audit && fs.existsSync(audit) ? readFile(audit) : ''
   check('audit file records dismiss_finding and verify_fix', auditText.includes('dismiss_finding') && auditText.includes('verify_fix'), audit ? (auditText ? `${auditText.length} bytes` : 'file missing or empty') : 'no SENTINEL_MCP_AUDIT in env')
   void T
+
+  // ------------------------------------------------- automatic fixes where git is not available
+  await step('fix plan and apply-all: not a git repo, dirty file', async () => {
+    const os = await import('node:os')
+    // fresh copies: the shared studyforge fixture was already fixed by the earlier steps
+    const { makeFixtures } = await import('./fixtures.mjs')
+    const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fresh-'))
+    const fresh = await makeFixtures(freshRoot)
+    const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'nogit-'))
+    fs.cpSync(fresh.studyforge, plain, { recursive: true, filter: (s) => !s.endsWith(`${path.sep}.git`) })
+    const c = await api('POST', '/api/apps', { name: 'NoGit', kind: 'desktop', root: plain })
+    const id = c.json?.id
+    const sc = await api('POST', '/api/dragnet/scan', { appId: id })
+    const nAuto = (sc.json?.findings ?? []).filter((f) => f.autofix).length
+    check('every autofix finding really has a patch (plan lists all of them)', nAuto > 0, `autofix findings ${nAuto}`)
+    const plan = await api('POST', '/api/dragnet/fix/plan', { appId: id })
+    eq('plan -> 200', 200, plan.status)
+    eq('plan: not a git repo -> in_place', 'in_place', plan.json?.mode)
+    check('plan explains why', /not a git repo/i.test(plan.json?.modeReason ?? ''), plan.json?.modeReason)
+    eq('plan lists exactly the autofix findings', nAuto, plan.json?.fixes?.length)
+    check('plan writes nothing', !readFile(path.join(plain, 'vite.config.ts')).includes('sourcemap: false'))
+    const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: id })
+    eq('apply-all without git -> 200 (no error)', 200, r.status)
+    eq('apply-all falls back to in_place', 'in_place', r.json?.mode)
+    eq('apply-all applied everything the plan listed', nAuto, r.json?.applied?.length)
+    check('files were edited in place', !readFile(path.join(plain, 'vite.config.ts')).includes('sourcemap: true'))
+    check('skipped is an array', Array.isArray(r.json?.skipped), JSON.stringify(r.json?.skipped))
+
+    // dirty file in a real repo: that fix is skipped, the rest still land on the branch
+    const dirtyRepo = fresh.studyforge
+    fs.appendFileSync(path.join(dirtyRepo, 'vite.config.ts'), '\n// local edit\n')
+    const d = await api('POST', '/api/apps', { name: 'Dirty', kind: 'desktop', root: dirtyRepo })
+    await api('POST', '/api/dragnet/scan', { appId: d.json?.id })
+    const dr = await api('POST', '/api/dragnet/fix/apply-all', { appId: d.json?.id })
+    eq('dirty repo: apply-all -> 200', 200, dr.status)
+    eq('dirty repo: branch mode', 'branch', dr.json?.mode)
+    check('dirty repo: the dirty fix is skipped with a reason', (dr.json?.skipped ?? []).some((x) => /uncommitted/.test(x.reason)), JSON.stringify(dr.json?.skipped))
+    check('dirty repo: the other fixes were applied', (dr.json?.applied?.length ?? 0) >= 3, `applied ${dr.json?.applied?.length}`)
+    check('dirty repo: local edit is still there', readFile(path.join(dirtyRepo, 'vite.config.ts')).includes('// local edit'))
+    fs.rmSync(plain, { recursive: true, force: true })
+    fs.rmSync(freshRoot, { recursive: true, force: true })
+  })
 }
 
 try {
