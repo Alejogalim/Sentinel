@@ -681,7 +681,12 @@ POST /allow { ip? | ipHash?, hours? } -> { ipHash, until }  (400: neither given)
 //   decayed }  // level is what was recorded; decayed is what applies today
 // session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
 //             history, features,
-//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"|"coverage"|"reputation"] }
+//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"|"coverage"|"reputation"|"bulk"],
+//             tls }  // tls is the handshake fingerprint: what the client's TLS stack said, not its UA.
+// "bulk" = half the per-session record budget read without a single asset: a
+//   deterministic floor under the model, unaffected by a beacon or a browser UA.
+// "coverage" is on by default (600 records/hour across heavy readers) so a
+//   catalogue copy is bounded across sessions and addresses, not only within one.
 // "reputation" = this client was judged before; a new session starts at the decayed level
 //   instead of 0. Same session keeps its level; same address AND user agent is at least 2;
 //   same address alone is exactly 1; silence forgives one level per decay_hours.
@@ -743,6 +748,11 @@ budget:
 # behind an existing TLS terminator). With a certificate the gateway serves HTTPS
 # itself and sets the session cookie Secure; the HTTP listener stays up too, so a
 # deploy can move over without a hard cutover.
+# One instance, several sites: the Host header picks the upstream, a wildcard
+# ("*.example.com") covers a family, and an unlisted host reaches upstream.
+sites:
+  - { host: "example.com", upstream: "http://127.0.0.1:8080" }
+
 tls_listen: ~                    # PERIMETER_TLS_LISTEN, e.g. ":443"
 tls_cert: ~                      # PERIMETER_TLS_CERT
 tls_key: ~                       # PERIMETER_TLS_KEY

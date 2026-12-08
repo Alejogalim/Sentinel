@@ -51,7 +51,7 @@ func newBodyOrders(info *reqInfo) *bodyOrders {
 	return &bodyOrders{
 		session: info.id,
 		info:    info,
-		meta:    ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path},
+		meta:    ledgerMeta{IPHash: info.ipHash, UA: info.ua, TLS: info.tlsfp, Path: info.path},
 		orders:  map[string][]string{},
 	}
 }
@@ -261,7 +261,7 @@ func (g *Gateway) decoyRows(info *reqInfo, cfg Config) []decoyRow {
 	}
 	mark := g.sessionMark(info.id)
 	var out []decoyRow
-	for _, d := range g.bundle.Decoys {
+	for _, d := range g.CurrentBundle().Decoys {
 		if d.Kind != "row" || d.Canary == "" || d.Body == "" {
 			continue
 		}
@@ -339,7 +339,7 @@ func (g *Gateway) decoyPositions(session string, base, rows int) []int {
 // noteDecoyServed records a served decoy row: the ledger keeps the mark, and the event is
 // published once per session per canary.
 func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string) {
-	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark)
+	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, TLS: info.tlsfp, Path: info.path}, info.id, canary, mark)
 	first := false
 	g.mark(info.id, func(s *session) {
 		if s.canaries == nil {

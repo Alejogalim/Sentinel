@@ -33,6 +33,7 @@ type Attribution struct {
 	// sweep blanks IP after the configured window and leaves this in place, so a
 	// returning client is still recognised without the address being kept.
 	IPHash  string   `json:"ipHash,omitempty"`
+	TLSFP   string   `json:"tls,omitempty"`
 	Records int      `json:"records,omitempty"`
 	Reason  string   `json:"reason,omitempty"`
 	Signals []string `json:"signals,omitempty"`
@@ -58,8 +59,8 @@ func (s *Store) SaveAttribution(ctx context.Context, a Attribution) error {
 		signals = string(b)
 	}
 	_, err := s.DB.ExecContext(ctx, `
-		INSERT INTO sessions (id, app_id, first_seen, last_seen, requests, risk, level, ua, ip, ip_hash, records, reason, signals)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions (id, app_id, first_seen, last_seen, requests, risk, level, ua, tls, ip, ip_hash, records, reason, signals)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			app_id    = COALESCE(excluded.app_id, sessions.app_id),
 			last_seen = excluded.last_seen,
@@ -67,13 +68,14 @@ func (s *Store) SaveAttribution(ctx context.Context, a Attribution) error {
 			risk      = excluded.risk,
 			level     = excluded.level,
 			ua        = COALESCE(excluded.ua, sessions.ua),
+			tls       = COALESCE(excluded.tls, sessions.tls),
 			ip        = COALESCE(excluded.ip, sessions.ip),
 			ip_hash   = COALESCE(excluded.ip_hash, sessions.ip_hash),
 			records   = MAX(sessions.records, excluded.records),
 			reason    = COALESCE(NULLIF(excluded.reason, ''), sessions.reason),
 			signals   = COALESCE(NULLIF(excluded.signals, ''), sessions.signals)`,
 		a.ID, a.AppID, formatTime(a.FirstSeen), formatTime(a.LastSeen),
-		a.Requests, a.Risk, a.Level, a.UA, a.IP, a.IPHash, a.Records, a.Reason, signals)
+		a.Requests, a.Risk, a.Level, a.UA, a.TLSFP, a.IP, a.IPHash, a.Records, a.Reason, signals)
 	if err != nil {
 		return fmt.Errorf("store: save attribution: %w", err)
 	}
@@ -95,7 +97,7 @@ func (s *Store) AttributionByID(ctx context.Context, ids []string) (map[string]A
 		args[i] = id
 	}
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, ip, ip_hash, records, reason, signals
+		SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, tls, ip, ip_hash, records, reason, signals
 		FROM sessions WHERE id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: attribution by id: %w", err)
@@ -126,11 +128,11 @@ func (s *Store) AttributionForApp(ctx context.Context, appID int64, limit int) (
 	)
 	if appID == 0 {
 		rows, err = s.DB.QueryContext(ctx, `
-			SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, ip, ip_hash, records, reason, signals
+			SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, tls, ip, ip_hash, records, reason, signals
 			FROM sessions ORDER BY last_seen DESC LIMIT ?`, limit)
 	} else {
 		rows, err = s.DB.QueryContext(ctx, `
-			SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, ip, ip_hash, records, reason, signals
+			SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, tls, ip, ip_hash, records, reason, signals
 			FROM sessions WHERE app_id = ? ORDER BY last_seen DESC LIMIT ?`, appID, limit)
 	}
 	if err != nil {
@@ -172,13 +174,13 @@ func (s *Store) SaveAttributionEvent(ctx context.Context, ts time.Time, session,
 // scanAttribution reads one joined row. signals arrives as a JSON array or NULL.
 func scanAttribution(rows *sql.Rows) (Attribution, error) {
 	var (
-		a               Attribution
-		appID           sql.NullInt64
-		first, last     string
-		ua, ip, ipHash  sql.NullString
-		reason, signals sql.NullString
+		a                   Attribution
+		appID               sql.NullInt64
+		first, last         string
+		ua, tls, ip, ipHash sql.NullString
+		reason, signals     sql.NullString
 	)
-	if err := rows.Scan(&a.ID, &appID, &first, &last, &a.Requests, &a.Risk, &a.Level, &ua, &ip, &ipHash, &a.Records, &reason, &signals); err != nil {
+	if err := rows.Scan(&a.ID, &appID, &first, &last, &a.Requests, &a.Risk, &a.Level, &ua, &tls, &ip, &ipHash, &a.Records, &reason, &signals); err != nil {
 		return Attribution{}, fmt.Errorf("store: scan attribution: %w", err)
 	}
 	if appID.Valid {
@@ -192,7 +194,7 @@ func scanAttribution(rows *sql.Rows) (Attribution, error) {
 	if a.LastSeen, err = time.Parse(time.RFC3339Nano, last); err != nil {
 		return Attribution{}, fmt.Errorf("store: parse attribution last_seen %q: %w", last, err)
 	}
-	a.UA, a.IP, a.IPHash, a.Reason = ua.String, ip.String, ipHash.String, reason.String
+	a.UA, a.TLSFP, a.IP, a.IPHash, a.Reason = ua.String, tls.String, ip.String, ipHash.String, reason.String
 	if signals.Valid && signals.String != "" {
 		if err := json.Unmarshal([]byte(signals.String), &a.Signals); err != nil {
 			return Attribution{}, fmt.Errorf("store: decode attribution signals: %w", err)

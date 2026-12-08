@@ -80,6 +80,7 @@ const (
 	signalShieldPrefix    = "shield:"
 	signalVouchQuota      = "vouch_quota"
 	signalCoverage        = "coverage"
+	signalBulk            = "bulk"
 )
 
 // vouchWindow is how long one verified token session's export count lasts.
@@ -135,6 +136,7 @@ type reqInfo struct {
 	ip         string // client address
 	ipHash     string // keyed hash of ip; what the ledger keeps
 	ua         string // the User-Agent as sent (empty means none)
+	tlsfp      string // handshake fingerprint, when there was one
 	path       string // normalized request path
 	asset      bool   // static asset by extension
 	cookieless bool   // the request carried no valid session cookie
@@ -152,6 +154,7 @@ type session struct {
 	Reason    string             `json:"reason"`
 	LatencyMS *float64           `json:"latency_ms"` // null until level ≥1
 	UA        string             `json:"ua"`
+	TLS       string             `json:"tls,omitempty"` // handshake fingerprint, not the UA
 	History   []float64          `json:"history"`
 	Features  map[string]float64 `json:"features"`
 	Signals   []string           `json:"signals"`
@@ -224,8 +227,9 @@ type requestFacts struct {
 	req        Request
 	headless   float64 // header automation hints
 	ua         string
-	cookieless int  // cookie-less page/API requests from this address in the last 10 minutes
-	ipPinned   bool // this address is over its rolling 24-hour record budget
+	tlsfp      string // handshake fingerprint, when the request arrived over TLS
+	cookieless int    // cookie-less page/API requests from this address in the last 10 minutes
+	ipPinned   bool   // this address is over its rolling 24-hour record budget
 }
 
 // ipWindow is one address's recent history: the cookie-less request times of the last ten
@@ -245,16 +249,20 @@ type Gateway struct {
 	cfgMu sync.RWMutex
 	cfg   Config
 
-	model  *Model
-	keyer  *Keyer
-	bus    *events.Bus
-	bundle Bundle
-	rec    *Recorder
-	ledger *markLedger // tripwire watermark ledger; nil when no ledger is configured
-	shield *Shield
-	vouch  *vouchGate // nil when the verified-client tier is off
+	model      *Model
+	keyer      *Keyer
+	bus        *events.Bus
+	bundle     Bundle
+	bundlePath string    // the signed file this bundle came from; "" means in-memory only
+	bundleMod  time.Time // mtime of that file when it was loaded
+	bundleAt   time.Time // when the file was last stat'ed
+	rec        *Recorder
+	ledger     *markLedger // tripwire watermark ledger; nil when no ledger is configured
+	shield     *Shield
+	vouch      *vouchGate // nil when the verified-client tier is off
 
 	target *url.URL
+	sites  map[string]*url.URL // host -> upstream, matched before the default
 	proxy  *httputil.ReverseProxy
 
 	trusted []*net.IPNet // trusted_proxies: peers whose X-Forwarded-For is believed
@@ -287,6 +295,15 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 	if model == nil {
 		model = DefaultModel()
 	}
+	sites := map[string]*url.URL{}
+	for _, site := range cfg.Sites {
+		host := normalizeHostname(site.Host)
+		u, uerr := url.Parse(site.Upstream)
+		if host == "" || uerr != nil || u.Scheme == "" || u.Host == "" {
+			return nil, fmt.Errorf("perimeter: bad site entry %q -> %q", site.Host, site.Upstream)
+		}
+		sites[host] = u
+	}
 	trusted, err := parseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		return nil, err
@@ -301,6 +318,7 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		ledger:       newMarkLedger(cfg.Tripwire.Ledger),
 		shield:       NewShield(cfg.Shield),
 		target:       target,
+		sites:        sites,
 		trusted:      trusted,
 		sessions:     make(map[string]*session),
 		ipWindows:    make(map[string]*ipWindow),
@@ -315,7 +333,7 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 	}
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(target)                    // routes to the upstream and drops the inbound Host
+			pr.SetURL(g.upstreamFor(pr.In.Host)) // routes to this host's site, or the default
 			pr.Out.Header.Del("Accept-Encoding") // identity encoding, so ModifyResponse can edit HTML
 			// Range turns a data response into a 206, which ModifyResponse never inspects:
 			// drop it (and If-Range) for everything that is not a static asset, so a page
@@ -339,6 +357,7 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 
 // ServeHTTP proxies one request, inspecting, scoring and applying the response ladder.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.reloadBundle(time.Now())
 	id, set := g.keyer.Key(r)
 	if set != nil {
 		http.SetCookie(w, set)
@@ -367,7 +386,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// one the ledger records for this session.
 	if r.Method == http.MethodGet {
 		name := strings.TrimPrefix(r.URL.Path, "/")
-		if body, ok := g.bundle.Files[name]; ok {
+		if body, ok := g.CurrentBundle().Files[name]; ok {
 			if name == "robots.txt" {
 				g.mark(id, func(s *session) { s.robots = true })
 			}
@@ -467,6 +486,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 		headless:   HeadlessHints(r.Header),
 		ua:         r.UserAgent(),
+		tlsfp:      LookupTLS(r.RemoteAddr),
 		cookieless: flood,
 	}
 	if limit := cfg.Budget.RecordsPerIPDay; limit > 0 && !verified && g.ipPinned(ip, now) {
@@ -533,6 +553,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ip:         ip,
 		ipHash:     g.hashIP(ip),
 		ua:         r.UserAgent(),
+		tlsfp:      LookupTLS(r.RemoteAddr),
 		path:       norm,
 		asset:      asset,
 		cookieless: cookieless,
@@ -585,6 +606,9 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	if s.UA == "" {
 		s.UA = truncate(facts.ua, maxUA)
 	}
+	if s.TLS == "" && facts.tlsfp != "" {
+		s.TLS = facts.tlsfp
+	}
 	if !facts.req.Asset {
 		s.pages++
 	}
@@ -605,6 +629,17 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	f := s.win.Features(headless, s.html && s.pages >= 10 && !s.beacon)
 	if f[7] > 0 {
 		s.addSignal(signalNoJS)
+	}
+	// A deterministic floor under the model: a client that has read half the
+	// per-session record budget without loading a single asset is reading a
+	// catalogue, however ordinary its user agent looks and however randomly it
+	// orders its pages. This is what the corpus-trained model cannot promise,
+	// and it does not depend on the beacon a scripted client can answer.
+	bulk := false
+	if limit := cfg.Budget.RecordsPerSession; limit > 0 && len(s.records) >= limit/2 && f[6] == 0 && s.pages >= 8 {
+		s.addSignal(signalBulk)
+		s.Reason = fmt.Sprintf("bulk read: %d records without loading the app", len(s.records))
+		bulk = true
 	}
 	risk := g.model.Score(f)
 
@@ -629,6 +664,11 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	if proven && !s.hard && candidate > 0 {
 		candidate = 0 // a browser that just proved itself must not wait out the hysteresis
 	}
+	if bulk && candidate < 2 {
+		// A catalogue read is not a model guess, and a beacon cannot excuse it:
+		// this floor applies after the model exemption on purpose.
+		candidate = 2
+	}
 	modelLevel := Level(risk, cfg.Thresholds)
 	if modelLevel > 1 && s.pages < minPagesForModel {
 		modelLevel = 1
@@ -646,10 +686,20 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	// Hard signals bypass hysteresis: they are facts, not probabilities.
 	if facts.req.Decoy && (s.Level >= 1 || s.robots) {
 		s.addSignal(signalDecoy)
-		s.hard = true
-		s.Reason = "followed a decoy route"
-		if candidate < 3 {
-			candidate = 3
+		// A person who clicks an injected decoy link is not a copier. A browser
+		// runs our script and answers it; a crawler usually does not. Escalate to
+		// the top only when the visit also looks automated — otherwise the hit is
+		// recorded as evidence and the level rises no further than 2.
+		automated := s.beacon == false
+		if automated {
+			s.hard = true
+			s.Reason = "followed a decoy route"
+			if candidate < 3 {
+				candidate = 3
+			}
+		} else if candidate < 2 {
+			candidate = 2
+			s.Reason = "followed a decoy route (beacon present)"
 		}
 	}
 	// The session budget: distinct data records received, whatever the page, query or
@@ -1467,7 +1517,7 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// The bytes this client actually received, once per distinct body. writeServed hashes
 	// what was served, so the pack can quote a digest rather than describe the response.
 	g.ledger.writeServed(ledgerMeta{
-		IPHash: info.ipHash, UA: info.ua, Path: info.path,
+		IPHash: info.ipHash, UA: info.ua, TLS: info.tlsfp, Path: info.path,
 		BodySHA: bodyDigest(body), Status: resp.StatusCode, Records: len(hashes),
 	}, info.id)
 	return nil
@@ -1993,7 +2043,7 @@ func (g *Gateway) isDecoy(p string) bool {
 
 // decoy returns the bundle decoy whose route matches p.
 func (g *Gateway) decoy(p string) (Decoy, bool) {
-	for _, d := range g.bundle.Decoys {
+	for _, d := range g.CurrentBundle().Decoys {
 		if d.Route == p {
 			return d, true
 		}
@@ -2003,7 +2053,7 @@ func (g *Gateway) decoy(p string) (Decoy, bool) {
 
 // linkRoute returns the first page-kind decoy route.
 func (g *Gateway) linkRoute() (string, bool) {
-	for _, d := range g.bundle.Decoys {
+	for _, d := range g.CurrentBundle().Decoys {
 		if d.Kind == "page" {
 			return d.Route, true
 		}
@@ -2148,7 +2198,7 @@ func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
 	// endpoint route ("/api/_v8/...") or a SKU reads like a path or a product
 	// code, not like the reference number a person would quote.
 	canary := ""
-	for _, d := range g.bundle.Decoys {
+	for _, d := range g.CurrentBundle().Decoys {
 		if d.Canary == "" || strings.HasPrefix(d.Canary, "/") || strings.HasPrefix(d.Canary, "SKU ") {
 			continue
 		}
@@ -2156,7 +2206,7 @@ func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
 		break
 	}
 	if canary == "" {
-		for _, d := range g.bundle.Decoys {
+		for _, d := range g.CurrentBundle().Decoys {
 			if d.Canary != "" {
 				canary = d.Canary
 				break
@@ -2169,4 +2219,42 @@ func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
 	}
 	g.noteDecoyServed(&reqInfo{id: id, ua: ua, path: "/" + name}, canary, mark)
 	return body + "\n## Reference\n\nQuote this when you contact us: " + canary + "-" + mark + "\n"
+}
+
+// normalizeHostname lowercases a host and drops any port and trailing dot.
+func normalizeHostname(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if i := strings.LastIndexByte(h, ':'); i > 0 && !strings.Contains(h[i+1:], "]") {
+		// "example.com:443" -> "example.com"; an IPv6 literal keeps its colons.
+		if _, err := strconv.Atoi(h[i+1:]); err == nil {
+			h = h[:i]
+		}
+	}
+	return strings.TrimSuffix(h, ".")
+}
+
+// upstreamFor chooses the site this request is for: exact host, then the
+// longest matching wildcard, then the default upstream. A request whose Host is
+// not configured still reaches the default, which is what makes adding a site a
+// change to the list rather than a change to the deploy.
+func (g *Gateway) upstreamFor(host string) *url.URL {
+	h := normalizeHostname(host)
+	if u, ok := g.sites[h]; ok {
+		return u
+	}
+	var best string
+	var bestURL *url.URL
+	for pattern, u := range g.sites {
+		if !strings.HasPrefix(pattern, "*.") {
+			continue
+		}
+		suffix := strings.TrimPrefix(pattern, "*")
+		if strings.HasSuffix(h, suffix) && len(pattern) > len(best) {
+			best, bestURL = pattern, u
+		}
+	}
+	if bestURL != nil {
+		return bestURL
+	}
+	return g.target
 }

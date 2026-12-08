@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -60,7 +61,10 @@ func runServe(args []string) {
 	}
 	log.Printf("perimeter: cookie secret from %s", secretFrom)
 
-	var bundle perimeter.Bundle
+	var (
+		bundle     perimeter.Bundle
+		bundlePath string
+	)
 	switch {
 	case cfg.MazeBundle != "":
 		bundle, err = perimeter.LoadBundle(cfg.MazeBundle)
@@ -72,6 +76,7 @@ func runServe(args []string) {
 		b, p, derr := perimeter.DiscoverBundle(perimeter.DefaultMazeDir(), os.Getenv("PERIMETER_APP"))
 		if derr == nil {
 			bundle = b
+			bundlePath = p
 			log.Printf("perimeter: maze bundle %s (discovered)", p)
 		} else {
 			bundle = perimeter.HonestOnlyBundle(os.Getenv("PERIMETER_APP"), os.Getenv("SENTINEL_MAZE_CONTACT"))
@@ -102,6 +107,13 @@ func runServe(args []string) {
 	// which client received what, and that limitation is logged rather than
 	// hidden.
 	var st *store.Store
+	// A re-approved bundle must take effect without a restart.
+	if bundlePath != "" {
+		gw.SetBundledByPath(bundlePath)
+	} else if cfg.MazeBundle != "" {
+		gw.SetBundledByPath(cfg.MazeBundle)
+	}
+
 	if opened, err := store.Open(store.DefaultPath()); err != nil {
 		log.Printf("perimeter: attribution disabled: %v", err)
 	} else {
@@ -141,7 +153,20 @@ func runServe(args []string) {
 		}
 		log.Printf("perimeter: https on %s (cert %s)", cfg.TLSListen, cfg.TLSCert)
 		go func() {
-			srv := &http.Server{Addr: cfg.TLSListen, Handler: gw, ReadHeaderTimeout: 10 * time.Second}
+			srv := &http.Server{
+				Addr:              cfg.TLSListen,
+				Handler:           gw,
+				ReadHeaderTimeout: 10 * time.Second,
+				// The handshake is the only place the client's real TLS stack is
+				// visible. Note what it says, then let the server's own config
+				// serve the certificate as usual.
+				TLSConfig: &tls.Config{
+					GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
+						perimeter.NoteTLS(chi.Conn.RemoteAddr().String(), perimeter.FingerprintTLS(chi))
+						return nil, nil
+					},
+				},
+			}
 			errc <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
 		}()
 	}

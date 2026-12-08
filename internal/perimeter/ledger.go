@@ -46,6 +46,7 @@ type ledgerMeta struct {
 	IP      string
 	IPHash  string
 	UA      string
+	TLS     string
 	Path    string
 	BodySHA string
 	Status  int
@@ -72,6 +73,7 @@ type ledgerLine struct {
 	IP      string   `json:"ip,omitempty"` // legacy lines only; see ledgerMeta
 	IPHash  string   `json:"ip_hash,omitempty"`
 	UA      string   `json:"ua,omitempty"`
+	TLS     string   `json:"tls,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	Status  int      `json:"status,omitempty"`
 	BodySHA string   `json:"body_sha,omitempty"`
@@ -113,7 +115,7 @@ func (l *markLedger) writeOrder(meta ledgerMeta, session, shape string, order []
 	}
 	l.writeOnce("order|"+session+"|"+shape, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "order", Shape: shape, Order: order,
-		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
+		IPHash: meta.IPHash, UA: meta.UA, TLS: meta.TLS, Path: meta.Path,
 	})
 }
 
@@ -124,7 +126,7 @@ func (l *markLedger) writeMark(meta ledgerMeta, session, canary, mark string) {
 	}
 	l.writeOnce("mark|"+session+"|"+canary, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "mark", Mark: mark, Canary: canary,
-		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
+		IPHash: meta.IPHash, UA: meta.UA, TLS: meta.TLS, Path: meta.Path,
 	})
 }
 
@@ -141,7 +143,7 @@ func (l *markLedger) writeServed(meta ledgerMeta, session string) {
 	}
 	l.writeOnce("served|"+session+"|"+meta.BodySHA, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "served",
-		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path, Status: meta.Status,
+		IPHash: meta.IPHash, UA: meta.UA, TLS: meta.TLS, Path: meta.Path, Status: meta.Status,
 		BodySHA: meta.BodySHA, Records: meta.Records,
 	})
 }

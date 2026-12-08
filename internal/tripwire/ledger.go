@@ -26,6 +26,7 @@ type LedgerEntry struct {
 	IP      string   `json:"ip,omitempty"` // legacy lines: written before retention existed
 	IPHash  string   `json:"ip_hash,omitempty"`
 	UA      string   `json:"ua,omitempty"`
+	TLS     string   `json:"tls,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	Status  int      `json:"status,omitempty"`
 	BodySHA string   `json:"body_sha,omitempty"`

@@ -153,12 +153,13 @@ func TestCoverageIgnoresLightReaders(t *testing.T) {
 	}
 }
 
-// TestCoverageOffByDefault: the shipped budget leaves the coverage budget off and the
-// heavy-reader threshold at 50.
-func TestCoverageOffByDefault(t *testing.T) {
+// TestCoverageIsOnByDefault: a catalogue copy is bounded across sessions and
+// addresses, not just within one polite session; the heavy-reader threshold
+// stays at 50.
+func TestCoverageIsOnByDefault(t *testing.T) {
 	b := DefaultConfig().Budget
-	if b.CoveragePerHour != 0 {
-		t.Fatalf("default coverage_per_hour = %d, want 0 (off)", b.CoveragePerHour)
+	if b.CoveragePerHour != 600 {
+		t.Fatalf("default coverage_per_hour = %d, want 600 (on by default)", b.CoveragePerHour)
 	}
 	if got := heavyThreshold(b); got != 50 {
 		t.Fatalf("default heavy-reader threshold = %d, want 50", got)

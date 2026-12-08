@@ -36,12 +36,23 @@ type Config struct {
 	TLSListen string `yaml:"tls_listen" json:"tls_listen"`
 	TLSCert   string `yaml:"tls_cert" json:"tls_cert"`
 	TLSKey    string `yaml:"tls_key" json:"tls_key"`
+	// Sites lets one instance front several hostnames, each with its own
+	// upstream: one box protecting a company's three sites instead of three
+	// boxes. The default Upstream serves every host not listed here, and a
+	// wildcard entry ("*.example.com") covers a whole family.
+	Sites []Site `yaml:"sites" json:"sites"`
 	// Retention is how long a raw client address is kept. Recognition does not
 	// need it: the keyed hash in the session row outlives the address.
 	Retention Retention `yaml:"retention" json:"retention"`
 	// Reputation is how long a judged client is remembered, and how much silence
 	// forgives. Zero max age turns memory off and restores the old behaviour.
 	Reputation ReputationConfig `yaml:"reputation" json:"reputation"`
+}
+
+// Site is one hostname this instance protects.
+type Site struct {
+	Host     string `yaml:"host" json:"host"`         // "example.com", "example.com:443" or "*.example.com"
+	Upstream string `yaml:"upstream" json:"upstream"` // absolute URL
 }
 
 // Retention bounds how long the raw client address lives in the store. The
@@ -95,7 +106,15 @@ type Budget struct {
 // far above a human's browsing (a page carries at most 24 rows, and a search session stays
 // in the dozens), far below a full catalog copy (2000 rows is 84 pages).
 func DefaultBudget() Budget {
-	return Budget{CookielessPer10m: 30, CookielessDataPer10m: 5, RecordsPerSession: 300, RecordsPerIPDay: 800}
+	return Budget{
+		CookielessPer10m: 30, CookielessDataPer10m: 5,
+		RecordsPerSession: 300, RecordsPerIPDay: 800,
+		// On by default: a catalogue copy is bounded by how much of it any heavy
+		// reader may take in an hour, across sessions and addresses, not by how
+		// politely each session behaved. Off was the "protect a demo" default;
+		// it is the default that let a distributed copier take everything.
+		CoveragePerHour: 600,
+	}
 }
 
 // Tripwire is the canary and watermark configuration. The ledger is the JSONL file Decode

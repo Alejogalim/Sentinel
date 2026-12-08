@@ -276,8 +276,8 @@ func TestGenerateConfigHonoursExplicitCoveragePerHour(t *testing.T) {
 }
 
 // Bare installs stay off: DefaultConfig is not changed by the protect default.
-func TestDefaultConfigCoverageStaysOff(t *testing.T) {
-	if got := DefaultConfig().Budget.CoveragePerHour; got != 0 {
-		t.Fatalf("DefaultConfig coverage_per_hour = %d, want 0", got)
+func TestDefaultConfigCoverageIsOn(t *testing.T) {
+	if got := DefaultConfig().Budget.CoveragePerHour; got != 600 {
+		t.Fatalf("DefaultConfig coverage_per_hour = %d, want 600", got)
 	}
 }

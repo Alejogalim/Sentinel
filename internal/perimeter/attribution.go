@@ -28,6 +28,7 @@ type SessionRecord struct {
 	UA        string
 	IP        string
 	IPHash    string
+	TLSFP     string
 	Records   int
 	Reason    string
 	Signals   []string
@@ -136,6 +137,7 @@ func (g *Gateway) attributionLocked(s *session, now time.Time) (SessionRecord, b
 		UA:        s.UA,
 		IP:        s.ip,
 		IPHash:    g.hashIP(s.ip),
+		TLSFP:     s.TLS,
 		Records:   len(s.records),
 		Reason:    s.Reason,
 		Signals:   signals,
@@ -144,7 +146,7 @@ func (g *Gateway) attributionLocked(s *session, now time.Time) (SessionRecord, b
 	// restart will remember, so the two can never disagree about a client.
 	if g.rep != nil {
 		g.rep.Remember(ReputationEntry{
-			Session: rec.ID, IPHash: rec.IPHash, UA: rec.UA, Level: rec.Level,
+			Session: rec.ID, IPHash: rec.IPHash, UA: rec.UA, TLSFP: rec.TLSFP, Level: rec.Level,
 			Risk: rec.Risk, Records: rec.Records, Signals: rec.Signals, LastSeen: rec.LastSeen,
 		}, now)
 	}
@@ -157,7 +159,7 @@ func (g *Gateway) reputationFloor(id string, facts requestFacts, now time.Time) 
 	if g.rep == nil {
 		return 0, "", nil
 	}
-	return g.rep.Floor(id, g.hashIP(facts.ip), facts.ua, now)
+	return g.rep.Floor(id, g.hashIP(facts.ip), facts.ua, facts.tlsfp, now)
 }
 
 // saveSession writes one snapshot. Errors are reported and swallowed: the

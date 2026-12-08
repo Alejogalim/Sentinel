@@ -1670,6 +1670,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"applied": true, "path": patch.Files[0], "branch": branch, "from": from,
+				"build": tripwire.CheckBuild(app.Root),
 			})
 			return
 		}
@@ -1678,7 +1679,12 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			writeTripwireError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"applied": true, "path": patch.Files[0]})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"applied": true, "path": patch.Files[0],
+			// The patch is written either way; the build says whether the app
+			// still compiles, which is the question a reviewer actually has.
+			"build": tripwire.CheckBuild(app.Root),
+		})
 	})
 
 	mux.HandleFunc("POST /api/tripwire/decode", func(w http.ResponseWriter, r *http.Request) {

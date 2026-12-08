@@ -338,6 +338,21 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
         return
       }
       setResult(res)
+      // The patch is written, but the reviewer's real question is whether the
+      // app still builds. Say it before they ship it.
+      if (res.build?.ran && !res.build.ok) {
+        setApplyProblem({
+          message: `The patch was written, but the ${res.build.tool ?? 'build'} check failed.`,
+          hint: (res.build.output ?? '').split('\n').slice(-3).join(' ') || 'Undo the patch or fix the error before shipping.',
+          unavailable: false,
+        })
+      } else if (res.build && !res.build.ran) {
+        setApplyProblem({
+          message: 'The patch was written, but it was not compiled.',
+          hint: res.build.skipped ?? 'No toolchain was available to check the build.',
+          unavailable: false,
+        })
+      }
       setAnnouncement(
         res.branch
           ? `Patch committed on branch ${res.branch}.`

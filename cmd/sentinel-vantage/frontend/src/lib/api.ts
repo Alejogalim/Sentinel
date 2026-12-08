@@ -184,6 +184,14 @@ export type ApplyResult = {
   branch?: string
   /** The branch the user was on; the review diff is `from..branch`. */
   from?: string
+  /** Whether the patched tree still builds. Skipped means "not checked". */
+  build?: {
+    ran: boolean
+    ok: boolean
+    tool?: string
+    output?: string
+    skipped?: string
+  }
 }
 
 /** One coding agent the launcher can start. `installed` means its binary is on PATH. */
@@ -526,6 +534,14 @@ export type TripwireApply = {
   branch?: string
   /** The branch the user was on; the review diff is `from..branch`. */
   from?: string
+  /** Whether the patched tree still builds. Skipped means "not checked". */
+  build?: {
+    ran: boolean
+    ok: boolean
+    tool?: string
+    output?: string
+    skipped?: string
+  }
 }
 
 /**

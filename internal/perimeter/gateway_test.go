@@ -1642,7 +1642,7 @@ func TestLoadConfig(t *testing.T) {
 	if !cfg.Shield.Enabled || cfg.Budget != DefaultBudget() {
 		t.Fatalf("defaults: shield %+v budget %+v", cfg.Shield, cfg.Budget)
 	}
-	if cfg.Budget != (Budget{CookielessPer10m: 30, CookielessDataPer10m: 5, RecordsPerSession: 300, RecordsPerIPDay: 800}) {
+	if cfg.Budget != (Budget{CookielessPer10m: 30, CookielessDataPer10m: 5, RecordsPerSession: 300, RecordsPerIPDay: 800, CoveragePerHour: 600}) {
 		t.Fatalf("default budget %+v", cfg.Budget)
 	}
 	if len(cfg.Shield.Limits) != 1 || cfg.Shield.Limits[0] != (ParamLimit{Path: "/api/materials", Param: "pageSize", Max: 24}) {
@@ -1664,7 +1664,7 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.Ladder.DecoyLinks {
 		t.Fatal("decoy_links not read from YAML")
 	}
-	if cfg.Budget != (Budget{CookielessPer10m: 7, CookielessDataPer10m: 3, RecordsPerSession: 90, RecordsPerIPDay: 400}) {
+	if cfg.Budget != (Budget{CookielessPer10m: 7, CookielessDataPer10m: 3, RecordsPerSession: 90, RecordsPerIPDay: 400, CoveragePerHour: 600}) {
 		t.Fatalf("budget not read from YAML: %+v", cfg.Budget)
 	}
 	if !cfg.Ladder.Maze || !cfg.Ladder.Tarpit || cfg.Admin != "127.0.0.1:7701" {
@@ -2356,5 +2356,74 @@ func TestDataBehindAnAssetExtensionIsStillCounted(t *testing.T) {
 	doAs(g, cookie, "GET", "http://gw/api/materials.css")
 	if s := onlySession(t, g); len(s.records) != 2 {
 		t.Fatalf("records counted = %d, want 2 from a JSON body served at a .css path", len(s.records))
+	}
+}
+
+// A careful copier: ordinary browser headers, random page order, no assets, and
+// it stays under the per-session budget. The model alone does not catch it —
+// this is the deterministic floor, and it must fire without the model's help.
+func TestBulkReadWithoutAssetsEscalatesDespiteABrowserFace(t *testing.T) {
+	cfg := testConfig(testUpstream(t).URL)
+	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 30, RecordsPerIPDay: 1000}
+	g := testGateway(t, cfg, &Model{B: -10}) // the model never raises a level
+	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
+
+	for i := range 10 { // 10 pages × 3 records = 30, so half the budget is crossed
+		if resp := doAs(g, cookie, "GET", fmt.Sprintf("http://gw/api/materials?page=%d&pageSize=3", 100+i*7)); resp.Code != http.StatusOK {
+			t.Fatalf("page %d answered %d", i, resp.Code)
+		}
+	}
+	s := onlySession(t, g)
+	if s.Level < 2 {
+		t.Fatalf("level = %d, want 2 by the bulk rule (records %d, signals %v)", s.Level, len(s.records), s.Signals)
+	}
+	if !s.hasSignal(signalBulk) {
+		t.Fatalf("signals = %v, want bulk", s.Signals)
+	}
+	if !strings.HasPrefix(s.Reason, "bulk read") {
+		t.Fatalf("reason = %q, want the bulk explanation", s.Reason)
+	}
+}
+
+// One instance, several hostnames: the Host header picks the upstream, a
+// wildcard covers a family, and anything unlisted reaches the default.
+func TestSitesRouteByHost(t *testing.T) {
+	serve := func(name string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, name)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	a, b, dflt := serve("alpha"), serve("beta"), serve("default")
+
+	cfg := testConfig(dflt.URL)
+	cfg.Sites = []Site{
+		{Host: "alpha.example.com", Upstream: a.URL},
+		{Host: "*.beta.example.com:8443", Upstream: b.URL},
+	}
+	g := testGateway(t, cfg, &Model{B: -10})
+
+	for _, tc := range []struct{ host, want string }{
+		{"alpha.example.com", "alpha"},
+		{"ALPHA.example.com:443", "alpha"},
+		{"api.beta.example.com:8443", "beta"},
+		{"unknown.example.org", "default"},
+	} {
+		req := httptest.NewRequest("GET", "http://gw/", nil)
+		req.Host = tc.host
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		if got := rec.Body.String(); got != tc.want {
+			t.Errorf("host %q served %q, want %q", tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestBadSiteEntryIsRejected(t *testing.T) {
+	cfg := testConfig("http://up.example")
+	cfg.Sites = []Site{{Host: "", Upstream: "http://x"}}
+	if _, err := NewGateway(cfg, &Model{B: -10}, NewKeyer([]byte("k")), events.NewBus(), StubBundle(), nil); err == nil {
+		t.Fatal("an empty site host was accepted")
 	}
 }
