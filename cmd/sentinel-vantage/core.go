@@ -2487,6 +2487,12 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		writeJSON(w, http.StatusOK, resp)
 	})
 
+	// Carbon v2 works on the selected app: scan writes the hardening plan, the
+	// before measurement scores what it ships, and verify proves an agent's
+	// commits. Every one is a long job the screen polls, so the registration
+	// carries no build timeout of its own.
+	registerCarbonV2Routes(mux, st, loadAISettings)
+
 	mux.Handle("/", uiHandler{ui: ui})
 
 	return mux

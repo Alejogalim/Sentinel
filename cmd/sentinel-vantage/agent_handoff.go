@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/carbon"
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/handoff"
 	"github.com/Alejogalim/sentinel/internal/maze"
@@ -38,6 +39,7 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 			FindingID     string   `json:"findingId"`
 			FindingIDs    []string `json:"findingIds"`
 			ProtectionIDs []string `json:"protectionIds"`
+			HardeningIDs  []string `json:"hardeningIds"`
 			All           bool     `json:"all"`
 			Agent         string   `json:"agent"`
 			Model         string   `json:"model"`
@@ -48,14 +50,15 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 			return
 		}
 		protectionIDs := dedupStrings(body.ProtectionIDs)
+		hardeningIDs := dedupStrings(body.HardeningIDs)
 		scopes := 0
-		for _, set := range []bool{body.FindingID != "", len(body.FindingIDs) > 0, body.All, len(protectionIDs) > 0} {
+		for _, set := range []bool{body.FindingID != "", len(body.FindingIDs) > 0, body.All, len(protectionIDs) > 0, len(hardeningIDs) > 0} {
 			if set {
 				scopes++
 			}
 		}
 		if scopes != 1 {
-			writeError(w, http.StatusBadRequest, errors.New("choose one scope: findingId, findingIds, all, or protectionIds"))
+			writeError(w, http.StatusBadRequest, errors.New("choose one scope: findingId, findingIds, all, protectionIds, or hardeningIds"))
 			return
 		}
 		if !handoff.KnownAgent(body.Agent) {
@@ -89,9 +92,14 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 			return
 		}
 		// Protections are their own scope: they are not findings, so they are read
-		// from Fortify's plan and never from the Dragnet report.
+		// from Fortify's plan and never from the Dragnet report. Hardening is the
+		// same shape against Carbon's stored plan.
 		if len(protectionIDs) > 0 {
 			writeProtectionHandoff(w, r, st, app, folder, protectionIDs, body.Agent, body.Model, body.DryRun)
+			return
+		}
+		if len(hardeningIDs) > 0 {
+			writeHardeningHandoff(w, r, st, app, folder, hardeningIDs, body.Agent, body.Model, body.DryRun)
 			return
 		}
 		findings, err := storedFindings(r.Context(), st, app.ID)
@@ -232,6 +240,56 @@ func writeProtectionHandoff(w http.ResponseWriter, r *http.Request, st *store.St
 		AppID: app.ID, AppName: app.Name, Folder: folder,
 		Profile: plan.Profile, Items: covered, Trap: plan.Trap, Settings: settings,
 		Canaries: briefs, PublicKey: pub,
+	})
+	count := len(covered)
+	if dryRun {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"launched": false, "agent": agent, "model": model, "prompt": prompt, "count": count,
+		})
+		return
+	}
+	res, err := handoff.Launch(handoff.LaunchOptions{Agent: agent, Model: model, Folder: folder, Prompt: prompt})
+	switch {
+	case errors.Is(err, handoff.ErrUnknownAgent), errors.Is(err, handoff.ErrBadModel):
+		writeError(w, http.StatusBadRequest, err)
+	case errors.Is(err, handoff.ErrBadFolder), errors.Is(err, handoff.ErrNotInstalled), errors.Is(err, handoff.ErrNoTerminal):
+		writeError(w, http.StatusConflict, err)
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"launched": true, "agent": res.Agent, "model": res.Model, "dir": res.Folder, "terminal": res.Terminal, "count": count,
+		})
+	}
+}
+
+// writeHardeningHandoff answers the launch route when the scope is Carbon's
+// hardening plan: the plan's items, validated against the ids the caller named,
+// reported to the agent as one prompt. dryRun answers the prompt instead of
+// opening a terminal, exactly as the other scopes do.
+func writeHardeningHandoff(w http.ResponseWriter, r *http.Request, st *store.Store, app store.App, folder string, ids []string, agent, model string, dryRun bool) {
+	plan, ok, err := carbon.LoadPlan(r.Context(), st, app.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusConflict, errors.New("this app has no hardening plan yet: scan it in Carbon first"))
+		return
+	}
+	// The ids are validated against the stored plan, so a typo is a 404 naming
+	// the item instead of a prompt that silently describes something else.
+	var covered []carbon.Item
+	for _, id := range ids {
+		i := slices.IndexFunc(plan.Items, func(it carbon.Item) bool { return it.ID == id })
+		if i < 0 {
+			writeError(w, http.StatusNotFound, fmt.Errorf("hardening item %s is not in this app's plan", id))
+			return
+		}
+		covered = append(covered, plan.Items[i])
+	}
+	prompt := handoff.BuildHardeningPrompt(handoff.HardeningInput{
+		AppID: app.ID, AppName: app.Name, Folder: folder, Plan: plan, Items: covered,
 	})
 	count := len(covered)
 	if dryRun {

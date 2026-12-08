@@ -158,8 +158,8 @@ POST   /api/dragnet/fix/plan { appId } -> { fixes:[{findingId,title,kind,path,fi
 GET    /api/dragnet/history?appId=&limit= -> [ { scannedAt, score, findings, critical, high, medium, low } ]   oldest first, one row per stored report
                                          verify_fix (every item kind) ends with a fresh scan stored the same way, so the screen and the score follow the folder.
 GET    /api/agents                       -> { terminal:{found,name}, agents:[{id:"claude|codex|opencode",name,installed,models[]}] }
-POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? | protectionIds? } -> { launched, agent, model, dir, terminal, prompt?, count? }
-                                         exactly one of findingId / findingIds[] / all:true / protectionIds[] (400 otherwise);
+POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? | protectionIds? | hardeningIds? } -> { launched, agent, model, dir, terminal, prompt?, count? }
+                                         exactly one of findingId / findingIds[] / all:true / protectionIds[] / hardeningIds[] (400 otherwise);
                                          protectionIds hands Fortify's protections over instead of findings: the prompt carries the profile,
                                          each item's files and state, and the full middleware spec for an agent_only M-trap. An id not in the
                                          plan is a 404. When T-canaries is among the ids the prompt also carries a Tripwire marks section:
@@ -169,11 +169,18 @@ POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | f
                                          mark | file:line | how it ships | verdict table. Only the automatic kinds can be written by
                                          Sentinel; the agent places the rest. many findings = one report, most
                                          severe first, fixed one by one with verify_fix after each, on branch sentinel/agent-<appId>-<UTC time>
+                                         hardeningIds hands Carbon's stored hardening plan over instead: the prompt carries the app
+                                         profile, the crown jewels, each item's why, evidence (file:line), steps, files and risk note,
+                                         and the rules: branch sentinel/carbon-<UTC>, one commit per item `sentinel: <title>`, never
+                                         weaken auth, CSP or security headers, no debugProtection/selfDefending/domainLock, never
+                                         obfuscate vendor code, keep behaviour and existing tests identical, verify_fix after each item
+                                         at most 3 times, and `git revert <sha>` when its detail starts "BROKE THE APP:". It ends in an
+                                         item | commit | verdict table. An id not in the stored plan is a 404; no plan is a 409.
                                          Fix with agent: opens a terminal in the app's folder and starts the chosen coding agent
                                          with a report of the finding and the Sentinel MCP server (`sentinel-vantage mcp --write <folder>`).
                                          dryRun launches nothing and returns the report as `prompt`. 400 unknown agent / bad model,
-                                         404 finding not in the app's report or protection not in the plan,
-                                         409 no folder / agent not installed / no terminal.
+                                         404 finding not in the app's report or protection/hardening item not in the plan,
+                                         409 no folder / no hardening plan / agent not installed / no terminal.
                                          $SENTINEL_TERMINAL overrides the terminal command (the script path is appended).
 POST   /api/dragnet/dismiss { appId, findingId, reason?, source?:"user|agent" } -> { fingerprint, score, exposure, dismissed }
                                         "Not an issue": the finding leaves the stored report, the exposure is recomputed, and every
@@ -426,6 +433,35 @@ POST /api/carbon/run { kind:"go"|"js", target?, pkg?, runs?, model?, consent? }
 //      sentinel-vantage carbon js [--runs 5] [--model name] [--consent]  (same provider and
 //      consent predicate as the route; --consent plus consentPreview for a cloud model)
 //      sentinel-vantage carbon summary [--json]
+//
+// Carbon v2 — the selected app: scan → per-project hardening plan → implement with your agent →
+// verify → measured before/after. Long work is one job per app, held in memory: a second start
+// while one runs is 409 { error, job }, and everything else polls GET /api/carbon/job.
+POST /api/carbon/scan    { appId, consent? }   -> 202 job   // steps detect, read, plan, build, measure.
+                                             // Writes the plan (save) and the "before" measurement at plan.commit,
+                                             // or the working tree when the folder is not a git repo.
+                                             // 409 no folder. Provider and consent are the Tripwire predicate: a
+                                             // cloud model needs consent:true AND the install's consentPreview; a
+                                             // local one needs neither. Without it the scan still runs (202) on
+                                             // the templates and plan.aiError says why. A model failure is a
+                                             // template plan, never a failed route.
+POST /api/carbon/measure { appId }             -> 202 job   // measures the working tree now; 404 no plan, 409 no folder
+POST /api/carbon/verify  { appId, ids? }       -> 202 job   // gates A-C for those item ids (the whole plan when ids is
+                                             // absent), stores the verdicts, moves each item's status
+                                             // (closed→verified, broke_app→broke_app, still_open→still_open,
+                                             // cannot_verify leaves it), and stores the after measurement when
+                                             // the hardened build produced one. 404 no plan or an id not in it, 409 no folder
+GET  /api/carbon/job?appId=                    -> job | 404
+GET  /api/carbon/plan?appId=                   -> plan | 404 before the first scan
+GET  /api/carbon/measurements?appId=           -> [ measurement ] oldest first, [] when none
+GET  /api/carbon/verify?appId=                 -> VerifyResult | 404
+// job = { appId, kind:"scan"|"measure"|"verify", state:"running"|"done"|"error",
+//         steps:[{step,detail,at}], started, finished?, error? }
+// plan = { appId, commit?, profile, crownJewels[], items[], rejected[], read[], sentBytes, origin:"ai"|"template",
+//          model?, aiError?, summary, created }
+// item = { id:"C-...", title, why, protects, strength, risk, riskNote, evidence:[{file,line,note}], files[], steps[],
+//          verify[], status:"planned|verified|broke_app|skipped|still_open", detail? }
+// {GET /api/carbon/results, POST /api/carbon/run} above are unchanged: they are the lab benchmark on Sentinel's own code.
 ```
 
 ```jsonc
@@ -603,6 +639,9 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 row = { key, source, severity, category, title, location, autofix }
 //   get_fix_plan  { appId, maxItems? (default 10, cap 25) } -> sentinel.fixplan/v1 plan
 //                 each item's status is open | applied | verified | needs_human
+//                 An additive `hardening` array carries Carbon's stored plan items (C-...) for the app: the same
+//                 items GET /api/carbon/plan returns, `[]` when it was never scanned. They are not findings: they
+//                 take no priority, are never scored or counted in Exposure, and are not cut by maxItems.
 //   add_app       { name, root?, url?, kind? } -> { app, created }
 //                 root must be an absolute existing folder. kind defaults to desktop for a folder and
 //                 web for a url (the store's own default). An app already on the same root is returned
@@ -647,6 +686,9 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 A D- item that was never in a scan and never applied is not_found.
 //                 verdict pending_checkout { branch, detail, status }: the fix branch is not in HEAD yet; no verdict recorded.
 //                 verdict cannot_verify { detail, verifyCount, status }: a logic item whose root has no client entry (index.html with a module script), so reachability cannot be proven; never closed, no verdict recorded.
+//                 C-: gates A-C for one Carbon hardening item (no plan is a conflict, an id not in it is not_found).
+//                 Verdict mapping: closed -> closed, still_open -> still_open, cannot_verify -> cannot_verify, and
+//                 broke_app -> still_open with a detail starting "BROKE THE APP:" so the agent reverts that commit.
 // Ledger: migration 0015 table mcp_fix_ledger, UNIQUE (app_id, item_id, diff_hash). One diff is
 // applied to one item once. Verdicts are counted on the newest row. needs_human is two
 // still_open verdicts in a row, or two different diffs applied to one item.
