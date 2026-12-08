@@ -1,14 +1,15 @@
 /** The words Tripwire uses for each kind. The core's identifiers never reach the screen. */
 export const KIND_LABEL: Record<string, string> = {
+  record: 'Catalog record',
   copy: 'Visible text',
-  seed: 'Sample record',
+  seed: 'Data row id',
   route: 'API route',
   response_field: 'Response field',
   css: 'Style name',
   meta: 'Page tag',
   storage: 'Storage key',
   error: 'Error text',
-  config: 'Shown setting',
+  config: 'Shown value',
   function: 'Code name',
   field: 'Code field',
   endpoint: 'Decoy route',
@@ -17,15 +18,16 @@ export const KIND_LABEL: Record<string, string> = {
 
 /** App-visible kinds first, then the code kinds: the order a person reads them. */
 export const KIND_ORDER = [
+  'record',
   'copy',
+  'config',
+  'error',
+  'storage',
+  'css',
+  'meta',
   'seed',
   'route',
   'response_field',
-  'css',
-  'meta',
-  'storage',
-  'error',
-  'config',
   'function',
   'field',
   'endpoint',
@@ -54,4 +56,5 @@ export function statusChip(status: string | undefined): { label: string; tone: S
 }
 
 /** The kinds the deterministic patch can place; the rest needs an agent. */
-export const AUTO_KINDS = 'Code names, decoy routes, style names and page tags.'
+export const AUTO_KINDS =
+  'Code names, decoy routes, style names, page tags and any catalog record whose data file Sentinel can read.'

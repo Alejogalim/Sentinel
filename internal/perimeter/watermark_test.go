@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/synth"
+	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
 
 // watermarkUpstream serves multi-key JSON records and one HTML page. Each page's records
@@ -182,6 +184,46 @@ func directBody(t *testing.T, url string) []byte {
 	return b.Bytes()
 }
 
+// servedRowIDs returns the identity values of the rows a rewritten body carries that are not
+// among the real ones: the decoy rows. Since v3 a decoy row's mark is its id, in the app's own id
+// format, so the ids are what identifies them.
+func servedRowIDs(t *testing.T, body []byte, realSKUs map[string]bool) []string {
+	t.Helper()
+	var envelope struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		var items []json.RawMessage
+		if err2 := json.Unmarshal(body, &items); err2 != nil {
+			t.Fatalf("body: %v", err)
+		}
+		envelope.Items = items
+	}
+	var out []string
+	for _, raw := range envelope.Items {
+		var item map[string]any
+		if err := json.Unmarshal(raw, &item); err != nil {
+			t.Fatalf("item: %v", err)
+		}
+		if sku, _ := item["sku"].(string); sku != "" && !realSKUs[sku] {
+			out = append(out, sku)
+		}
+	}
+	return out
+}
+
+// ledgerServed returns the served ids the ledger recorded, by canary.
+func ledgerServed(t *testing.T, path string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, l := range readLedger(t, path) {
+		if l.Type == "mark" && l.Served != "" {
+			out[l.Canary] = l.Served
+		}
+	}
+	return out
+}
+
 func TestKeyOrderWatermark(t *testing.T) {
 	up := watermarkUpstream(t)
 	cfg := testConfig(up.URL)
@@ -266,8 +308,9 @@ func TestDecoyRowsOnlyForFlaggedSessions(t *testing.T) {
 	if page.Code != http.StatusOK {
 		t.Fatalf("human page: status %d", page.Code)
 	}
-	if strings.Contains(page.Body.String(), "canaryAlphaV7") || strings.Contains(page.Body.String(), "canaryBetaV7") {
-		t.Fatalf("level 0 received a decoy row: %q", page.Body.String())
+	realIDs := map[string]bool{"BM-0001-0": true, "BM-0001-1": true, "BM-0001-2": true}
+	if got := servedRowIDs(t, page.Body.Bytes(), realIDs); len(got) != 0 {
+		t.Fatalf("level 0 received decoy rows %v: %q", got, page.Body.String())
 	}
 	for _, l := range readLedger(t, humanLedger) {
 		if l.Type == "mark" {
@@ -286,8 +329,12 @@ func TestDecoyRowsOnlyForFlaggedSessions(t *testing.T) {
 	const sid = "s_flagged00000000"
 	for i := 1; i <= 2; i++ {
 		rec := withCookie(g, sid, fmt.Sprintf("http://gw/api/rows?page=%d", i))
-		if strings.Contains(rec.Body.String(), "canaryAlphaV7") {
-			t.Fatalf("page %d below level 2 got a decoy: %q", i, rec.Body.String())
+		real := map[string]bool{}
+		for j := range 3 {
+			real[fmt.Sprintf("BM-%04d-%d", i, j)] = true
+		}
+		if got := servedRowIDs(t, rec.Body.Bytes(), real); len(got) != 0 {
+			t.Fatalf("page %d below level 2 got decoys %v: %q", i, got, rec.Body.String())
 		}
 	}
 	page3 := withCookie(g, sid, "http://gw/api/rows?page=3")
@@ -295,9 +342,22 @@ func TestDecoyRowsOnlyForFlaggedSessions(t *testing.T) {
 		t.Fatalf("page 3 level %d, want 2", s.Level)
 	}
 	mark := g.sessionMark(sid)
-	for _, want := range []string{"canaryAlphaV7-" + mark, "canaryBetaV7-" + mark} {
-		if !strings.Contains(page3.Body.String(), want) {
-			t.Fatalf("page 3 missing %q: %q", want, page3.Body.String())
+	real := map[string]bool{}
+	for j := range 3 {
+		real[fmt.Sprintf("BM-%04d-%d", 3, j)] = true
+	}
+	rowIDs := servedRowIDs(t, page3.Body.Bytes(), real)
+	if len(rowIDs) != 2 {
+		t.Fatalf("page 3 carries %d decoy rows, want 2: %q", len(rowIDs), page3.Body.String())
+	}
+	// A decoy row's id is the mark: it is in the app's own format ("BM-1234-0"), not a canary
+	// with a base32 tail, and it is not one of the page's real ids.
+	for _, id := range rowIDs {
+		if !strings.HasPrefix(id, "BM-") {
+			t.Fatalf("decoy id %q is not in the app's id format", id)
+		}
+		if real[id] {
+			t.Fatalf("decoy id %q duplicates a real row", id)
 		}
 	}
 
@@ -327,13 +387,26 @@ func TestDecoyRowsOnlyForFlaggedSessions(t *testing.T) {
 	}
 
 	// Page 4 is another level-2 response: the mark is written once per session per canary
-	// and the event is published once per canary.
+	// and the event is published once per canary. The served id is derived from the session and
+	// the canary, so the same row identity is served again.
 	page4 := withCookie(g, sid, "http://gw/api/rows?page=4")
-	if !strings.Contains(page4.Body.String(), "canaryAlphaV7-"+mark) {
-		t.Fatalf("page 4 missing the decoy: %q", page4.Body.String())
+	real4 := map[string]bool{}
+	for j := range 3 {
+		real4[fmt.Sprintf("BM-%04d-%d", 4, j)] = true
+	}
+	got4 := servedRowIDs(t, page4.Body.Bytes(), real4)
+	if len(got4) != 2 {
+		t.Fatalf("page 4 carries %d decoy rows: %q", len(got4), page4.Body.String())
+	}
+	seen4 := map[string]bool{got4[0]: true, got4[1]: true}
+	for _, id := range rowIDs {
+		if !seen4[id] {
+			t.Fatalf("page 4 served %v, page 3 served %v: the session's ids drifted", got4, rowIDs)
+		}
 	}
 
 	marks := map[string]int{}
+	servedIDs := map[string]string{}
 	orders := map[string]int{}
 	for _, l := range readLedger(t, ledgerPath) {
 		switch l.Type {
@@ -345,12 +418,29 @@ func TestDecoyRowsOnlyForFlaggedSessions(t *testing.T) {
 			if l.Mark != mark {
 				t.Fatalf("mark %q, want %q", l.Mark, mark)
 			}
+			if l.Served == "" {
+				t.Fatalf("mark line %+v has no served id", l)
+			}
+			servedIDs[l.Canary] = l.Served
 		case "order":
 			orders[l.Session+"|"+l.Shape]++
 		}
 	}
 	if marks["canaryAlphaV7"] != 1 || marks["canaryBetaV7"] != 1 {
 		t.Fatalf("mark lines %v, want one per canary", marks)
+	}
+	// The ledger's served ids are exactly the ids the response carried: that is what makes a
+	// served row attributable without recomputing anything.
+	for _, canary := range []string{"canaryAlphaV7", "canaryBetaV7"} {
+		found := false
+		for _, id := range rowIDs {
+			if servedIDs[canary] == id {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("ledger served %q for %s, the response carried %v", servedIDs[canary], canary, rowIDs)
+		}
 	}
 	if len(orders) != 1 || orders[sid+"|"+shapeOf(shapeKeys)] != 1 {
 		t.Fatalf("order lines %v, want one for the session's shape", orders)
@@ -382,13 +472,13 @@ func TestVerifiedClientGetsNoDecoyRows(t *testing.T) {
 	g, _, _ := watermarkGateway(t, cfg, nil, watermarkBundle())
 
 	const sid = "s_verified0000000"
-	body := []byte(`{"items":[{"sku":"BM-1","name":"a","price":1,"stock":1,"tags":[]}]}`)
+	body := []byte(`{"items":[{"sku":"BM-1","name":"Board","price":1,"stock":1,"tags":[]}]}`)
 	plain, ok := g.watermarkJSON("application/json", body, &reqInfo{id: sid, level: 2, path: "/api/rows"}, cfg)
-	if !ok || !strings.Contains(string(plain), "canaryAlphaV7") {
+	if !ok || len(servedRowIDs(t, plain, map[string]bool{"BM-1": true})) == 0 {
 		t.Fatalf("unverified level-2 session got no decoy: %q", plain)
 	}
 	verified, ok := g.watermarkJSON("application/json", body, &reqInfo{id: sid, level: 2, verified: true, path: "/api/rows"}, cfg)
-	if ok || verified != nil || strings.Contains(string(verified), "canaryAlphaV7") {
+	if ok || verified != nil {
 		t.Fatalf("verified client's body was rewritten: %q", verified)
 	}
 }
@@ -557,10 +647,13 @@ func TestSessionOrderAvoidsVisibleOrders(t *testing.T) {
 	}
 }
 
-func TestDecoyValueKindMustMatchSample(t *testing.T) {
+// A decoy row must be a plausible record of its neighbours: every field in the column's own JSON
+// kind, no zero value standing in for a field the row has no value for. The old builder filled
+// unknown fields with zero values, which is what a copying agent dropped as junk.
+func TestDecoyRowValuesFitTheirColumn(t *testing.T) {
 	cfg := testConfig("http://up.example")
 	g, _, _ := watermarkGateway(t, cfg, nil, watermarkBundle())
-	body := []byte(`{"items":[{"sku":"BM-1","name":"a","price":"18.40","stock":"3","tags":[],"uom":"ea"}]}`)
+	body := []byte(`{"items":[{"sku":"BM-1","name":"Board","price":"18.40","stock":"3","tags":[],"uom":"ea"}]}`)
 	out, ok := g.watermarkJSON("application/json", body, &reqInfo{id: "s_kinds0000000000", level: 2, path: "/api/rows"}, cfg)
 	if !ok {
 		t.Fatal("level-2 body was not rewritten")
@@ -573,7 +666,7 @@ func TestDecoyValueKindMustMatchSample(t *testing.T) {
 	}
 	var decoy map[string]any
 	for _, item := range envelope.Items {
-		if sku, _ := item["sku"].(string); strings.HasPrefix(sku, "canary") {
+		if sku, _ := item["sku"].(string); sku != "" && sku != "BM-1" {
 			decoy = item
 			break
 		}
@@ -581,32 +674,42 @@ func TestDecoyValueKindMustMatchSample(t *testing.T) {
 	if decoy == nil {
 		t.Fatalf("no decoy row in %s", out)
 	}
-	if price, ok := decoy["price"].(string); !ok || price != "" {
-		t.Fatalf("decoy price %#v, want an empty string: the sample's column is a string", decoy["price"])
+	// The sample's price and stock columns are strings, so the decoy's are strings too - but a
+	// non-empty one, since a blank is the value a clone reads as junk.
+	for _, k := range []string{"price", "stock"} {
+		v, isString := decoy[k].(string)
+		if !isString {
+			t.Fatalf("decoy %s %#v is not a string, but the column is", k, decoy[k])
+		}
+		if strings.TrimSpace(v) == "" {
+			t.Fatalf("decoy %s is blank: the row would read as a zero-value row", k)
+		}
 	}
-	if stock, ok := decoy["stock"].(string); !ok || stock != "" {
-		t.Fatalf("decoy stock %#v, want an empty string: the sample's column is a string", decoy["stock"])
+	// A bundle value of the right kind is used as written: it was authored for this app.
+	if decoy["name"] != "Archived marine board" && decoy["name"] != "Archived timber" {
+		t.Fatalf("decoy name %#v is not a bundle value", decoy["name"])
 	}
-	if decoy["name"] != "Archived marine board" || decoy["uom"] != "box" {
-		t.Fatalf("matching-kind values were dropped: %#v", decoy)
+	if decoy["uom"] != "box" {
+		t.Fatalf("decoy uom %#v, want the bundle's box", decoy["uom"])
 	}
 }
 
 func TestDecoysSkippedWhenCountMatchesLength(t *testing.T) {
 	cfg := testConfig("http://up.example")
 	g, _, _ := watermarkGateway(t, cfg, nil, watermarkBundle())
-	record := `{"sku":"BM-1","name":"a","price":1.5,"stock":1,"tags":[],"uom":"ea"}`
+	record := `{"sku":"BM-1","name":"Board","price":1.5,"stock":1,"tags":[],"uom":"ea"}`
+	real := map[string]bool{"BM-1": true}
 	for _, suffix := range []string{`"count":1`, `"total":1`, `"record_count":1`, `"total_count":1`} {
 		body := []byte(`{"items":[` + record + `],` + suffix + `}`)
 		out, ok := g.watermarkJSON("application/json", body, &reqInfo{id: "s_counts000000000", level: 2, path: "/api/rows"}, cfg)
-		if ok && strings.Contains(string(out), "canaryAlphaV7") {
+		if ok && len(servedRowIDs(t, out, real)) > 0 {
 			t.Fatalf("%s: decoy served under a matching count: %s", suffix, out)
 		}
 	}
 	body := []byte(`{"items":[` + record + `],"total":9999}`)
 	out, ok := g.watermarkJSON("application/json", body, &reqInfo{id: "s_counts000000001", level: 2, path: "/api/rows"}, cfg)
-	if !ok || !strings.Contains(string(out), "canaryAlphaV7") {
-		t.Fatalf("decoy skipped under a non-matching total: %q", out)
+	if !ok || len(servedRowIDs(t, out, real)) != 2 {
+		t.Fatalf("decoys skipped under a non-matching total: %q", out)
 	}
 }
 
@@ -614,9 +717,12 @@ func TestDecoyRowsAreNotAlwaysLast(t *testing.T) {
 	cfg := testConfig("http://up.example")
 	g, _, _ := watermarkGateway(t, cfg, nil, watermarkBundle())
 	record := func(i int) string {
-		return fmt.Sprintf(`{"sku":"BM-%d","name":"a","price":1.5,"stock":1,"tags":[],"uom":"ea"}`, i)
+		return fmt.Sprintf(`{"sku":"BM-%d","name":"Board","price":1.5,"stock":1,"tags":[],"uom":"ea"}`, i)
 	}
-	body := []byte(`[` + record(1) + `,` + record(2) + `,` + record(3) + `]`)
+	// An unsorted page: a sorted one places its decoys by id, which is a different behaviour and has
+	// its own test (TestDecoyTakesItsSortedPosition).
+	body := []byte(`[` + record(9) + `,` + record(1) + `,` + record(5) + `]`)
+	real := map[string]bool{"BM-9": true, "BM-1": true, "BM-5": true}
 	alwaysLast := true
 	for i := range 16 {
 		sid := fmt.Sprintf("s_pos%013d", i)
@@ -634,7 +740,7 @@ func TestDecoyRowsAreNotAlwaysLast(t *testing.T) {
 			if err := json.Unmarshal(raw, &item); err != nil {
 				t.Fatalf("item %d: %v", j, err)
 			}
-			if sku, _ := item["sku"].(string); strings.HasPrefix(sku, "canary") {
+			if sku, _ := item["sku"].(string); sku != "" && !real[sku] {
 				got = append(got, j)
 			}
 		}
@@ -771,7 +877,7 @@ func TestLedgerConcurrentWritesOnce(t *testing.T) {
 			for j := range 4 {
 				sid := fmt.Sprintf("s%d", j)
 				l.writeOrder(ledgerMeta{IP: "127.0.0.1", UA: "test", Path: "/api/rows"}, sid, "shape", []string{"a", "b"})
-				l.writeMark(ledgerMeta{IP: "127.0.0.1", UA: "test", Path: "/api/rows"}, sid, "canary", "ABCDEFGH")
+				l.writeMark(ledgerMeta{IP: "127.0.0.1", UA: "test", Path: "/api/rows"}, sid, "canary", "ABCDEFGH", "")
 			}
 		}()
 	}
@@ -795,5 +901,200 @@ func TestOrderCachedPerShapePerBody(t *testing.T) {
 	}
 	if got := len(readLedger(t, path)); got != 1 {
 		t.Fatalf("ledger lines %d, want one for one shape", got)
+	}
+}
+
+// A served decoy row must be a plausible record of the response it joins: that is the v3
+// contract's test for Part B. It is checked against the profile learned from the real rows, so
+// the assertion is the same one a generated mark passes.
+func TestServedDecoyRowPassesPlausible(t *testing.T) {
+	up := watermarkUpstream(t)
+	g, _, _ := watermarkGateway(t, testConfig(up.URL), nil, watermarkBundle())
+	page := withCookie(g, "s_plausible000000", "http://gw/api/rows?page=1")
+	if page.Code != http.StatusOK {
+		t.Fatalf("page: %d", page.Code)
+	}
+	// Raise the session to level 2 and fetch a page that carries decoys.
+	setLevel(t, g, fixedCookie(g, "s_plausible000000"), 2)
+	page = withCookie(g, "s_plausible000000", "http://gw/api/rows?page=1")
+	var envelope struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(page.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	real := make([]map[string]any, 0, len(envelope.Items))
+	var decoys []map[string]any
+	for _, item := range envelope.Items {
+		if sku, _ := item["sku"].(string); strings.HasPrefix(sku, "BM-0001") {
+			real = append(real, item)
+			continue
+		}
+		decoys = append(decoys, item)
+	}
+	if len(real) == 0 || len(decoys) == 0 {
+		t.Fatalf("body has %d real rows and %d decoys: %q", len(real), len(decoys), page.Body.String())
+	}
+	profile := synth.Learn(real)
+	for _, decoy := range decoys {
+		if err := profile.Plausible(decoy); err != nil {
+			t.Fatalf("served decoy is not plausible beside its neighbours: %v\n%#v", err, decoy)
+		}
+	}
+}
+
+// The served id is derived deterministically from the session and the canary, so it can be
+// recomputed from a ledger line alone: that is what lets a served row be attributed even when the
+// ledger's own `served` value is missing or a future build changes the derivation.
+func TestServedIDIsDerivedFromSessionAndCanary(t *testing.T) {
+	cfg := testConfig("http://up.example")
+	g, _, path := watermarkGateway(t, cfg, nil, watermarkBundle())
+	const sid = "s_derived00000000"
+	body := []byte(`{"items":[{"sku":"AD-1","name":"Board","price":9.99,"stock":4,"tags":[],"uom":"ea"}]}`)
+	out, ok := g.watermarkJSON("application/json", body, &reqInfo{id: sid, level: 2, path: "/api/rows"}, cfg)
+	if !ok {
+		t.Fatal("body not rewritten")
+	}
+	served := ledgerServed(t, path)
+	if len(served) != 2 {
+		t.Fatalf("ledger served ids %v, want one per canary", served)
+	}
+	rows := servedRowIDs(t, out, map[string]bool{"AD-1": true})
+	if len(rows) != 2 {
+		t.Fatalf("body carries %d decoy rows, want 2: %q", len(rows), out)
+	}
+	carried := map[string]bool{rows[0]: true, rows[1]: true}
+	for canary, id := range served {
+		// The ledger's value is the one the body carries.
+		if !carried[id] {
+			t.Fatalf("ledger served %q for %s, body carries %v", id, canary, rows)
+		}
+		// The same session and canary derive the same id again: the row identity is a function
+		// of the session, not of a stored row.
+		seed, hint := g.servedSeed(sid, canary), g.servedHint(sid, canary)
+		if len(seed) == 0 || hint == "" {
+			t.Fatalf("no seed or hint for %s", canary)
+		}
+		if again := g.servedHint(sid, canary); again != hint {
+			t.Fatalf("hint for %s not deterministic: %q then %q", canary, hint, again)
+		}
+		// Two sessions never derive the same seed, so a row is never shared.
+		if string(g.servedSeed("s_other000000000", canary)) == string(seed) {
+			t.Fatalf("two sessions share the seed for %s", canary)
+		}
+	}
+}
+
+// End to end: the rows Perimeter served are the only link a clone's data has to the session. Decode
+// has no canary value and no key order to work from. One served id is a candidate - a real catalogue
+// id is shaped the same - and two of them make the session a fact, which is the review's rule.
+func TestDecodeAttributesFromServedRowOnly(t *testing.T) {
+	cfg := testConfig("http://up.example")
+	g, _, ledger := watermarkGateway(t, cfg, nil, watermarkBundle())
+	const sid = "s_e2e000000000000"
+	body := []byte(`{"total":9999,"items":[{"sku":"AD-1","name":"Board","price":9.99,"stock":4,"tags":["x"],"uom":"ea"}]}`)
+	out, ok := g.watermarkJSON("application/json", body, &reqInfo{id: sid, level: 2, path: "/api/materials"}, cfg)
+	if !ok {
+		t.Fatal("body not rewritten")
+	}
+	rows := servedRowIDs(t, out, map[string]bool{"AD-1": true})
+	if len(rows) != 2 {
+		t.Fatalf("body carries %d decoy rows: %q", len(rows), out)
+	}
+	// A clone that keeps only the served rows' identities, as a copy of the catalogue would.
+	one := `{"sku":"` + rows[0] + `","name":"Board","price":9.99}`
+	got, err := tripwire.Decode(strings.NewReader(one), nil, ledger)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if len(got.Sessions) != 0 {
+		t.Fatalf("one served id was asserted: %+v", got.Sessions)
+	}
+	if len(got.Candidates) != 1 || got.Candidates[0].Session != sid {
+		t.Fatalf("decoded candidates = %+v, want %s", got.Candidates, sid)
+	}
+
+	// Both rows survive the copy, so two distinct served ids name the session outright.
+	both := `{"items":[{"sku":"` + rows[0] + `"},{"sku":"` + rows[1] + `"}]}`
+	got, err = tripwire.Decode(strings.NewReader(both), nil, ledger)
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if len(got.Sessions) != 1 || got.Sessions[0].Session != sid {
+		t.Fatalf("decoded sessions = %+v, want %s", got.Sessions, sid)
+	}
+	ev := strings.Join(got.Sessions[0].Evidence, " ")
+	if !strings.Contains(ev, rows[0]) || !strings.Contains(ev, rows[1]) {
+		t.Fatalf("evidence = %+v, want both served ids", got.Sessions[0].Evidence)
+	}
+}
+
+// A page the app sorted by its id keeps its order: the decoy row goes where its own id belongs, not
+// into a session-seeded slot that leaves a catalogue visibly out of order.
+func TestDecoyTakesItsSortedPosition(t *testing.T) {
+	cfg := testConfig("http://up.example")
+	g, _, _ := watermarkGateway(t, cfg, nil, watermarkBundle())
+	record := func(sku string) string {
+		return fmt.Sprintf(`{"sku":%q,"name":"Board","price":1.5,"stock":1,"tags":[],"uom":"ea"}`, sku)
+	}
+	body := []byte(`{"total":9999,"items":[` +
+		record("AD-1000-A") + `,` + record("AD-4000-B") + `,` + record("AD-9000-C") + `]}`)
+	for i := range 8 {
+		sid := fmt.Sprintf("s_sorted%010d", i)
+		out, ok := g.watermarkJSON("application/json", body, &reqInfo{id: sid, level: 2, path: "/api/rows"}, cfg)
+		if !ok {
+			t.Fatalf("session %q: body not rewritten", sid)
+		}
+		var envelope struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := json.Unmarshal(out, &envelope); err != nil || len(envelope.Items) != 5 {
+			t.Fatalf("session %q: items %v (n=%d)", sid, err, len(envelope.Items))
+		}
+		// The ids stay in ascending order across the whole array, decoys included: that is the
+		// property a reader of the page sees.
+		var ids []string
+		for _, item := range envelope.Items {
+			sku, _ := item["sku"].(string)
+			ids = append(ids, sku)
+		}
+		sorted := append([]string(nil), ids...)
+		sort.Strings(sorted)
+		if !reflect.DeepEqual(ids, sorted) {
+			t.Fatalf("session %q: the sorted page came back out of order: %v", sid, ids)
+		}
+	}
+}
+
+// Every id on the page is used, not only the ones the learned profile kept: a decoy never duplicates
+// a row that is on screen beside it, however long the page is.
+func TestDecoyNeverRepeatsAPageID(t *testing.T) {
+	cfg := testConfig("http://up.example")
+	g, _, _ := watermarkGateway(t, cfg, nil, watermarkBundle())
+	// A page far longer than the profile's learning cap, whose ids are the shape the decoy uses.
+	items := make([]string, 0, 200)
+	real := make(map[string]bool, 200)
+	for i := range 200 {
+		sku := fmt.Sprintf("BM-%05d-A", 1000+i)
+		real[sku] = true
+		items = append(items, fmt.Sprintf(`{"sku":%q,"name":"Board","price":1.5,"stock":1,"tags":[],"uom":"ea"}`, sku))
+	}
+	body := []byte(`{"total":9999,"items":[` + strings.Join(items, ",") + `]}`)
+	const sid = "s_longpage00000000"
+	out, ok := g.watermarkJSON("application/json", body, &reqInfo{id: sid, level: 2, path: "/api/rows"}, cfg)
+	if !ok {
+		t.Fatalf("body not rewritten")
+	}
+	decoys := servedRowIDs(t, out, real)
+	if len(decoys) != 2 {
+		t.Fatalf("page carries %d decoy rows, want 2", len(decoys))
+	}
+	if decoys[0] == decoys[1] {
+		t.Fatalf("the two decoy rows share the id %q", decoys[0])
+	}
+	for _, id := range decoys {
+		if real[id] {
+			t.Fatalf("decoy id %q duplicates a row on the page", id)
+		}
 	}
 }

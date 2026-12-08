@@ -30,6 +30,10 @@ type Sample struct {
 	CSSClasses  []string `json:"cssClasses"`  // class names, <=30
 	Identifiers []string `json:"identifiers"` // function/type names in source, <=40
 	Words       []string `json:"words"`       // lowercase stems drawn from the above
+	// Nouns are the ordinary nouns the app's own data carries (a category, a
+	// brand, a product word), which is what a sentence about the app is made of.
+	// Code identifiers are excluded: a screen's copy never says "jsonb".
+	Nouns []string `json:"nouns"`
 
 	// Where things are, root-relative. Empty when the app has no such file.
 	PackageName    string `json:"packageName"`
@@ -223,6 +227,55 @@ func (b *sampleBuilder) addScreen(rel string) {
 // app does not provide.
 func (b *sampleBuilder) finish(v *vocab) {
 	b.s.Words = sampleWords(&b.s)
+	b.s.Nouns = sampleNouns(&b.s)
+}
+
+// sampleNouns is the vocabulary a prose mark draws its nouns from: words that
+// appear in the app's own data (categories, brands, product names) and in its
+// visible copy, never in its identifiers. A sentence that says "adhesives" and
+// "meridian" reads like the app; one that says "jsonb" and "hook" reads like the
+// source it was scraped from.
+func sampleNouns(s *Sample) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(w string) {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if len(w) < 3 || len(w) > 16 || seen[w] || genericWords[w] {
+			return
+		}
+		for _, r := range w {
+			if (r < 'a' || r > 'z') && r != '-' {
+				return
+			}
+		}
+		if strings.Contains(w, "-") {
+			return
+		}
+		if forbiddenWordIn(w) != "" || destructiveVerbs.MatchString(w) || isCredentialToken(w) {
+			return
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	for _, val := range s.DataValues {
+		for _, w := range splitWords(val) {
+			add(w)
+		}
+	}
+	for _, key := range s.DataKeys {
+		for _, w := range splitWords(key) {
+			add(w)
+		}
+	}
+	for _, lit := range s.Literals {
+		for _, w := range splitWords(lit) {
+			add(w)
+		}
+	}
+	if len(out) > maxSampleWords {
+		out = out[:maxSampleWords]
+	}
+	return out
 }
 
 // sampleWords is the vocabulary template marks draw from. A StudyForge mark
@@ -249,6 +302,13 @@ func sampleWords(s *Sample) []string {
 		// either: keeping it there only makes generation retry.
 		if destructiveVerbs.MatchString(w) || isCredentialToken(w) {
 			return
+		}
+		// A word a cleanup pass reads as a placeholder can never appear in a mark
+		// either, so it must never enter the pool.
+		for _, bad := range forbiddenWords {
+			if w == bad {
+				return
+			}
 		}
 		seen[w] = true
 		out = append(out, w)
@@ -388,6 +448,42 @@ func inAppSource(v vocab, value string) bool {
 		}
 	}
 	return false
+}
+
+// sharesWindow reports whether a sentence reuses a run of five consecutive words
+// from one of the app's own sampled literals. A whole-sentence match is caught by
+// inAppSource; this catches the near-copy, where only an adjective changed, which
+// is the case a copier produces when it "rewrites" the text.
+func sharesWindow(value string, lits []string) bool {
+	const window = 5
+	words := proseWords(value)
+	if len(words) < window {
+		return false
+	}
+	for _, lit := range lits {
+		ref := proseWords(lit)
+		if len(ref) < window {
+			continue
+		}
+		for i := 0; i+window <= len(words); i++ {
+			for j := 0; j+window <= len(ref); j++ {
+				if equalWords(words[i:i+window], ref[j:j+window]) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// equalWords is a case-insensitive, order-sensitive comparison of two word runs.
+func equalWords(a, b []string) bool {
+	for i := range a {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // sampleText is every sampled string joined, for a cheap "does the app already

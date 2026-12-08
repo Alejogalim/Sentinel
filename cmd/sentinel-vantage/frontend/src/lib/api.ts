@@ -567,8 +567,9 @@ export type MazeStats = {
   humanRequests: number
 }
 
-/** Every kind Tripwire v2 generates. Older cores only send the four code kinds. */
+/** Every kind Tripwire generates. Older cores only send the four code kinds. */
 export type CanaryKind =
+  | 'record'
   | 'copy'
   | 'seed'
   | 'route'
@@ -603,6 +604,11 @@ export type Canary = {
   status?: CanaryStatus | string
   /** When the status was last measured; absent when never checked. */
   checked?: string
+  /**
+   * A `record` mark's whole catalogue row, as compact JSON: the object the app's
+   * data file gets. Absent for every other kind.
+   */
+  body?: string
 }
 
 /** What POST /api/tripwire/generate answers: the set, how it was made, and why not AI. */

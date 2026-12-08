@@ -191,16 +191,14 @@ func TestMCPPlantCanariesPreviewApplyVerify(t *testing.T) {
 	if len(cans) == 0 {
 		t.Fatal("no canaries stored after plant_canaries")
 	}
-	// The agent places the app-visible marks; then every mark is in the source
-	// and only the build is unproven, which is closed_source_only.
-	auto := map[string]bool{}
-	for _, k := range tripwire.AutoKinds() {
-		auto[k] = true
-	}
+	// The agent places the marks the patch could not; then every mark is in the
+	// source and only the build is unproven, which is closed_source_only. Places
+	// is the per-mark answer, not the per-kind list.
+	auto := tripwire.Places(f.app, cans)
 	var placed strings.Builder
 	placed.WriteString("// screen copy\nexport const SCREEN_TEXT = [\n")
 	for _, c := range cans {
-		if !auto[c.Kind] {
+		if !auto[c.Value] {
 			placed.WriteString("  " + strconv.Quote(c.Value) + ",\n")
 		}
 	}

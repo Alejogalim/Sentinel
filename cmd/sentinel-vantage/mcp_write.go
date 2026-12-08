@@ -836,17 +836,15 @@ func (e *mcpEnv) resolveCanaries(ctx context.Context, app store.App) (resolvedIt
 			if err != nil {
 				return nil, err
 			}
-			// The deterministic patch plants the automatic kinds only: a copy
-			// mark, a seed record or a storage key has to land inside a screen or
-			// a loader, which is the agent's job. The self-check therefore proves
-			// what the patch can prove, and says how many marks are left to place.
-			auto := map[string]bool{}
-			for _, k := range tripwire.AutoKinds() {
-				auto[k] = true
-			}
+			// The deterministic patch plants only the marks this app has a place
+			// for: a copy sentence, a storage key or a record for a data source
+			// that is not JSON has to land inside a screen or a loader, which is
+			// the agent's job. Places is the per-mark answer, so the self-check
+			// proves exactly what the patch can and names what it cannot.
+			places := tripwire.Places(app, cans)
 			var planted []string
 			for _, c := range cans {
-				if auto[c.Kind] {
+				if places[c.Value] {
 					planted = append(planted, c.Value)
 				}
 			}

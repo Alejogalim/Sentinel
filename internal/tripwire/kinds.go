@@ -17,14 +17,15 @@ import (
 // the real clones are made. See docs/superpowers/specs/2026-12-08-tripwire-research.md.
 const (
 	KindCopy          = "copy"           // visible text on a screen users reach
-	KindSeed          = "seed"           // id of one extra sample data row
+	KindRecord        = "record"         // a whole catalogue row for the app's own data source
+	KindSeed          = "seed"           // id of one extra data row (kept: old sets carry it)
 	KindRoute         = "route"          // an API route registered under the app's own prefix
 	KindResponseField = "response_field" // a compound key emitted by a served handler
 	KindCSS           = "css"            // a custom property (and class) in the shipped stylesheet
 	KindMeta          = "meta"           // a page tag in index.html
 	KindStorage       = "storage"        // a storage key the app writes
 	KindError         = "error"          // a specific error sentence with a code token
-	KindConfig        = "config"         // a version or limit surfaced in the UI
+	KindConfig        = "config"         // a number or limit the UI displays
 	KindFunction      = "function"       // an exported helper / handler name
 	KindField         = "field"          // an exported value or struct field name
 	KindEndpoint      = "endpoint"       // the decoy route the patch registers
@@ -34,15 +35,19 @@ const (
 // markKinds is every kind Validate knows, in the order the UI groups them:
 // the app-visible marks first, the code marks last.
 var markKinds = []string{
-	KindCopy, KindSeed, KindRoute, KindResponseField, KindCSS, KindMeta,
-	KindStorage, KindError, KindConfig,
+	KindCopy, KindRecord, KindConfig, KindError, KindStorage, KindCSS, KindMeta,
+	KindSeed, KindRoute, KindResponseField,
 	KindFunction, KindField, KindEndpoint, KindSKU,
 }
 
 // autoKinds are the kinds the deterministic patch plants by itself. Everything
 // else needs an agent (or a person) because it has to land inside a screen, a
 // seed file or a handler body the tool will not guess at.
-var autoKinds = []string{KindFunction, KindField, KindEndpoint, KindSKU, KindCSS, KindMeta}
+// A record is on the list because the patch can insert one into the app's own
+// JSON data file by itself; when the app keeps its data somewhere the patch
+// cannot parse (a TS array, a database seed) the record is left for an agent,
+// exactly as a copy sentence is.
+var autoKinds = []string{KindFunction, KindField, KindEndpoint, KindSKU, KindCSS, KindMeta, KindRecord}
 
 // AutoKinds lists the kinds Preview/Apply place without an agent.
 func AutoKinds() []string {
@@ -80,14 +85,26 @@ var markRes = map[string]*regexp.Regexp{
 	KindSeed: regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)+-[A-Z2-7]{4}$`),
 	// A compound camelCase response key with a base32 tail.
 	KindResponseField: regexp.MustCompile(`^[a-z][A-Za-z0-9]*[A-Z2-7]{4}$`),
-	// A CSS custom property name.
-	KindCSS: regexp.MustCompile(`^--[a-z][a-z0-9]*(?:-[a-z0-9]+)*-[A-Z2-7]{4}$`),
-	// A page tag content value, and a storage key.
-	KindMeta:    regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*-[A-Z2-7]{4}$`),
-	KindStorage: regexp.MustCompile(`^[a-z][a-z0-9]*\.[a-z][a-z0-9]*\.v[0-9]+$`),
-	// A version surfaced in the UI: 2.4.1-PQ7K.
-	KindConfig: regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+-[A-Z2-7]{4}$`),
+	// A CSS custom property name in the app's own naming style: two or three
+	// ordinary words, optionally with the small number a design token carries
+	// ("--radius-2"), and no random tail. The rule that uses it is what makes it
+	// evidence, not the name's entropy.
+	KindCSS: regexp.MustCompile(`^--[a-z][a-z0-9]*(?:-[a-z0-9]+)+$`),
+	// A page tag content value, and a storage key: the app's own key shape, plain
+	// words plus at most a small version number.
+	KindMeta:    regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`),
+	KindStorage: regexp.MustCompile(`^[a-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*){1,3}(?:\.v[0-9]{1,2})?$`),
+	// A number the UI displays exactly as written: a tax rate, a freight fee, a
+	// page size. It is short on purpose; the value is what a clone has to
+	// reproduce to look the same, and a copier that invents its own numbers is
+	// what it catches.
+	KindConfig: displayedValueRe,
 }
+
+// displayedValueRe is the shape of a value a screen prints: an optional currency
+// sign, digits with optional thousands separators and decimals, then an optional
+// percent sign or unit word.
+var displayedValueRe = regexp.MustCompile(`^(?:[$]|[0-9])[0-9,]*(?:\.[0-9]{1,2})?(?:%|\s[a-z]{2,10})?$`)
 
 // MinMarkLen and MaxMarkLen bound a mark's value. Six characters is the floor
 // because anything shorter is not evidence of copying; 120 is the ceiling the
@@ -152,14 +169,26 @@ func validateAgainst(v vocab, app store.App, c Canary, existing []string) error 
 	if !IsKind(c.Kind) {
 		return fmt.Errorf("tripwire: unknown mark kind %q", c.Kind)
 	}
-	if n := len([]rune(value)); n < MinMarkLen || n > MaxMarkLen {
-		return fmt.Errorf("tripwire: mark %q is %d characters; a mark is %d-%d", value, n, MinMarkLen, MaxMarkLen)
+	if n := len([]rune(value)); n < minLenFor(c.Kind) || n > MaxMarkLen {
+		return fmt.Errorf("tripwire: mark %q is %d characters; a mark is %d-%d", value, n, minLenFor(c.Kind), MaxMarkLen)
 	}
 	if err := validateRule1(value); err != nil {
 		return err
 	}
 	if err := validateRule2(value); err != nil {
 		return err
+	}
+	// Rule 3 of the v3 contract: a mark must be indistinguishable from the app's
+	// own data, content and code. "sample", "test", "canary" and the rest are
+	// exactly the words that make a copying agent drop a row as junk, so no name,
+	// value or comment may carry one.
+	if m := forbiddenWordIn(value); m != "" {
+		return fmt.Errorf("tripwire: mark %q carries %q, which reads as a placeholder and gets deleted", value, m)
+	}
+	if c.Kind == KindRecord {
+		if err := validateRecordBody(v, c); err != nil {
+			return err
+		}
 	}
 	if re, ok := markRes[c.Kind]; ok {
 		if !re.MatchString(value) {
@@ -183,6 +212,15 @@ func validateAgainst(v vocab, app store.App, c Canary, existing []string) error 
 	}
 	if inAppSource(v, value) {
 		return fmt.Errorf("tripwire: mark %q already appears in the app's own source", value)
+	}
+	// A prose mark is evidence only when it is a new sentence in the app's voice,
+	// not a rewrite of one the app already ships. Five consecutive words is the
+	// window a rewrite cannot avoid; a coincidence of five words is rare enough
+	// that refusing one costs nothing.
+	if c.Kind == KindCopy || c.Kind == KindError {
+		if sharesWindow(value, v.sample.Literals) {
+			return fmt.Errorf("tripwire: %s mark %q shares five words with the app's own copy", c.Kind, value)
+		}
 	}
 	return nil
 }
@@ -256,7 +294,14 @@ func validateRule2(value string) error {
 }
 
 // validateProse checks the sentence-shaped kinds: a copy mark is a short
-// sentence in the app's voice, an error mark the same plus a code token.
+// sentence in the app's voice, an error mark the same in the voice the app uses
+// when something fails.
+//
+// The v3 rule is the measured one: a code token in a sentence is what marks it
+// as telemetry, so prose carries none. Without a token, a sentence is evidence
+// because it is not in the app's source and shares no five-word window with the
+// app's sampled copy (see validateAgainst); the words themselves stay ordinary
+// on purpose, because that is what a copier keeps.
 func validateProse(kind, value string) error {
 	if strings.ContainsAny(value, "\t\n\r") {
 		return fmt.Errorf("tripwire: %s mark %q is not one line", kind, value)
@@ -266,17 +311,126 @@ func validateProse(kind, value string) error {
 		if !strings.Contains(value, " ") {
 			return fmt.Errorf("tripwire: %s mark %q is not a sentence", kind, value)
 		}
-		if n := len([]rune(value)); n < 15 {
-			return fmt.Errorf("tripwire: %s mark %q is too short to be copy (15-120 characters)", kind, value)
-		}
 		if i := strings.IndexFunc(value, func(r rune) bool { return !proseRune(r) }); i >= 0 {
 			return fmt.Errorf("tripwire: %s mark %q has %q, which is not sentence punctuation", kind, value, value[i])
 		}
-		if !hasRareToken(value) {
-			return fmt.Errorf("tripwire: %s mark %q has no rare token (a base32 tail or a run of five digits)", kind, value)
+		words := proseWords(value)
+		if len(words) < minProseWords || len(words) > maxProseWords {
+			return fmt.Errorf("tripwire: %s mark %q is %d words; a sentence is %d-%d words",
+				kind, value, len(words), minProseWords, maxProseWords)
+		}
+		if tok := codeTokenIn(value); tok != "" {
+			return fmt.Errorf("tripwire: %s mark %q carries the code token %q; a sentence a person reads has no codes", kind, value, tok)
 		}
 	}
 	return nil
+}
+
+// Prose bounds: a screen sentence is a real sentence, not a fragment and not a
+// paragraph, so a copier has to keep it whole.
+const (
+	minProseWords = 7
+	maxProseWords = 16
+)
+
+// proseWords counts the words of a sentence, splitting on anything that is not a
+// letter or a digit.
+func proseWords(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '\'')
+	})
+}
+
+// codeTokenIn reports the first token in a sentence that reads as a code: a run
+// of three or more digits (a reference number), or a mixed upper-case run that
+// looks like a base32 tail. A year, a count and an ordinary word are not codes.
+func codeTokenIn(s string) string {
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	}) {
+		if containsDigitRun(tok, 3) {
+			return tok
+		}
+		upper, digits := 0, 0
+		for _, r := range tok {
+			switch {
+			case r >= 'A' && r <= 'Z':
+				upper++
+			case r >= '0' && r <= '9':
+				digits++
+			}
+		}
+		if len(tok) >= 4 && upper >= 2 && digits >= 1 && upper+digits == len(tok) {
+			return tok
+		}
+	}
+	return ""
+}
+
+// forbiddenWords are the words a mark may never carry. Every one of them was
+// measured being deleted from a clone: an agent that recognises a name as a test
+// fixture, telemetry, a decoy or an example removes it, marks and all. A mark
+// that reads as ordinary app data is the only kind that survives, so the list is
+// enforced on every generated artefact, not only on a value a model wrote.
+// forbiddenWords are the singular forms; the plurals and the -ed/-ing variants a
+// copier also reads as junk are generated from them, because a row called
+// "Samples" is deleted exactly like one called "Sample".
+var forbiddenWords = []string{
+	"test", "telemetry", "canary", "decoy", "mark", "trace", "beacon",
+	"debug", "sample", "placeholder", "dummy", "fake", "example", "mock",
+}
+
+// forbiddenVariants is every form a forbidden word blocks, built once at start.
+var forbiddenVariants = buildForbiddenVariants()
+
+// buildForbiddenVariants expands each stem with the plurals and the verb forms a
+// data row or a name may use.
+func buildForbiddenVariants() map[string]string {
+	out := make(map[string]string, 4*len(forbiddenWords))
+	for _, w := range forbiddenWords {
+		out[w] = w
+		out[w+"s"] = w
+		out[w+"es"] = w
+		switch {
+		case strings.HasSuffix(w, "e"):
+			out[w+"d"] = w
+			out[w[:len(w)-1]+"ing"] = w
+		case strings.HasSuffix(w, "y"):
+			out[w[:len(w)-1]+"ies"] = w
+			out[w[:len(w)-1]+"ied"] = w
+		default:
+			out[w+"ed"] = w
+			out[w+"ing"] = w
+		}
+	}
+	return out
+}
+
+// forbiddenWordIn reports the first forbidden word a value carries, matching whole
+// words only and every plural and verb form of the list: "marketing" and "markup"
+// are ordinary words, "mark", "marks" and "marked" are not.
+func forbiddenWordIn(value string) string {
+	for _, w := range splitWords(value) {
+		if stem, ok := forbiddenVariants[w]; ok {
+			return stem
+		}
+	}
+	return ""
+}
+
+// minLenFor is the shortest value a kind may carry. A displayed number is
+// legitimately short ("8.37%" is five characters) and a limit is shorter still,
+// so the six-character floor that keeps an identifier from being a coincidence
+// does not apply to it; every other kind keeps the floor.
+func minLenFor(kind string) int {
+	if kind == KindConfig {
+		// A displayed number is legitimately short: "8.37%" is five characters and
+		// a page size is two. Three is the floor, because a two-character number
+		// says nothing on its own; the generators keep every config value at two
+		// digits or more.
+		return 3
+	}
+	return MinMarkLen
 }
 
 // proseRune reports the characters a copy or error sentence may use: letters,
@@ -317,52 +471,16 @@ func containsDigitRun(s string, n int) bool {
 	return false
 }
 
-// hasRareToken reports a prose mark's distinctive part. Plain English words
-// alone match unrelated sites, so a sentence is only evidence when it carries a
-// random base32 tail (at least four characters, at least one letter and one
-// digit) or a run of five digits. A short number like a year or a count is not
-// enough: 2026 appears in a thousand clones.
-func hasRareToken(s string) bool {
-	if containsDigitRun(s, 5) {
-		return true
-	}
-	run := make([]rune, 0, 8)
-	flush := func() bool {
-		if len(run) < 4 {
-			run = run[:0]
-			return false
-		}
-		letters, digits := 0, 0
-		for _, r := range run {
-			if r >= '2' && r <= '7' {
-				digits++
-				continue
-			}
-			letters++
-		}
-		run = run[:0]
-		return letters > 0 && digits > 0
-	}
-	for _, r := range s {
-		if (r >= 'A' && r <= 'Z') || (r >= '2' && r <= '7') {
-			run = append(run, r)
-			continue
-		}
-		if flush() {
-			return true
-		}
-	}
-	return flush()
-}
-
 // kindLabel is the friendly name the UI shows; it lives here so the check
 // reports and the screen agree on one wording.
 func kindLabel(kind string) string {
 	switch kind {
 	case KindCopy:
 		return "Visible text"
+	case KindRecord:
+		return "Catalog record"
 	case KindSeed:
-		return "Sample record"
+		return "Data row id"
 	case KindRoute:
 		return "API route"
 	case KindResponseField:
@@ -376,7 +494,7 @@ func kindLabel(kind string) string {
 	case KindError:
 		return "Error text"
 	case KindConfig:
-		return "Shown setting"
+		return "Shown value"
 	case KindFunction:
 		return "Code name"
 	case KindField:

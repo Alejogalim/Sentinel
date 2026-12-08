@@ -28,6 +28,10 @@ type Canary struct {
 	Origin    string     `json:"origin"`
 	Status    string     `json:"status"`
 	Checked   *time.Time `json:"checked,omitempty"`
+	// Body is the record a `record` mark plants, as compact JSON: the object
+	// that goes into the app's own data file, with Value as its id. It is empty
+	// for every other kind.
+	Body string `json:"body,omitempty"`
 }
 
 // List returns the stored active canaries for an app, oldest first.
@@ -62,6 +66,7 @@ func fromStore(rows []store.Canary) []Canary {
 			Origin:    c.Origin,
 			Status:    c.Status,
 			Checked:   c.Checked,
+			Body:      c.Body,
 		})
 	}
 	return out
@@ -80,6 +85,7 @@ func toStore(cans []Canary) []store.Canary {
 			Origin:    c.Origin,
 			Status:    c.Status,
 			Checked:   c.Checked,
+			Body:      c.Body,
 		})
 	}
 	return rows
@@ -156,8 +162,8 @@ func Values(cans []Canary) []string {
 // the same values. The whole check-and-replace runs in one store transaction,
 // so two concurrent first runs cannot overwrite each other.
 func Ensure(ctx context.Context, st *store.Store, app store.App, min int) ([]Canary, error) {
-	rows, err := st.EnsureCanaries(ctx, app.ID, min, func() []store.Canary {
-		return toStore(Generate(app, atLeastFullSet(min)))
+	rows, err := st.EnsureCanaries(ctx, app.ID, min, func(existing []string) []store.Canary {
+		return toStore(GenerateAvoiding(app, atLeastFullSet(min), existing))
 	})
 	if err != nil {
 		return nil, err
@@ -165,12 +171,13 @@ func Ensure(ctx context.Context, st *store.Store, app store.App, min int) ([]Can
 	return fromStore(rows), nil
 }
 
-// DefaultCount is how many marks a deployment gets: twelve mixes the four code
-// kinds with the app-visible ones (copy, a sample record, a route, a response
-// field, a style name, a page tag, a storage key, an error sentence, a shown
-// version), so a render-and-rebuild clone carries marks without ever reading the
-// source. See docs/superpowers/specs/2026-12-08-tripwire-v2-design.md.
-const DefaultCount = 12
+// DefaultCount is how many marks a deployment gets: fifteen, in the mix the v3
+// contract sets. Four of them are whole catalogue records, which is the mark a
+// clone cannot drop because the page it renders needs the row; the rest are the
+// visible sentences, displayed values, the storage key and style name a
+// render-and-rebuild copy keeps, closing with the code kinds and decoy route
+// Perimeter and Maze use. See docs/superpowers/specs/2026-12-08-tripwire-v3-design.md.
+const DefaultCount = 15
 
 // canaryKinds is the order a set is generated in. It is the package's kind
 // list; kept as a variable because other code in this package reads it as the

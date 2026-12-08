@@ -1605,9 +1605,18 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 				}
 			}
 		}
+		// Every value this install ever made, across apps: the canary value column
+		// is UNIQUE across the whole table and retired rows stay decodable, so a
+		// regenerate that repeated any earlier value would fail to save. Handing
+		// the generator the list is what makes a fresh set fresh.
+		existing, err := st.AllCanaryValues(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), tripwireGenerateTimeout)
 		defer cancel()
-		cans, aiErr := tripwire.Propose(ctx, client, app, tripwire.DefaultCount)
+		cans, aiErr := tripwire.ProposeAvoiding(ctx, client, app, tripwire.DefaultCount, existing)
 		reason := aiError
 		if aiErr != nil {
 			// A real failure replaces the refusal sentence: it is the newer fact.

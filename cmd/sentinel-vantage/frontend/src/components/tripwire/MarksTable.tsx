@@ -6,6 +6,34 @@ import { KIND_ORDER, kindLabel, statusChip } from './kinds'
 type Checked = Map<string, MarkCheck>
 
 /**
+ * A record mark's own name, read from its row: the value beside a long id says
+ * what the row is, which is what a person recognises a catalogue entry by. The
+ * field is whichever string in the row is not the id, preferring the ones apps
+ * use for a title.
+ */
+function recordName(body: string | undefined, id: string): string {
+  if (!body) return ''
+  let row: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(body)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
+    row = parsed as Record<string, unknown>
+  } catch {
+    return ''
+  }
+  const preferred = ['name', 'title', 'label', 'product', 'description']
+  for (const key of preferred) {
+    const v = row[key]
+    if (typeof v === 'string' && v && v !== id) return v
+  }
+  for (const key of Object.keys(row)) {
+    const v = row[key]
+    if (typeof v === 'string' && v && v !== id) return v
+  }
+  return ''
+}
+
+/**
  * The marks, grouped by kind under their friendly names. The value is the only
  * thing that travels; `placement` says where it belongs, and the chip says what
  * the last check found. Nothing here is a promise: a mark with no check reads
@@ -72,10 +100,14 @@ export function MarksTable({
             {list.map((c) => {
               const hit = checked?.get(c.value)
               const chip = statusChip(hit?.status ?? c.status)
+              const name = kind === 'record' ? recordName(c.body, c.value) : ''
               return (
                 <tr key={`${kind}-${c.value}`} className="align-top">
                   <th scope="row" className="border-b border-seam/60 px-2 py-2 text-left font-normal">
                     <code className="font-mono text-[12px] break-all text-gold">{c.value}</code>
+                    {name && (
+                      <span className="mt-0.5 block text-[11px] text-ash">{name}</span>
+                    )}
                   </th>
                   <td className="border-b border-seam/60 px-2 py-2 text-[12px] text-ivory/90">
                     {c.placement ? c.placement : <span className="text-ash">{c.where || '—'}</span>}

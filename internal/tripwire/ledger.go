@@ -23,15 +23,21 @@ type LedgerEntry struct {
 	Order   []string `json:"order,omitempty"`
 	Mark    string   `json:"mark,omitempty"`
 	Canary  string   `json:"canary,omitempty"`
-	IP      string   `json:"ip,omitempty"` // legacy lines: written before retention existed
-	IPHash  string   `json:"ip_hash,omitempty"`
-	UA      string   `json:"ua,omitempty"`
-	Path    string   `json:"path,omitempty"`
-	Status  int      `json:"status,omitempty"`
-	BodySHA string   `json:"body_sha,omitempty"`
-	Records int      `json:"records,omitempty"`
-	Prev    string   `json:"prev,omitempty"`
-	Hash    string   `json:"hash"` // SHA-256 of this line's bytes, the next line's Prev
+	// Served is the exact identity value a decoy data row carried for this session: the row's
+	// id, in the app's own id format, with the session's bits inside it. Since Tripwire v3 a
+	// decoy row's mark is its id rather than a "<canary>-<MARK8>" suffix, so this is the value a
+	// clone's text contains and decode matches. It is empty on older lines and on lines for a
+	// decoy page or an honest-file reference, which still carry Mark.
+	Served  string `json:"served,omitempty"`
+	IP      string `json:"ip,omitempty"` // legacy lines: written before retention existed
+	IPHash  string `json:"ip_hash,omitempty"`
+	UA      string `json:"ua,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Status  int    `json:"status,omitempty"`
+	BodySHA string `json:"body_sha,omitempty"`
+	Records int    `json:"records,omitempty"`
+	Prev    string `json:"prev,omitempty"`
+	Hash    string `json:"hash"` // SHA-256 of this line's bytes, the next line's Prev
 }
 
 // ChainReport is the answer to "was this ledger edited". Legacy counts lines

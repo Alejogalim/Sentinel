@@ -224,6 +224,7 @@ func writeProtectionHandoff(w http.ResponseWriter, r *http.Request, st *store.St
 		for _, c := range cans {
 			briefs = append(briefs, handoff.CanaryBrief{
 				Value: c.Value, Kind: c.Kind, Placement: c.Placement, Status: c.Status,
+				Body: c.Body,
 			})
 		}
 	}

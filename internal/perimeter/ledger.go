@@ -69,14 +69,19 @@ type ledgerLine struct {
 	Order   []string `json:"order,omitempty"`
 	Mark    string   `json:"mark,omitempty"`
 	Canary  string   `json:"canary,omitempty"`
-	IP      string   `json:"ip,omitempty"` // legacy lines only; see ledgerMeta
-	IPHash  string   `json:"ip_hash,omitempty"`
-	UA      string   `json:"ua,omitempty"`
-	Path    string   `json:"path,omitempty"`
-	Status  int      `json:"status,omitempty"`
-	BodySHA string   `json:"body_sha,omitempty"`
-	Records int      `json:"records,omitempty"`
-	Prev    string   `json:"prev,omitempty"`
+	// Served is the exact identity value a decoy row carried for this session: the id in the
+	// app's own format, with the session's bits inside it. It is the value a clone's text
+	// contains, so it is what attribution matches; Mark stays for older lines and for the
+	// "<canary>-<MARK8>" form a decoy page and an honest-file reference still use.
+	Served  string `json:"served,omitempty"`
+	IP      string `json:"ip,omitempty"` // legacy lines only; see ledgerMeta
+	IPHash  string `json:"ip_hash,omitempty"`
+	UA      string `json:"ua,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Status  int    `json:"status,omitempty"`
+	BodySHA string `json:"body_sha,omitempty"`
+	Records int    `json:"records,omitempty"`
+	Prev    string `json:"prev,omitempty"`
 }
 
 // markLedger appends watermark evidence to a JSONL file, once per session per entry. Writes
@@ -118,13 +123,20 @@ func (l *markLedger) writeOrder(meta ledgerMeta, session, shape string, order []
 }
 
 // writeMark records the mark a decoy row carried for session and canary, once.
-func (l *markLedger) writeMark(meta ledgerMeta, session, canary, mark string) {
+//
+// served is the exact identity value the row carried, when the row had one: a data row's id in the
+// app's own format. It is additive - a decoy page or an honest-file reference passes "" and keeps
+// the "<canary>-<mark>" form, and a ledger written before this field existed still decodes.
+func (l *markLedger) writeMark(meta ledgerMeta, session, canary, mark, served string) {
 	if l == nil {
 		return
 	}
-	l.writeOnce("mark|"+session+"|"+canary, &ledgerLine{
+	// A row's served id is part of the key: a session served two different record shapes carries
+	// two different ids, and dropping the second would lose the evidence for it. A page or a
+	// reference line has no served id, so its key is unchanged.
+	l.writeOnce("mark|"+session+"|"+canary+"|"+served, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "mark", Mark: mark, Canary: canary,
-		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
+		Served: served, IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
 	})
 }
 

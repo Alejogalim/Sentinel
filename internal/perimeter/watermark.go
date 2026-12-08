@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/events"
+	"github.com/Alejogalim/sentinel/internal/synth"
 )
 
 // jsonNode is one parsed JSON value: its kind, its byte span in the source, and its
@@ -169,27 +170,43 @@ func (g *Gateway) rewriteArray(src []byte, n, env *jsonNode, ctx *bodyOrders, de
 	}
 	var rows [][]byte
 	var served []decoyRow
+	// servedIDs is the exact identity value each row carries, parallel to rows. It is what the
+	// ledger records, so a clone's text can be tied back to the session that received it even if
+	// this file's id derivation changes later.
+	var servedIDs []string
 	if sample != nil {
 		for _, d := range decoys {
-			if row := g.decoyObject(sample, ctx, d); row != nil {
-				rows = append(rows, row)
-				served = append(served, d)
+			// The rows already placed are used ids too: two decoy rows of one response must not
+			// share an identity, which a narrow id space would otherwise allow.
+			row, id := g.decoyObject(src, sample, n, ctx, d, servedIDs)
+			if row == nil || id == "" {
+				continue
 			}
+			rows = append(rows, row)
+			served = append(served, d)
+			servedIDs = append(servedIDs, id)
 		}
 	}
-	pos := g.decoyPositions(ctx.session, len(n.vals), len(rows))
+	// Where the rows go: a page the app sorted by its id or name keeps that order, and the decoy
+	// takes its own place in it. A row appended out of a sorted order is the one thing a reader of
+	// a catalogue notices first.
+	place := g.decoyPlacement(src, sample, n, ctx, servedIDs)
 
 	var b bytes.Buffer
 	b.Grow(n.end - n.start)
 	b.WriteByte('[')
 	wrote, pi, changed := 0, 0, false
+	pos, leading := place.slots, place.leading
 	emit := func(j int) {
 		if wrote > 0 {
 			b.WriteByte(',')
 		}
-		b.Write(rows[j])
+		b.Write(rows[place.row(j)])
 		wrote++
-		g.noteDecoyServed(ctx.info, served[j].canary, served[j].mark)
+		g.noteDecoyRowServed(ctx.info, served[place.row(j)].canary, served[place.row(j)].mark, servedIDs[place.row(j)])
+	}
+	for _, j := range leading {
+		emit(j)
 	}
 	for i, el := range n.vals {
 		for pi < len(pos) && pos[pi] == i {
@@ -246,7 +263,8 @@ func (g *Gateway) rewriteObject(src []byte, n *jsonNode, ctx *bodyOrders) []byte
 	return b.Bytes()
 }
 
-// decoyRow is one Maze row decoy prepared for injection.
+// decoyRow is one Maze row decoy prepared for injection: the canary it carries, the session's
+// 8-character mark, and the fields the Maze bundle wrote for this app.
 type decoyRow struct {
 	canary string
 	mark   string
@@ -277,45 +295,106 @@ func (g *Gateway) decoyRows(info *reqInfo, cfg Config) []decoyRow {
 	return out
 }
 
-// decoyObject clones sample's shape, fills it from the decoy row's fields, and sets the
-// id/sku-like string field to "<canary>-<mark>". A decoy value is used only when its JSON
-// kind matches the sample's, so a typed client sees the column type it expects; any other
-// field takes an empty value of the sample's kind. It returns nil when the shape has no
-// id-like field, since a row that cannot carry the mark is not worth serving.
-func (g *Gateway) decoyObject(sample *jsonNode, ctx *bodyOrders, d decoyRow) []byte {
-	keys, vals := objectFields(sample)
-	idKey := idLikeKey(keys, vals)
-	if idKey == "" {
-		return nil
+// decoyObject builds the decoy row that joins sample's record array.
+//
+// The row is made from the real rows of the same response through internal/synth: same fields,
+// same JSON kinds, numbers inside the page's real range and at its decimals, names built from the
+// vocabulary real rows of that category use, and an id in the app's own id format. The id is the
+// mark: it is derived from HMAC(secret, "served|session|canary"), so it stays inside the format,
+// never duplicates a real id, and can be recomputed from the session and the canary alone.
+//
+// A row that would not pass synth's plausibility check is not served at all: the measurement that
+// motivated this change found a copying agent dropping the old zero-value row as junk, and a row
+// that stands out is dropped the same way. The second return value is the exact identity value
+// served, which the ledger records.
+func (g *Gateway) decoyObject(src []byte, sample, array *jsonNode, ctx *bodyOrders, d decoyRow, taken []string) ([]byte, string) {
+	rows := make([]*jsonNode, 0, len(array.vals))
+	for _, el := range array.vals {
+		if el.kind == '{' {
+			rows = append(rows, el)
+		}
 	}
-	order := keys
-	if len(keys) >= minWatermarkKeys {
-		order = g.orderFor(ctx, keys)
+	// A learned profile is the shape of the page, so it is learned once and copied per row: a row
+	// records the ids it must not repeat on its own copy.
+	profile := learnSamples(src, sample, rows)
+	if len(profile.Fields) == 0 {
+		return nil, ""
 	}
-	values := make(map[string]json.RawMessage, len(keys))
-	for _, k := range keys {
-		if raw, ok := d.fields[k]; ok && jsonKind(raw) == vals[k].kind {
-			values[k] = raw
+	// Every id on the page is used, not only the ones the profile learned from: a page longer than
+	// maxLearnRows would otherwise let a decoy repeat an id that is on screen right beside it. The
+	// rows already placed in this response are used too.
+	profile.MarkUsed(pageIDs(src, rows, profile.IDKey())...)
+	profile.MarkUsed(taken...)
+	seed, hint := g.servedSeed(ctx.session, d.canary), g.servedHint(ctx.session, d.canary)
+	rec, idKey, idVal := profile.Record(seed, hint)
+	if idKey == "" || idVal == "" {
+		return nil, ""
+	}
+	// A bundle value wins where its JSON kind matches the field's: it was written for this app,
+	// so it reads better than a generated one. Every other field keeps the generated value, which
+	// is what removes the zero values a clone drops. The identity stays the served one: it is the
+	// mark.
+	for k, raw := range d.fields {
+		if k == idKey {
 			continue
 		}
-		values[k] = zeroLike(vals[k])
-	}
-	marked, _ := json.Marshal(d.canary + "-" + d.mark)
-	values[idKey] = marked
-
-	var b bytes.Buffer
-	b.WriteByte('{')
-	for i, k := range order {
-		if i > 0 {
-			b.WriteByte(',')
+		cur, ok := rec[k]
+		if !ok || jsonKind(raw) != jsonKindOf(cur) {
+			continue
 		}
-		kb, _ := json.Marshal(k)
-		b.Write(kb)
-		b.WriteByte(':')
-		b.Write(values[k])
+		var v any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&v); err != nil {
+			continue
+		}
+		rec[k] = v
 	}
-	b.WriteByte('}')
-	return b.Bytes()
+	if err := profile.Plausible(rec); err != nil {
+		// The bundle's values pushed the row outside the app's real range or vocabulary, which
+		// would make it stand out. Serve the generated row instead: it is checked.
+		rec, idKey, idVal = profile.Record(seed, hint)
+		if idKey == "" || idVal == "" {
+			return nil, ""
+		}
+		if err := profile.Plausible(rec); err != nil {
+			return nil, ""
+		}
+	}
+	order := make([]string, 0, len(profile.Fields))
+	for _, f := range profile.Fields {
+		order = append(order, f.Key)
+	}
+	if len(order) >= minWatermarkKeys {
+		// The row's key order is the session's order for this shape, so the served row carries the
+		// same order watermark every other record of the page carries.
+		order = g.orderFor(ctx, order)
+	}
+	row, err := encodeRecord(rec, order)
+	if err != nil {
+		return nil, ""
+	}
+	return row, idVal
+}
+
+// noteDecoyRowServed records a served decoy row: the ledger keeps the mark and the exact identity
+// value the row carried, and the event is published once per session per canary.
+func (g *Gateway) noteDecoyRowServed(info *reqInfo, canary, mark, served string) {
+	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark, served)
+	first := false
+	g.mark(info.id, func(s *session) {
+		if s.canaries == nil {
+			s.canaries = make(map[string]bool)
+		}
+		if !s.canaries[canary] {
+			s.canaries[canary] = true
+			first = true
+		}
+	})
+	if first {
+		g.publish(events.Event{TS: time.Now(), Session: info.id, Kind: events.KindCanaryServed,
+			Path: info.path, Risk: 1, Level: info.level, Reason: canary})
+	}
 }
 
 // decoyPositions returns the array indices at which rows decoys are inserted. There are
@@ -336,10 +415,187 @@ func (g *Gateway) decoyPositions(session string, base, rows int) []int {
 	return pos
 }
 
-// noteDecoyServed records a served decoy row: the ledger keeps the mark, and the event is
-// published once per session per canary.
+// decoyPlacement is where the decoy rows of one response go: the insertion slots (before element i),
+// the rows that belong before the first element, and the order the rows are written in. Emission
+// index j writes rows at remap[j], so a sorted page can write its decoys in the order the ids sort,
+// which is not the order the Maze bundle lists them.
+type decoyPlacement struct {
+	slots   []int
+	leading []int
+	remap   []int
+}
+
+// row returns the index of the decoy row written at emission position j.
+func (p decoyPlacement) row(j int) int {
+	if j < len(p.remap) {
+		return p.remap[j]
+	}
+	return j
+}
+
+// decoyPlacement returns where the decoy rows go: the insertion slots (before element i), and the
+// rows that belong before the first element.
+//
+// A page the app served in a sorted order keeps that order: each decoy row takes the slot its own id
+// belongs in, so it reads as one more record of a sorted catalogue instead of as a row out of place.
+// A page that is not sorted takes the session-seeded slots, which keeps the decoys from always being
+// the trailing rows.
+func (g *Gateway) decoyPlacement(src []byte, sample, array *jsonNode, ctx *bodyOrders, ids []string) decoyPlacement {
+	identity := decoyPlacement{remap: make([]int, len(ids))}
+	for i := range identity.remap {
+		identity.remap[i] = i
+	}
+	if len(ids) == 0 {
+		return identity
+	}
+	if key := g.sortedField(src, sample, array); key != "" {
+		if placed, ok := g.sortedPlacement(src, array, key, ids); ok {
+			return placed
+		}
+	}
+	identity.slots = g.decoyPositions(ctx.session, len(array.vals), len(ids))
+	return identity
+}
+
+// sortedField names the field an array is sorted by, when it is sorted by one: the identity field
+// first, then a name or title. It returns "" when the array is not sorted, or when fewer than three
+// records make "sorted" a coincidence.
+func (g *Gateway) sortedField(src []byte, sample, array *jsonNode) string {
+	if sample == nil || len(array.vals) < 3 {
+		return ""
+	}
+	for _, key := range sortedCandidates(sample) {
+		if sortedByString(src, array, key) != 0 {
+			return key
+		}
+	}
+	return ""
+}
+
+// sortedCandidates returns the fields worth testing for sortedness: an identity-like key and a
+// name-like one.
+func sortedCandidates(sample *jsonNode) []string {
+	keys, vals := objectFields(sample)
+	out := make([]string, 0, 4)
+	add := func(match func(string) bool) {
+		for _, k := range keys {
+			v := vals[k]
+			if v != nil && v.kind == '"' && match(strings.ToLower(k)) {
+				out = append(out, k)
+			}
+		}
+	}
+	add(func(l string) bool {
+		switch l {
+		case "sku", "id", "uuid", "code", "slug":
+			return true
+		}
+		return strings.HasSuffix(l, "_id") || strings.HasSuffix(l, "_sku") || strings.HasSuffix(l, "_code")
+	})
+	add(func(l string) bool {
+		switch l {
+		case "name", "title", "label":
+			return true
+		}
+		return false
+	})
+	return out
+}
+
+// sortedByString returns 1 when the array's key values ascend, -1 when they descend, and 0 when
+// they are not in one order. At least three values have to be present for the answer to mean
+// anything.
+func sortedByString(src []byte, array *jsonNode, key string) int {
+	values := stringValues(src, array, key)
+	if len(values) < 3 {
+		return 0
+	}
+	asc, desc := true, true
+	for i := 1; i < len(values); i++ {
+		switch {
+		case values[i] > values[i-1]:
+			desc = false
+		case values[i] < values[i-1]:
+			asc = false
+		}
+	}
+	switch {
+	case asc && !desc:
+		return 1
+	case desc && !asc:
+		return -1
+	}
+	return 0
+}
+
+// stringValues returns each record's value for key, in array order, skipping records that do not
+// carry one.
+func stringValues(src []byte, array *jsonNode, key string) []string {
+	out := make([]string, 0, len(array.vals))
+	for _, el := range array.vals {
+		if el.kind != '{' {
+			continue
+		}
+		_, vals := objectFields(el)
+		node := vals[key]
+		if node == nil || node.kind != '"' {
+			continue
+		}
+		s, _, err := parseJSONString(src, node.start)
+		if err != nil {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// sortedPlacement places each decoy row where its own id belongs in an ascending array, and reports
+// whether the placement worked. The decoys are placed in id order, so two rows that land in the same
+// slot are written smallest first and the page stays sorted.
+func (g *Gateway) sortedPlacement(src []byte, array *jsonNode, key string, ids []string) (decoyPlacement, bool) {
+	values := stringValues(src, array, key)
+	if len(values) < 3 || sortedByString(src, array, key) != 1 {
+		return decoyPlacement{}, false
+	}
+	// remap is the emission order: the rows sorted by their own ids.
+	remap := make([]int, len(ids))
+	for i := range remap {
+		remap[i] = i
+	}
+	sort.SliceStable(remap, func(a, b int) bool { return ids[remap[a]] < ids[remap[b]] })
+
+	out := decoyPlacement{remap: remap}
+	for j, row := range remap {
+		id := ids[row]
+		slot := len(array.vals)
+		for i, v := range values {
+			if id < v {
+				slot = i
+				break
+			}
+		}
+		if slot == 0 {
+			// Before the first element: an insertion slot cannot say "before element 0" once the
+			// leading rows are written, so the row is written first. Leading rows are the first
+			// emission positions, which keeps every row written exactly once.
+			out.leading = append(out.leading, j)
+			continue
+		}
+		out.slots = append(out.slots, slot)
+	}
+	if len(out.slots)+len(out.leading) != len(ids) {
+		return decoyPlacement{}, false
+	}
+	sort.Ints(out.slots)
+	return out, true
+}
+
+// noteDecoyServed records a served decoy page or honest-file reference: the ledger keeps the
+// mark, and the event is published once per session per canary. A page or a reference line
+// carries "<canary>-<MARK8>", so it has no separate served id.
 func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string) {
-	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark)
+	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark, "")
 	first := false
 	g.mark(info.id, func(s *session) {
 		if s.canaries == nil {
@@ -420,6 +676,183 @@ func (g *Gateway) permuteKeys(session, shape string, sorted []string) []string {
 	return out
 }
 
+// servedSeed derives the seed a decoy row and its id are built from: the session and the canary it
+// carries, under the gateway's own secret. Two sessions never share a row, and one session's rows
+// for different canaries never share an id.
+func (g *Gateway) servedSeed(session, canary string) []byte {
+	if g == nil || g.keyer == nil {
+		return nil
+	}
+	m := hmac.New(sha256.New, g.keyer.secret)
+	_, _ = m.Write([]byte("served|" + session + "|" + canary))
+	return m.Sum(nil)
+}
+
+// servedHint derives the id hint a decoy row's identity is built from. It is the same HMAC as
+// servedSeed under another domain, so the id names the session and the canary it was served with.
+func (g *Gateway) servedHint(session, canary string) string {
+	if g == nil || g.keyer == nil {
+		return ""
+	}
+	m := hmac.New(sha256.New, g.keyer.secret)
+	_, _ = m.Write([]byte("hint|" + session + "|" + canary))
+	return base32.StdEncoding.EncodeToString(m.Sum(nil))[:16]
+}
+
+// maxLearnRows bounds how many records one response contributes to a learned profile. A page of
+// thousands of rows would cost more to learn than the row is worth, and a page of thirty already
+// shows every value the catalogue uses.
+const maxLearnRows = 32
+
+// learnSamples learns the shape of a response's records: the sample row's shape, plus every other
+// record of that same shape, so the profile's ranges and word pools come from the page the row is
+// about to join. It returns a zero Profile when nothing can be learned.
+func learnSamples(src []byte, sample *jsonNode, rows []*jsonNode) synth.Profile {
+	first := learnSample(src, sample)
+	if first == nil {
+		return synth.Profile{}
+	}
+	out := make([]map[string]any, 0, min(len(rows)+1, maxLearnRows))
+	out = append(out, first)
+	for _, r := range rows {
+		if len(out) >= maxLearnRows {
+			break
+		}
+		if r == sample || r.kind != '{' {
+			continue
+		}
+		row := learnSample(src, r)
+		if row == nil || !sameKeys(row, first) {
+			continue
+		}
+		out = append(out, row)
+	}
+	return synth.Learn(out)
+}
+
+// learnSample decodes one parsed record for synth. Numbers decode as json.Number, so a field's
+// decimal count and integer-ness are learned from what the app writes, not from a float's
+// rounding.
+func learnSample(src []byte, n *jsonNode) map[string]any {
+	if n == nil || n.kind != '{' {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(src[n.start:n.end]))
+	dec.UseNumber()
+	var row map[string]any
+	if err := dec.Decode(&row); err != nil {
+		return nil
+	}
+	return row
+}
+
+// pageIDs returns every value of the identity field across the response's records.
+func pageIDs(src []byte, rows []*jsonNode, idKey string) []string {
+	if idKey == "" {
+		return nil
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		row := learnSample(src, r)
+		if row == nil {
+			continue
+		}
+		if s, ok := row[idKey].(string); ok && s != "" {
+			out = append(out, s)
+			continue
+		}
+		if n, ok := row[idKey].(json.Number); ok {
+			out = append(out, string(n))
+		}
+	}
+	return out
+}
+
+// sameKeys reports whether two decoded rows have the same key set, so learning never mixes two
+// shapes into one profile.
+func sameKeys(a, b map[string]any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// encodeRecord writes a record in the given key order, then any field the order does not name, so
+// a learned order can never drop a field. It is the only place a decoy row's bytes are built.
+func encodeRecord(rec map[string]any, order []string) ([]byte, error) {
+	var b bytes.Buffer
+	b.WriteByte('{')
+	written := 0
+	seen := make(map[string]bool, len(rec))
+	write := func(k string) error {
+		v, ok := rec[k]
+		if !ok || seen[k] || k == "" {
+			return nil
+		}
+		seen[k] = true
+		if written > 0 {
+			b.WriteByte(',')
+		}
+		written++
+		kb, err := json.Marshal(k)
+		if err != nil {
+			return err
+		}
+		b.Write(kb)
+		b.WriteByte(':')
+		vb, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		b.Write(vb)
+		return nil
+	}
+	for _, k := range order {
+		if err := write(k); err != nil {
+			return nil, err
+		}
+	}
+	rest := make([]string, 0, len(rec))
+	for k := range rec {
+		if !seen[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	for _, k := range rest {
+		if err := write(k); err != nil {
+			return nil, err
+		}
+	}
+	b.WriteByte('}')
+	return b.Bytes(), nil
+}
+
+// jsonKindOf returns the jsonKind byte for a decoded JSON value.
+func jsonKindOf(v any) byte {
+	switch x := v.(type) {
+	case nil:
+		return 'z'
+	case bool:
+		if x {
+			return 't'
+		}
+		return 'f'
+	case string:
+		return '"'
+	case []any:
+		return '['
+	case map[string]any:
+		return '{'
+	}
+	return 'n'
+}
+
 // sessionMark returns the 8-character [A-Z2-7] suffix carried by this session's decoy rows.
 func (g *Gateway) sessionMark(session string) string {
 	m := hmac.New(sha256.New, g.keyer.secret)
@@ -474,55 +907,6 @@ func largestJSONArray(n *jsonNode, depth int) *jsonNode {
 		}
 	}
 	return best
-}
-
-// idLikeKey names the string field a decoy row's mark is written into: a SKU-like key
-// first, then an ID, then a code or slug.
-func idLikeKey(keys []string, vals map[string]*jsonNode) string {
-	best, bestRank := "", 4
-	for _, k := range keys {
-		v := vals[k]
-		if v == nil || v.kind != '"' {
-			continue
-		}
-		l := strings.ToLower(k)
-		rank := 4
-		switch {
-		case l == "sku", l == "sku_id", l == "product_sku", l == "sku_code":
-			rank = 0
-		case l == "id", l == "uuid", l == "guid", strings.HasSuffix(l, "_id"):
-			rank = 1
-		case l == "code", strings.HasSuffix(l, "_code"):
-			rank = 2
-		case l == "slug", strings.HasSuffix(l, "_slug"):
-			rank = 3
-		}
-		if rank < bestRank {
-			best, bestRank = k, rank
-		}
-	}
-	return best
-}
-
-// zeroLike renders an empty value of the same JSON kind as v.
-func zeroLike(v *jsonNode) json.RawMessage {
-	if v == nil {
-		return json.RawMessage("null")
-	}
-	switch v.kind {
-	case '"':
-		return json.RawMessage(`""`)
-	case 't', 'f':
-		return json.RawMessage("false")
-	case '{':
-		return json.RawMessage("{}")
-	case '[':
-		return json.RawMessage("[]")
-	case 'z':
-		return json.RawMessage("null")
-	default:
-		return json.RawMessage("0")
-	}
 }
 
 // countFieldMatches reports whether the envelope has a count or total field whose integer

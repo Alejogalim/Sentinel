@@ -426,3 +426,231 @@ func TestDecodeFolderSkipsNonRegularFiles(t *testing.T) {
 		}
 	}
 }
+
+// Since Tripwire v3 a decoy data row carries its session in the row's own id, in the app's id
+// format, rather than in a "<canary>-<MARK8>" suffix. A clone that keeps the row keeps the id,
+// and that is what names the session that was served it.
+func TestDecodeServedID(t *testing.T) {
+	ledger := writeLedgerLines(t,
+		`{"ts":"2026-12-06T10:00:00Z","session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q","served":"AD-10222-L"}`,
+	)
+	// The clone's data file contains only the served id: no canary value, no key order. One id is a
+	// candidate: a real catalogue id is shaped exactly like a served one, so one match is the
+	// coincidence the reader has to weigh.
+	got, err := Decode(strings.NewReader(`{"items":[{"sku":"AD-10222-L","name":"Site Light","price":12.5}]}`), nil, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sessions) != 0 {
+		t.Fatalf("one served id was asserted: %+v", got.Sessions)
+	}
+	if len(got.Candidates) != 1 || got.Candidates[0].Session != "s_ab12" {
+		t.Fatalf("candidates = %+v, want s_ab12 as a candidate", got.Candidates)
+	}
+	if !strings.Contains(strings.Join(got.Candidates[0].Evidence, " "), "served id AD-10222-L") {
+		t.Fatalf("evidence does not name the served id: %+v", got.Candidates[0].Evidence)
+	}
+	if len(got.Hits) != 1 || got.Hits[0].Canary != "AD-10222-L" || got.Hits[0].Kind != KindRecord {
+		t.Fatalf("hits = %+v, want the served id as a record hit", got.Hits)
+	}
+
+	// A longer id that merely contains the served one is not a hit: the id has to stand alone.
+	other, err := Decode(strings.NewReader(`{"items":[{"sku":"AD-10222-LX"}]}`), nil, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(other.Hits) != 0 || len(other.Sessions) != 0 {
+		t.Fatalf("a longer id matched: hits %+v sessions %+v", other.Hits, other.Sessions)
+	}
+}
+
+// A served id two sessions were given names both as candidates, never one as fact.
+func TestDecodeServedIDAmbiguous(t *testing.T) {
+	ledger := writeLedgerLines(t,
+		`{"session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q","served":"AD-10222-L"}`,
+		`{"session":"s_cd34","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q","served":"AD-10222-L"}`,
+	)
+	got, err := Decode(strings.NewReader(`{"sku":"AD-10222-L"}`), nil, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sessions) != 0 {
+		t.Fatalf("a served id two sessions share was asserted: %+v", got.Sessions)
+	}
+	if len(got.Candidates) != 2 {
+		t.Fatalf("candidates = %+v, want both sessions", got.Candidates)
+	}
+	for _, c := range got.Candidates {
+		if !strings.Contains(strings.Join(c.Evidence, " "), "ambiguous") {
+			t.Errorf("candidate %s has no caveat: %+v", c.Session, c.Evidence)
+		}
+	}
+}
+
+// A ledger written before the served field existed still decodes: the old "<canary>-<MARK8>"
+// form keeps working, and a line without a served id simply has none.
+func TestDecodeOldFormatLedgerStillWorks(t *testing.T) {
+	ledger, _ := writeLedger(t, longOrder) // mark K3PZ7QXR, no served field
+	got, err := Decode(strings.NewReader(`{"sku":"TQ-7741-Q-K3PZ7QXR"}`), []string{"TQ-7741-Q"}, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Sessions) != 1 || got.Sessions[0].Session != "s_ab12" {
+		t.Fatalf("old-format mark no longer attributes: %+v", got.Sessions)
+	}
+	if !strings.Contains(strings.Join(got.Sessions[0].Evidence, " "), "mark TQ-7741-Q-K3PZ7QXR") {
+		t.Errorf("evidence does not name the old-format mark: %+v", got.Sessions[0].Evidence)
+	}
+
+	// A ledger carrying both forms attributes by either.
+	both := writeLedgerLines(t,
+		`{"session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q","served":"AD-10222-L"}`,
+	)
+	byMark, err := Decode(strings.NewReader(`{"sku":"TQ-7741-Q-K3PZ7QXR"}`), []string{"TQ-7741-Q"}, both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byMark.Sessions) != 1 || byMark.Sessions[0].Session != "s_ab12" {
+		t.Fatalf("the mark form stopped attributing: %+v", byMark.Sessions)
+	}
+	byServed, err := Decode(strings.NewReader(`{"sku":"AD-10222-L"}`), nil, both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byServed.Candidates) != 1 || byServed.Candidates[0].Session != "s_ab12" {
+		t.Fatalf("one served id did not become a candidate: %+v", byServed.Candidates)
+	}
+}
+
+// A served id found in a folder walk is reported with its file and line, like a canary.
+func TestDecodeServedIDInFolder(t *testing.T) {
+	ledger := writeLedgerLines(t,
+		`{"session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-7741-Q","served":"AD-10222-L"}`,
+	)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "catalogue.json")
+	body := "{\n  \"items\": [\n    {\"sku\": \"AD-10222-L\", \"name\": \"Site Light\"}\n  ]\n}\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodePath(dir, nil, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hits) != 1 || !strings.HasSuffix(got.Hits[0].Where, "catalogue.json:3") {
+		t.Fatalf("hits = %+v, want catalogue.json:3", got.Hits)
+	}
+	if len(got.Candidates) != 1 || got.Candidates[0].Session != "s_ab12" {
+		t.Fatalf("candidates = %+v, want s_ab12", got.Candidates)
+	}
+}
+
+// A big clone must not cost one pass per id the ledger ever wrote: the served ids are scanned in a
+// single pass, so a folder of thousands of files stays linear in its own size.
+func TestDecodeServedManyIDs(t *testing.T) {
+	lines := make([]string, 0, 3000)
+	for i := range 3000 {
+		lines = append(lines, `{"session":"s_`+itoa(i)+`","type":"mark","mark":"K3PZ7QXR","canary":"TQ-1","served":"AD-`+itoa(10000+i)+`-L"}`)
+	}
+	ledger := writeLedgerLines(t, lines...)
+	body := `{"items":[` +
+		`{"sku":"AD-12345-L","name":"a"},` +
+		`{"sku":"AD-10400-L","name":"b"},` +
+		`{"sku":"AD-99999-L","name":"c"}]}`
+	got, err := Decode(strings.NewReader(body), nil, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hits) != 2 {
+		t.Fatalf("hits = %d, want 2 (only two ids the ledger holds): %+v", len(got.Hits), got.Hits)
+	}
+	// One id per session: two candidates, neither asserted on a single match.
+	if len(got.Candidates) != 2 || len(got.Sessions) != 0 {
+		t.Fatalf("sessions = %+v candidates = %+v, want two candidates", got.Sessions, got.Candidates)
+	}
+}
+
+// itoa renders a small non-negative int without the strconv import in a test file.
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
+// One served id is a candidate; two distinct served ids of the same session make the session a
+// fact. The clone text that carries one id which also equals a real catalogue id must stay a
+// candidate, since that is exactly the coincidence a single match cannot rule out.
+func TestDecodeServedNeedsTwoIDs(t *testing.T) {
+	ledger := writeLedgerLines(t,
+		`{"session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-1","served":"AD-10222-L"}`,
+		`{"session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"TQ-2","served":"AD-48190-Q"}`,
+	)
+	// One served id, which the catalogue also really serves: a candidate, never a session.
+	one, err := Decode(strings.NewReader(`{"items":[{"sku":"AD-10222-L"},{"sku":"AD-90001-A"}]}`), nil, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Sessions) != 0 {
+		t.Fatalf("one served id asserted a session: %+v", one.Sessions)
+	}
+	if len(one.Candidates) != 1 || one.Candidates[0].Session != "s_ab12" {
+		t.Fatalf("candidates = %+v, want s_ab12", one.Candidates)
+	}
+
+	// Two distinct served ids of the same session: the session is asserted, with both named.
+	two, err := Decode(strings.NewReader(`{"items":[{"sku":"AD-10222-L"},{"sku":"AD-48190-Q"}]}`), nil, ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(two.Sessions) != 1 || two.Sessions[0].Session != "s_ab12" {
+		t.Fatalf("sessions = %+v, want s_ab12", two.Sessions)
+	}
+	ev := strings.Join(two.Sessions[0].Evidence, " ")
+	if !strings.Contains(ev, "AD-10222-L") || !strings.Contains(ev, "AD-48190-Q") {
+		t.Fatalf("evidence = %q, want both served ids", ev)
+	}
+	if len(two.Candidates) != 0 {
+		t.Fatalf("an asserted session is also a candidate: %+v", two.Candidates)
+	}
+}
+
+// The served trie is built once per ledger, not once per file: a folder walk over a big clone must
+// not rebuild it thousands of times.
+func TestLedgerServedTreeIsBuiltOnce(t *testing.T) {
+	led := ledgerView{byServed: map[string][]string{"AD-1": {"s_a"}}, byMark: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}}
+	first := led.tree()
+	if first == nil {
+		t.Fatal("no trie")
+	}
+	if again := led.tree(); again != first {
+		t.Fatal("the trie was rebuilt")
+	}
+}
+
+// A match whose longest terminal is glued to a following identifier falls back to a shorter served
+// id the text really carries, instead of reporting nothing.
+func TestServedTrieFallsBackToShorterID(t *testing.T) {
+	// "AD-1234" is a served id, and so is "AD-1234-L". In "AD-1234-Lx" the longer one fails the
+	// boundary check (a letter runs on), so the shorter one is the id the text really carries.
+	tree := newServedTree(map[string][]string{
+		"AD-1234":   {"s_a"},
+		"AD-1234-L": {"s_b"},
+	})
+	hits := tree.scan(`{"sku":"AD-1234-Lx"}`)
+	if len(hits) != 1 || hits[0].id != "AD-1234" {
+		t.Fatalf("hits = %+v, want the shorter id AD-1234", hits)
+	}
+	if hits[0].sessions[0] != "s_a" {
+		t.Fatalf("sessions = %v", hits[0].sessions)
+	}
+	// An id glued to a digit is still not alone-standing, at either length.
+	if got := tree.scan(`{"sku":"AD-1234x"}`); len(got) != 0 {
+		t.Fatalf("a glued id matched: %+v", got)
+	}
+}
