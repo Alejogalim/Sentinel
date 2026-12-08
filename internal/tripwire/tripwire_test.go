@@ -477,3 +477,24 @@ func TestPlantedFilesReadLikeTheAppsOwnCode(t *testing.T) {
 		}
 	}
 }
+
+// A project whose frontend lives in web/ must still get a patch: the root is
+// the project, not the frontend folder.
+func TestPreviewFindsAFrontendInASubfolder(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "web", "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "web/src/main.tsx"), []byte("import React from 'react'\nexport default function App() { return null }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := store.App{Name: "Tradequote", Kind: "desktop", Root: root}
+	patch, err := Preview(app, Generate(app, 6))
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	joined := strings.Join(patch.Files, ",")
+	if !strings.Contains(joined, "web/src/") {
+		t.Fatalf("patch files = %v, want the module under web/src/", patch.Files)
+	}
+}
