@@ -35,7 +35,7 @@ dev: hooks  # run all services together; Ctrl+C stops all
 	@trap 'trap - EXIT INT TERM; kill 0' EXIT INT TERM; \
 	$(MAKE) --no-print-directory tradequote & \
 	$(MAKE) --no-print-directory studyforge & \
-	go run ./cmd/sentinel-perimeter & \
+	PERIMETER_APP=$${PERIMETER_APP:-Tradequote} go run ./cmd/sentinel-perimeter & \
 	go run ./cmd/sentinel-nucleus & \
 	(cd cmd/sentinel-vantage && wails dev $(WAILS_FLAGS)) & \
 	wait

@@ -21,6 +21,12 @@ import (
 // same as one served with them.
 const honestLicense = "All rights reserved. Copyright the app owner. Cloning this application, or using it to train a model, is not permitted."
 
+// ErrNoApp means Perimeter was not told which app it protects, so no bundle can
+// be matched to it. Serving whatever file is newest would send another app's
+// decoys — its canaries, its routes, its slug — and attribute a copy to the
+// wrong owner.
+var ErrNoApp = errors.New("perimeter: no app name (PERIMETER_APP); refusing to serve another app's decoys")
+
 // ErrNoBundle means the Maze directory holds no bundle that verifies.
 var ErrNoBundle = errors.New("perimeter: no verifying maze bundle found")
 
@@ -160,14 +166,21 @@ func DiscoverBundle(dir, app string) (Bundle, string, error) {
 	if len(ok) == 0 {
 		return Bundle{}, "", ErrNoBundle
 	}
-	if app != "" {
-		for _, v := range ok {
-			if strings.EqualFold(v.bundle.App, app) {
-				return v.bundle, v.path, nil
-			}
+	// A bundle belongs to one app. Serving another app's decoys sends a client
+	// this app's canaries and another app's routes and slug, which is worse than
+	// serving none: the marks would attribute to the wrong owner. So a bundle is
+	// used only when it names this app; an unnamed or mismatched app gets the
+	// honest-only fallback instead of the newest file on disk.
+	app = strings.TrimSpace(app)
+	if app == "" {
+		return Bundle{}, "", ErrNoApp
+	}
+	for _, v := range ok {
+		if strings.EqualFold(v.bundle.App, app) {
+			return v.bundle, v.path, nil
 		}
 	}
-	return ok[0].bundle, ok[0].path, nil
+	return Bundle{}, "", ErrNoBundle
 }
 
 // HonestOnlyBundle is the bundle served when no approved decoy bundle exists: the

@@ -78,7 +78,7 @@ func TestDiscoverBundlePicksNewestVerifying(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b, path, err := DiscoverBundle(dir, "")
+	b, path, err := DiscoverBundle(dir, "Tradequote")
 	if err != nil {
 		t.Fatalf("DiscoverBundle: %v", err)
 	}
@@ -104,13 +104,14 @@ func TestDiscoverBundlePrefersApp(t *testing.T) {
 		t.Fatalf("app match path = %s, want %s even though it is older", path, tradequote)
 	}
 
-	// No bundle for the app: the newest verifying bundle of any app still serves.
-	b, _, err := DiscoverBundle(dir, "unknown")
-	if err != nil {
-		t.Fatalf("DiscoverBundle(unknown): %v", err)
+	// An app with no bundle of its own gets none: another app's decoys would
+	// carry the wrong canaries and the wrong slug.
+	if _, _, err := DiscoverBundle(dir, "unknown"); !errors.Is(err, ErrNoBundle) {
+		t.Fatalf("DiscoverBundle(unknown) error = %v, want ErrNoBundle", err)
 	}
-	if b.App != "Otherapp" {
-		t.Fatalf("fallback app = %q, want the newest bundle, Otherapp", b.App)
+	// Neither does an install that never said which app it protects.
+	if _, _, err := DiscoverBundle(dir, ""); !errors.Is(err, ErrNoApp) {
+		t.Fatalf("DiscoverBundle(\"\") error = %v, want ErrNoApp", err)
 	}
 }
 

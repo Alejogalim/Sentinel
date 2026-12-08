@@ -66,7 +66,14 @@ export function useApps(status: CoreStatus) {
   }, [reload, status])
 
   const addApp = useCallback(
-    async (input: { name: string; kind: 'url' | 'folder' | 'both'; target: string; root?: string }) => {
+    async (input: {
+      name: string
+      kind: 'url' | 'folder' | 'both'
+      target: string
+      root?: string
+      license?: string
+      contact?: string
+    }) => {
       // Both sides may be sent: the core derives "web" from a URL and keeps the
       // folder, which is what makes one run able to prove and patch.
       const url = input.kind === 'url' || input.kind === 'both' ? input.target : undefined
@@ -83,6 +90,8 @@ export function useApps(status: CoreStatus) {
         kind: url ? 'web' : 'desktop',
         url,
         root,
+        license: input.license,
+        contact: input.contact,
       })
       setApps((a) => [...a.filter((x) => x.id !== created.id), toView(created)])
       return created

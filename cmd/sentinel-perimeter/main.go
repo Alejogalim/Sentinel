@@ -75,7 +75,7 @@ func runServe(args []string) {
 			log.Printf("perimeter: maze bundle %s (discovered)", p)
 		} else {
 			bundle = perimeter.HonestOnlyBundle(os.Getenv("PERIMETER_APP"), os.Getenv("SENTINEL_MAZE_CONTACT"))
-			log.Printf("perimeter: no approved maze bundle; serving honest notices only (approve one in Vantage)")
+			log.Printf("perimeter: honest notices only: %v (set PERIMETER_APP and approve a bundle in Vantage to serve decoys)", derr)
 		}
 	}
 

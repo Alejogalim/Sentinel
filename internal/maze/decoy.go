@@ -490,12 +490,17 @@ func Build(app string, routes []Route, decoys []Decoy, license string, now time.
 // BuildFor is Build with the contact the honest files name: the owner's real
 // address when one is configured, Contact otherwise.
 func BuildFor(app string, routes []Route, decoys []Decoy, license, contact string, now time.Time) Bundle {
+	return BuildWithHome(app, routes, decoys, license, contact, "", now)
+}
+
+// BuildWithHome is BuildFor with the app's real address for the honest files.
+func BuildWithHome(app string, routes []Route, decoys []Decoy, license, contact, home string, now time.Time) Bundle {
 	_ = routes
 	return Bundle{
 		V:        1,
 		App:      app,
 		Rotation: RotationDate(now),
-		Files:    HonestFilesWithContact(app, license, contact),
+		Files:    HonestFilesFor(app, license, contact, home),
 		Decoys:   decoys,
 	}
 }

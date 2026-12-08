@@ -2,6 +2,7 @@ package maze
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -24,7 +25,7 @@ const Contact = "owner@example.com"
 // reduced to an ASCII slug for the canonical URL so the placeholder host is
 // always valid.
 func HonestFiles(app, license string) map[string]string {
-	return HonestFilesWithContact(app, license, Contact)
+	return HonestFilesFor(app, license, Contact, "")
 }
 
 // HonestFilesWithContact is HonestFiles with the address the files ask agents to
@@ -32,15 +33,38 @@ func HonestFiles(app, license string) map[string]string {
 // anything outside printable ASCII (whitespace included) falls back to Contact:
 // the address is written verbatim into the files, so it cannot break a line.
 func HonestFilesWithContact(app, license, contact string) map[string]string {
+	return HonestFilesFor(app, license, contact, "")
+}
+
+// HonestFilesFor is HonestFilesWithContact with the app's real home address.
+// Until this existed, every app advertised https://<slug>.example.com/ and a
+// placeholder licence, which a careful agent can dismiss as generated text. An
+// empty or unusable home keeps the placeholder, so nothing claims an address the
+// owner did not give.
+func HonestFilesFor(app, license, contact, home string) map[string]string {
 	app = displayName(app)
 	license = licenseSentence(license)
 	contact = usableContact(contact)
-	base := "https://" + slug(app) + ".example.com/"
+	base := appHome(home, app)
 	return map[string]string{
 		"AGENTS.md":  agentsMD(app, license, base, contact),
 		"llms.txt":   llmsTxt(app, license, base, contact),
 		"robots.txt": robotsTxt(app),
 	}
+}
+
+// appHome returns the app's real canonical address when it is a plain http(s)
+// URL, and the documented placeholder otherwise. It always ends in a slash so
+// the honest files can join a path onto it.
+func appHome(home, app string) string {
+	home = strings.TrimSpace(home)
+	if u, err := url.Parse(home); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+		if !strings.HasSuffix(home, "/") {
+			home += "/"
+		}
+		return home
+	}
+	return "https://" + slug(app) + ".example.com/"
 }
 
 // usableContact returns contact when it can sit inside <...> in a plain ASCII

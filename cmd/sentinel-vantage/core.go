@@ -150,20 +150,24 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var body struct {
-			Name string `json:"name"`
-			Kind string `json:"kind"`
-			Root string `json:"root"`
-			URL  string `json:"url"`
+			Name    string `json:"name"`
+			Kind    string `json:"kind"`
+			Root    string `json:"root"`
+			URL     string `json:"url"`
+			License string `json:"license"`
+			Contact string `json:"contact"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		draft := store.App{
-			Name: body.Name,
-			Kind: body.Kind,
-			Root: body.Root,
-			URL:  body.URL,
+			Name:    body.Name,
+			Kind:    body.Kind,
+			Root:    body.Root,
+			URL:     body.URL,
+			License: body.License,
+			Contact: body.Contact,
 		}
 		if err := validateApp(draft); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -1313,7 +1317,15 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		if contact == "" {
 			contact = maze.Contact
 		}
-		draft := maze.BuildFor(target.Name, routes, decoys, mazeLicense, contact, time.Now())
+		license := strings.TrimSpace(target.License)
+		if license == "" {
+			license = mazeLicense
+		}
+		who := strings.TrimSpace(target.Contact)
+		if who == "" {
+			who = contact
+		}
+		draft := maze.BuildWithHome(target.Name, routes, decoys, license, who, target.URL, time.Now())
 
 		problems := append(draftProblems, maze.Lint(draft)...)
 		mazeMu.Lock()

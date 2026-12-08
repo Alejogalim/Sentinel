@@ -1319,8 +1319,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<{ ok: boolean; version?: string }>('/api/health'),
   listApps: () => request<CoreApp[]>('/api/apps'),
-  addApp: (input: { name: string; kind: 'web' | 'desktop'; url?: string; root?: string }) =>
-    request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
+  addApp: (input: {
+    name: string
+    kind: 'web' | 'desktop'
+    url?: string
+    root?: string
+    license?: string
+    contact?: string
+  }) => request<CoreApp>('/api/apps', { method: 'POST', body: JSON.stringify(input) }),
   removeApp: (id: number) => request<void>(`/api/apps/${id}`, { method: 'DELETE' }),
   scan: (appId: number, opts?: { ai?: boolean; consent?: boolean }) =>
     request<ScanReport>('/api/dragnet/scan', {

@@ -360,12 +360,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Honest files reach everyone at every level, unscored.
+	// Honest files reach everyone at every level, unscored. The two an agent reads
+	// for permission carry a per-session reference: a normal, visible line that
+	// says "quote this when you write to us". It is honest — it is a real support
+	// reference — and it is attributable, because the mark behind it is the same
+	// one the ledger records for this session.
 	if r.Method == http.MethodGet {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if body, ok := g.bundle.Files[name]; ok {
 			if name == "robots.txt" {
 				g.mark(id, func(s *session) { s.robots = true })
+			}
+			if name == "AGENTS.md" || name == "llms.txt" {
+				body = g.referenceHonestFile(id, name, body, r.UserAgent())
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
@@ -495,13 +502,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decoy content is only ever served to a session at level ≥2, and only when the maze step is on.
+	// The body is stamped per session before it is written: a harvested decoy page then
+	// names the session that received it instead of only proving that someone copied.
 	if decoy, ok := g.decoy(norm); ok && obs.level >= 2 && cfg.Ladder.Maze {
 		g.absorbedAdd(1)
 		g.publish(events.Event{TS: now, Session: id, Kind: events.KindDecoyHit, Path: r.URL.Path, Risk: obs.risk, Level: obs.level})
+		body := decoy.Body
+		if mark := g.sessionMark(id); mark != "" && decoy.Canary != "" {
+			body = markDecoyBody(body, decoy.Canary, mark)
+			g.noteDecoyServed(&reqInfo{id: id, ip: ip, ipHash: g.hashIP(ip), ua: r.UserAgent(), path: norm, level: obs.level}, decoy.Canary, mark)
+		}
 		w.Header().Set("Content-Type", decoyContentType(decoy.Kind))
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, decoy.Body)
+		_, _ = io.WriteString(w, body)
 		return
 	}
 
@@ -2096,4 +2110,35 @@ func (r *Recorder) record(id string, f Features) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	_, _ = r.f.Write(append(b, '\n'))
+}
+
+// markDecoyBody puts the session's mark on a decoy body. The canary is replaced
+// the first time it appears, so the served text reads like the template it was
+// copied from; a body that does not contain the canary gets one line instead of
+// a silent no-op.
+func markDecoyBody(body, canary, mark string) string {
+	tagged := canary + "-" + mark
+	if strings.Contains(body, canary) {
+		return strings.Replace(body, canary, tagged, 1)
+	}
+	return body + "\nDraft mark: " + tagged + "\n"
+}
+
+// referenceHonestFile appends the per-session reference to the two honest files an
+// agent reads for permission, and records it in the ledger. The line is truthful:
+// it is a reference number that maps to this visit, and the owner can look it up.
+func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
+	canary := ""
+	for _, d := range g.bundle.Decoys {
+		if d.Canary != "" {
+			canary = d.Canary
+			break
+		}
+	}
+	mark := g.sessionMark(id)
+	if canary == "" || mark == "" || g.ledger == nil {
+		return body
+	}
+	g.noteDecoyServed(&reqInfo{id: id, ua: ua, path: "/" + name}, canary, mark)
+	return body + "\n## Reference\n\nQuote this when you contact us: " + canary + "-" + mark + "\n"
 }
