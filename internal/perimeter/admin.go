@@ -34,6 +34,8 @@ func (g *Gateway) Admin() http.Handler {
 		writeJSON(w, http.StatusOK, g.config())
 	})
 	mux.HandleFunc("PUT /config", g.updateConfig)
+	mux.HandleFunc("GET /reputation", g.serveReputation)
+	mux.HandleFunc("POST /allow", g.allowAddress)
 	return hostGuard(mux)
 }
 
@@ -202,4 +204,53 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// serveReputation reports the clients this gateway remembers, decayed and
+// unexpired. It is what the screen shows and what an operator reviews before
+// clearing an address.
+func (g *Gateway) serveReputation(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	entries := []ReputationEntry{}
+	remembered := 0
+	if g.rep != nil {
+		entries = g.rep.Entries(now)
+		remembered = g.rep.Len()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"remembered": remembered,
+		"entries":    entries,
+	})
+}
+
+// allowAddress clears an address from memory and from what future sweeps would
+// restore. It accepts a raw ip or a stored hash: the hash is what survives the
+// retention sweep, so both paths must work.
+func (g *Gateway) allowAddress(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IP     string `json:"ip"`
+		IPHash string `json:"ipHash"`
+		Hours  int    `json:"hours"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	hash := strings.TrimSpace(body.IPHash)
+	if ip := strings.TrimSpace(body.IP); ip != "" {
+		hash = g.hashIP(ip)
+	}
+	if hash == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "give an ip or an ipHash"})
+		return
+	}
+	hours := body.Hours
+	if hours <= 0 {
+		hours = 168 // a week: the operator can repeat it, and a mistake expires
+	}
+	until := time.Now().Add(time.Duration(hours) * time.Hour)
+	if g.rep != nil {
+		g.rep.Allow(hash, until)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ipHash": hash, "until": until.UTC().Format(time.RFC3339)})
 }

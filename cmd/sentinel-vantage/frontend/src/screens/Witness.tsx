@@ -3,6 +3,8 @@ import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
+import { EvidencePanel } from '../components/EvidencePanel'
+import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
@@ -86,6 +88,19 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const bundleTrigger = useRef<HTMLButtonElement | null>(null)
   /** One sentence per action for screen readers; the visible panels say the rest. */
   const [announcement, setAnnouncement] = useState('')
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const toastSeq = useRef(0)
+  const pushToast = useCallback((text: string, tone: Toast['tone'] = 'ok') => {
+    toastSeq.current += 1
+    const id = toastSeq.current
+    setToasts((list) => [...list.slice(-2), { id, text, tone }])
+    setAnnouncement(text)
+  }, [])
+  const dismissToast = useCallback(
+    (id: number) => setToasts((list) => list.filter((t) => t.id !== id)),
+    [],
+  )
+  const selectedApp = apps.find((a) => a.id === selected) ?? null
 
   /** The app on screen, so an answer for a previous app is never shown as this one's. */
   const selectedRef = useRef<number | null>(selected)
@@ -448,6 +463,14 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
           )}
         </section>
       )}
+
+      {selected !== null && selectedApp && (
+        <div className="mt-6">
+          <EvidencePanel app={selectedApp} status={status} onToast={pushToast} />
+        </div>
+      )}
+
+      <Toaster toasts={toasts} onDismiss={dismissToast} />
 
       {selected !== null && (
         <BundleDialog

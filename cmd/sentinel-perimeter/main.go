@@ -4,7 +4,6 @@ package main
 
 import (
 	"bufio"
-	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/Alejogalim/sentinel/internal/events"
 	"github.com/Alejogalim/sentinel/internal/perimeter"
+	"github.com/Alejogalim/sentinel/internal/store"
 )
 
 func main() {
@@ -54,13 +54,11 @@ func runServe(args []string) {
 		log.Fatalf("perimeter: %v", err)
 	}
 
-	secret := []byte(os.Getenv("PERIMETER_SECRET"))
-	if len(secret) == 0 {
-		secret = make([]byte, 32)
-		if _, err := rand.Read(secret); err != nil {
-			log.Fatalf("perimeter: secret: %v", err)
-		}
+	secret, secretFrom, err := loadSecret()
+	if err != nil {
+		log.Fatalf("perimeter: secret: %v", err)
 	}
+	log.Printf("perimeter: cookie secret from %s", secretFrom)
 
 	var bundle perimeter.Bundle
 	switch {
@@ -97,6 +95,32 @@ func runServe(args []string) {
 	gw, err := perimeter.NewGateway(cfg, model, perimeter.NewKeyer(secret), bus, bundle, rec)
 	if err != nil {
 		log.Fatalf("perimeter: %v", err)
+	}
+
+	// Durable attribution. A store that cannot be opened is a warning, not a
+	// failure: the gateway still protects the app, it just cannot prove later
+	// which client received what, and that limitation is logged rather than
+	// hidden.
+	var st *store.Store
+	if opened, err := store.Open(store.DefaultPath()); err != nil {
+		log.Printf("perimeter: attribution disabled: %v", err)
+	} else {
+		st = opened
+		defer st.Close()
+		gw.SetSink(storeSink{st: st})
+		log.Printf("perimeter: attribution -> %s", store.DefaultPath())
+	}
+
+	// Recognition outlives the process; retention bounds the address it uses.
+	loadReputation(gw, st, cfg, time.Now())
+	sweepRetention(st, cfg)
+	if st != nil && cfg.Retention.Days > 0 {
+		go func() {
+			for {
+				time.Sleep(6 * time.Hour)
+				sweepRetention(st, cfg)
+			}
+		}()
 	}
 
 	log.Printf("perimeter: model n=%d auc=%.3f", model.N, model.AUC)

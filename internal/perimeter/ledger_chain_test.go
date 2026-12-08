@@ -12,9 +12,9 @@ import (
 func writeSampleLedger(t *testing.T, path string) {
 	t.Helper()
 	l := newMarkLedger(path)
-	l.writeOrder(ledgerMeta{IP: "127.0.0.1", UA: "opencode/1", Path: "/api/materials"}, "s_abc", "shape1", []string{"a", "b", "c"})
-	l.writeMark(ledgerMeta{IP: "127.0.0.1", UA: "opencode/1", Path: "/api/materials"}, "s_abc", "resolveTenantLedgerAliasV7", "K7QW2ABC")
-	l.writeServed(ledgerMeta{IP: "127.0.0.1", UA: "opencode/1", Path: "/api/materials", BodySHA: "deadbeef", Status: 200, Records: 24}, "s_abc")
+	l.writeOrder(ledgerMeta{IPHash: "h1", UA: "opencode/1", Path: "/api/materials"}, "s_abc", "shape1", []string{"a", "b", "c"})
+	l.writeMark(ledgerMeta{IPHash: "h1", UA: "opencode/1", Path: "/api/materials"}, "s_abc", "resolveTenantLedgerAliasV7", "K7QW2ABC")
+	l.writeServed(ledgerMeta{IPHash: "h1", UA: "opencode/1", Path: "/api/materials", BodySHA: "deadbeef", Status: 200, Records: 24}, "s_abc")
 }
 
 func TestLedgerChainLinksEveryLine(t *testing.T) {
@@ -35,9 +35,17 @@ func TestLedgerChainLinksEveryLine(t *testing.T) {
 	// The served line is the one an evidence pack quotes: it must carry the
 	// client, the path and the body digest, not just a session id.
 	served := entries[2]
-	if served.Type != "served" || served.IP != "127.0.0.1" || served.UA != "opencode/1" ||
+	if served.Type != "served" || served.IPHash != "h1" || served.UA != "opencode/1" ||
 		served.Path != "/api/materials" || served.BodySHA != "deadbeef" || served.Status != 200 || served.Records != 24 {
 		t.Fatalf("served line = %+v, want client identity and body digest", served)
+	}
+	// The ledger is append-only, so it must never hold a raw address: retention
+	// would have to rewrite a chained line, which is exactly what the chain
+	// exists to make impossible.
+	for _, e := range entries {
+		if e.IP != "" {
+			t.Fatalf("line %d carries a raw address (%q); the ledger keeps only the keyed hash", e.Line, e.IP)
+		}
 	}
 	if entries[0].Prev != "" {
 		t.Fatalf("first line has prev %q, want empty", entries[0].Prev)
@@ -61,9 +69,9 @@ func TestLedgerChainDetectsAnEditedLine(t *testing.T) {
 	}
 	// Change the address on the middle line, as someone covering their tracks
 	// would. The line's own hash changes, so the next line no longer links.
-	edited := replaceOnce(string(raw), `"ip":"127.0.0.1"`, `"ip":"10.0.0.9"`)
+	edited := replaceOnce(string(raw), `"ip_hash":"h1"`, `"ip_hash":"h2"`)
 	if edited == string(raw) {
-		t.Fatal("test setup: the address was not found in the ledger")
+		t.Fatal("test setup: the client hash was not found in the ledger")
 	}
 	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,9 @@
 package perimeter
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"sync"
 	"time"
@@ -24,6 +27,8 @@ type SessionRecord struct {
 	Level     int
 	UA        string
 	IP        string
+	IPHash    string
+	Records   int
 	Reason    string
 	Signals   []string
 }
@@ -61,6 +66,27 @@ func (g *Gateway) SetSink(s Sink) {
 	g.mu.Unlock()
 }
 
+// SetReputation installs the memory of clients already judged. Nil (or a
+// reputation whose age is zero) means what it always meant: a restart forgets.
+func (g *Gateway) SetReputation(r *Reputation) {
+	g.mu.Lock()
+	g.rep = r
+	g.mu.Unlock()
+}
+
+// hashIP is the keyed hash of an address that recognition uses once the raw
+// value is gone. Keyed, not plain, so it cannot be brute-forced back from the
+// whole IPv4 space, and truncated because 128 bits of it are plenty to
+// distinguish one client from another.
+func (g *Gateway) hashIP(ip string) string {
+	if g == nil || g.keyer == nil || ip == "" {
+		return ""
+	}
+	m := hmac.New(sha256.New, g.keyer.secret)
+	_, _ = m.Write([]byte("ip|" + ip))
+	return hex.EncodeToString(m.Sum(nil))[:32]
+}
+
 // sinkErrorLogger bounds the log noise from a broken sink: the first failure is
 // reported, then at most one every half minute.
 type sinkErrorLogger struct {
@@ -95,7 +121,7 @@ func (g *Gateway) attributionLocked(s *session, now time.Time) (SessionRecord, b
 	s.persistedAt = now
 	s.persistedLevel = s.Level
 	signals := append([]string(nil), s.Signals...)
-	return SessionRecord{
+	rec := SessionRecord{
 		ID:        s.ID,
 		FirstSeen: s.FirstSeen,
 		LastSeen:  s.LastSeen,
@@ -104,9 +130,29 @@ func (g *Gateway) attributionLocked(s *session, now time.Time) (SessionRecord, b
 		Level:     s.Level,
 		UA:        s.UA,
 		IP:        s.ip,
+		IPHash:    g.hashIP(s.ip),
+		Records:   len(s.records),
 		Reason:    s.Reason,
 		Signals:   signals,
-	}, true
+	}
+	// Memory and disk share the schedule: what is persisted is exactly what a
+	// restart will remember, so the two can never disagree about a client.
+	if g.rep != nil {
+		g.rep.Remember(ReputationEntry{
+			Session: rec.ID, IPHash: rec.IPHash, UA: rec.UA, Level: rec.Level,
+			Risk: rec.Risk, Records: rec.Records, Signals: rec.Signals, LastSeen: rec.LastSeen,
+		}, now)
+	}
+	return rec, true
+}
+
+// reputationFloor is what a new session starts at when we have met the client
+// before. The caller holds g.mu.
+func (g *Gateway) reputationFloor(id string, facts requestFacts, now time.Time) (int, string, []string) {
+	if g.rep == nil {
+		return 0, "", nil
+	}
+	return g.rep.Floor(id, g.hashIP(facts.ip), facts.ua, now)
 }
 
 // saveSession writes one snapshot. Errors are reported and swallowed: the

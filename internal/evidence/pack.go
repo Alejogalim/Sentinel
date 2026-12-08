@@ -86,16 +86,19 @@ type Item struct {
 
 // SessionEvidence is one client the suspect's marks point back to.
 type SessionEvidence struct {
-	Session   string                 `json:"session"`
-	Evidence  []string               `json:"evidence"`
-	FirstSeen string                 `json:"firstSeen,omitempty"` // earliest ledger line
-	IP        string                 `json:"ip,omitempty"`
-	UA        string                 `json:"ua,omitempty"`
-	Requests  int                    `json:"requests,omitempty"`
-	Level     int                    `json:"level,omitempty"`
-	Risk      float64                `json:"risk,omitempty"`
-	Signals   []string               `json:"signals,omitempty"`
-	Ledger    []tripwire.LedgerEntry `json:"ledger,omitempty"`
+	Session   string   `json:"session"`
+	Evidence  []string `json:"evidence"`
+	FirstSeen string   `json:"firstSeen,omitempty"` // earliest ledger line
+	IP        string   `json:"ip,omitempty"`
+	// IPHash survives the retention sweep; IP does not. A pack names the address
+	// while the policy keeps it, and the keyed hash after that.
+	IPHash   string                 `json:"ipHash,omitempty"`
+	UA       string                 `json:"ua,omitempty"`
+	Requests int                    `json:"requests,omitempty"`
+	Level    int                    `json:"level,omitempty"`
+	Risk     float64                `json:"risk,omitempty"`
+	Signals  []string               `json:"signals,omitempty"`
+	Ledger   []tripwire.LedgerEntry `json:"ledger,omitempty"`
 	// FromStore says whether the address and user agent were enriched by the
 	// durable store or read from the ledger alone. A reader is entitled to know
 	// which one the claim rests on.
@@ -324,7 +327,8 @@ func joinSessions(d tripwire.Decoded, entries []tripwire.LedgerEntry, fromStore 
 		lines := bySession[m.Session]
 		ev := SessionEvidence{Session: m.Session, Evidence: m.Evidence, FirstSeen: m.FirstSeen, Ledger: lines}
 		if len(lines) > 0 {
-			ev.IP = lines[0].IP
+			ev.IP = lines[0].IP // legacy lines only; new ones carry the hash
+			ev.IPHash = lines[0].IPHash
 			ev.UA = lines[0].UA
 			if ev.FirstSeen == "" {
 				ev.FirstSeen = lines[0].TS
@@ -334,6 +338,9 @@ func joinSessions(d tripwire.Decoded, entries []tripwire.LedgerEntry, fromStore 
 			ev.FromStore = true
 			if a.IP != "" {
 				ev.IP = a.IP
+			}
+			if a.IPHash != "" {
+				ev.IPHash = a.IPHash
 			}
 			if a.UA != "" {
 				ev.UA = a.UA
@@ -395,6 +402,9 @@ func summarize(m Manifest) string {
 		fmt.Fprintf(&b, "The suspect (%s) contains watermarks that were served to %d client session(s):\n\n", m.Suspect.Describe(), len(m.Sessions))
 		for _, s := range m.Sessions {
 			who := s.IP
+			if who == "" && s.IPHash != "" {
+				who = "address removed by retention; client hash " + s.IPHash
+			}
 			if who == "" {
 				who = "an address the ledger did not record"
 			}

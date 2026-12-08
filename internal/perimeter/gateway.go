@@ -133,6 +133,7 @@ type reqInfo struct {
 	level      int    // the session's level when the request was scored
 	id         string // session ID
 	ip         string // client address
+	ipHash     string // keyed hash of ip; what the ledger keeps
 	ua         string // the User-Agent as sent (empty means none)
 	path       string // normalized request path
 	asset      bool   // static asset by extension
@@ -273,7 +274,8 @@ type Gateway struct {
 
 	aiSem chan struct{} // caps concurrent AI reason calls
 
-	sink Sink // durable attribution, set by the command; nil disables it
+	sink Sink        // durable attribution, set by the command; nil disables it
+	rep  *Reputation // clients already judged; nil means every restart is fresh
 }
 
 // NewGateway builds a gateway. rec may be nil (no recording).
@@ -515,6 +517,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		level:      obs.level,
 		id:         id,
 		ip:         ip,
+		ipHash:     g.hashIP(ip),
 		ua:         r.UserAgent(),
 		path:       norm,
 		asset:      asset,
@@ -538,6 +541,16 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 		}
 		s = newSession(id, now)
 		g.sessions[id] = s
+		// A client we have judged before does not get a clean slate: the level it
+		// left at (decayed by silence, capped by how much we can recognise) is the
+		// level it starts at, and the reason says which match earned it.
+		if lvl, reason, sigs := g.reputationFloor(id, facts, now); lvl > 0 {
+			s.Level = lvl
+			s.Reason = reason
+			for _, sig := range sigs {
+				s.addSignal(sig)
+			}
+		}
 		// A cookie-less client is a fresh session every request, so per-session budgets can
 		// never see its volume; the address does. Over budget it starts at level 2, over
 		// twice the budget at level 3, where page/API requests are refused outright.
@@ -1432,7 +1445,7 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// The bytes this client actually received, once per distinct body. writeServed hashes
 	// what was served, so the pack can quote a digest rather than describe the response.
 	g.ledger.writeServed(ledgerMeta{
-		IP: info.ip, UA: info.ua, Path: info.path,
+		IPHash: info.ipHash, UA: info.ua, Path: info.path,
 		BodySHA: bodyDigest(body), Status: resp.StatusCode, Records: len(hashes),
 	}, info.id)
 	return nil

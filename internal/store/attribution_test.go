@@ -91,3 +91,83 @@ func TestSaveAttributionEventRejectsUnknownKinds(t *testing.T) {
 		t.Fatal("an unknown event kind was stored")
 	}
 }
+
+func TestRetentionSweepRemovesTheAddressAndKeepsTheHash(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	old := Attribution{
+		ID: "s_old", FirstSeen: now.Add(-40 * 24 * time.Hour), LastSeen: now.Add(-31 * 24 * time.Hour),
+		Requests: 12, Risk: 1, Level: 3, UA: "opencode/1", IP: "203.0.113.7", IPHash: "h1",
+	}
+	fresh := Attribution{
+		ID: "s_fresh", FirstSeen: now, LastSeen: now,
+		Requests: 1, Risk: 1, Level: 2, UA: "opencode/1", IP: "203.0.113.8", IPHash: "h2",
+	}
+	for _, a := range []Attribution{old, fresh} {
+		if err := st.SaveAttribution(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	n, err := st.RetentionSweep(ctx, now.Add(-30*24*time.Hour))
+	if err != nil {
+		t.Fatalf("RetentionSweep: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("swept %d rows, want 1", n)
+	}
+
+	rows, err := st.AttributionByID(ctx, []string{"s_old", "s_fresh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows["s_old"].IP != "" {
+		t.Fatalf("old address kept: %q", rows["s_old"].IP)
+	}
+	if rows["s_old"].IPHash != "h1" {
+		t.Fatalf("old hash lost: %q — recognition would stop working", rows["s_old"].IPHash)
+	}
+	if rows["s_old"].Level != 3 {
+		t.Fatalf("old level = %d, want the judgement kept", rows["s_old"].Level)
+	}
+	if rows["s_fresh"].IP != "203.0.113.8" {
+		t.Fatalf("recent address removed: %q", rows["s_fresh"].IP)
+	}
+}
+
+func TestClearAttributionUnflagsWithoutDeletingTheRow(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	rec := Attribution{
+		ID: "s_flag", FirstSeen: now, LastSeen: now, Requests: 5, Risk: 1, Level: 3,
+		UA: "opencode/1", IP: "203.0.113.7", IPHash: "h1", Signals: []string{"reputation"},
+	}
+	if err := st.SaveAttribution(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	n, err := st.ClearAttribution(ctx, "203.0.113.7", "")
+	if err != nil {
+		t.Fatalf("ClearAttribution: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("cleared %d rows, want 1", n)
+	}
+	got, err := st.AttributionByID(ctx, []string{"s_flag"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := got["s_flag"]
+	if a.Level != 0 || a.Risk != 0 || len(a.Signals) != 0 {
+		t.Fatalf("row still flagged: %+v", a)
+	}
+	if a.UA != "opencode/1" || a.IP != "203.0.113.7" {
+		t.Fatal("clearing removed the evidence, not just the judgement")
+	}
+
+	// Clearing by hash is the only way once retention has removed the address.
+	if _, err := st.ClearAttribution(ctx, "", "h1"); err != nil {
+		t.Fatalf("ClearAttribution by hash: %v", err)
+	}
+}

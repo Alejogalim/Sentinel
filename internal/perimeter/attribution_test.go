@@ -12,8 +12,11 @@ type recordingSink struct {
 	events   []EventRecord
 }
 
-func (s *recordingSink) SaveSession(r SessionRecord) error { s.sessions = append(s.sessions, r); return nil }
-func (s *recordingSink) SaveEvent(r EventRecord) error     { s.events = append(s.events, r); return nil }
+func (s *recordingSink) SaveSession(r SessionRecord) error {
+	s.sessions = append(s.sessions, r)
+	return nil
+}
+func (s *recordingSink) SaveEvent(r EventRecord) error { s.events = append(s.events, r); return nil }
 
 func TestObservePublishesAttributionToSink(t *testing.T) {
 	g := testGateway(t, testConfig("http://up.example"), nil)

@@ -15,8 +15,16 @@ import (
 // before Wails starts, so the same binary that shows the badge can prove it in a
 // terminal or a script.
 func runWitnessCLI(args []string) int {
+	if len(args) > 0 && args[0] == "evidence" {
+		return runWitnessEvidenceCLI(args[1:])
+	}
+	if len(args) > 0 && args[0] == "pack" {
+		return runWitnessPackCLI(args[1:])
+	}
 	if len(args) == 0 || args[0] != "verify" {
 		fmt.Fprintln(os.Stderr, "usage: sentinel-vantage witness verify <file> [--root DIR | --url URL]")
+		fmt.Fprintln(os.Stderr, "       sentinel-vantage witness pack <file.zip>")
+		fmt.Fprintln(os.Stderr, "       sentinel-vantage witness evidence --app <id|name> (--root DIR | --url URL | --text FILE)")
 		return 2
 	}
 	// Flags may come before or after the file: `flag` stops at the first

@@ -56,9 +56,30 @@ and says so in its own limitations list.
   with `Kind() == "file"` reported to the screen. `SENTINEL_VAULT_BACKEND=file`
   forces the file backend without changing any stored setting.
 
+## Recognition and retention (follow-on)
+
+The pack made facts durable; the gateway's *decisions* were still in RAM, so a
+restart handed every known copier a clean slate, and a random cookie secret
+re-keyed everyone. Both fixed:
+
+- **Stable secret.** `PERIMETER_SECRET`, else `~/.local/share/sentinel/perimeter.key`
+  (created 0600 on first run). Cookies now survive a restart.
+- **Reputation.** Sessions load from the store at startup with one level forgiven
+  per quiet day and a seven-day age. A new session starts at the remembered level:
+  same session → its level; same address **and** user agent → at least 2;
+  same address alone → exactly 1, because an office or carrier is not a copier.
+- **Retention.** Raw addresses are removed after 30 days; the keyed `ip_hash`
+  stays, so recognition and evidence still work. The ledger never holds an
+  address — only the hash — so retention never rewrites a chained line.
+- **Operator override.** `GET /api/perimeter/reputation` and
+  `POST /api/perimeter/allow {ip}` clear both memory and the durable row.
+
+Pass test: flag a client, restart Perimeter, return with no cookie and the same
+user agent — the session starts at level 2 with signal `reputation`.
+
 ## Open
 
 - Record coverage: CSV, XML, SSE and WebSocket bodies still carry no marks.
   Until then, a pack built from a CSV clone reports hits: 0 and says so.
-- Retention policy for raw addresses (currently kept in the session row).
+- The allowlist has no screen yet; the route and the store clear exist.
 - The Evidence pack UI has no automated test; the routes and the pack format do.

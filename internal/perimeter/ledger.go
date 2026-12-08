@@ -40,7 +40,11 @@ func DefaultTripwireLedger() string {
 // anonymous session id, which is what makes attribution a claim about a client
 // and not just about a cookie.
 type ledgerMeta struct {
+	// IP is only for lines written before retention existed. New lines carry
+	// IPHash: the ledger is append-only, so it must never contain an address that
+	// a 30-day policy would later have to rewrite.
 	IP      string
+	IPHash  string
 	UA      string
 	Path    string
 	BodySHA string
@@ -65,7 +69,8 @@ type ledgerLine struct {
 	Order   []string `json:"order,omitempty"`
 	Mark    string   `json:"mark,omitempty"`
 	Canary  string   `json:"canary,omitempty"`
-	IP      string   `json:"ip,omitempty"`
+	IP      string   `json:"ip,omitempty"` // legacy lines only; see ledgerMeta
+	IPHash  string   `json:"ip_hash,omitempty"`
 	UA      string   `json:"ua,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	Status  int      `json:"status,omitempty"`
@@ -108,7 +113,7 @@ func (l *markLedger) writeOrder(meta ledgerMeta, session, shape string, order []
 	}
 	l.writeOnce("order|"+session+"|"+shape, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "order", Shape: shape, Order: order,
-		IP: meta.IP, UA: meta.UA, Path: meta.Path,
+		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
 	})
 }
 
@@ -119,7 +124,7 @@ func (l *markLedger) writeMark(meta ledgerMeta, session, canary, mark string) {
 	}
 	l.writeOnce("mark|"+session+"|"+canary, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "mark", Mark: mark, Canary: canary,
-		IP: meta.IP, UA: meta.UA, Path: meta.Path,
+		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path,
 	})
 }
 
@@ -136,7 +141,7 @@ func (l *markLedger) writeServed(meta ledgerMeta, session string) {
 	}
 	l.writeOnce("served|"+session+"|"+meta.BodySHA, &ledgerLine{
 		TS: time.Now().UTC().Format(time.RFC3339Nano), Session: session, Type: "served",
-		IP: meta.IP, UA: meta.UA, Path: meta.Path, Status: meta.Status,
+		IPHash: meta.IPHash, UA: meta.UA, Path: meta.Path, Status: meta.Status,
 		BodySHA: meta.BodySHA, Records: meta.Records,
 	})
 }

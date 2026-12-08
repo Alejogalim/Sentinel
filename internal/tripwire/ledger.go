@@ -23,7 +23,8 @@ type LedgerEntry struct {
 	Order   []string `json:"order,omitempty"`
 	Mark    string   `json:"mark,omitempty"`
 	Canary  string   `json:"canary,omitempty"`
-	IP      string   `json:"ip,omitempty"`
+	IP      string   `json:"ip,omitempty"` // legacy lines: written before retention existed
+	IPHash  string   `json:"ip_hash,omitempty"`
 	UA      string   `json:"ua,omitempty"`
 	Path    string   `json:"path,omitempty"`
 	Status  int      `json:"status,omitempty"`

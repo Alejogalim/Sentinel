@@ -671,9 +671,18 @@ GET  /api/materials/export       -> 403 unless snt_vouch carries a valid token (
                                  # every other path passes untouched. Configured by vouch_pub.
 GET  /config                     -> config
 PUT  /config { thresholds?, ladder? } -> config
+GET  /reputation                 -> { remembered, entries:[ reputationEntry ] }
+POST /allow { ip? | ipHash?, hours? } -> { ipHash, until }  (400: neither given)
+//   Un-flags an address in memory. The core's POST /api/perimeter/allow also clears the
+//   durable rows, so a cleared address stays cleared after a restart.
+// reputationEntry = { session, ipHash, ua, level, risk, records, signals, lastSeen,
+//   decayed }  // level is what was recorded; decayed is what applies today
 // session = { id, first_seen, last_seen, requests, records, risk, level, reason, latency_ms, ua,
 //             history, features,
-//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"|"coverage"] }
+//             signals:["budget"|"ip_budget"|"cookieless_flood"|"automation"|"webdriver"|"no_js"|"decoy"|"shield:<rule>"|"vouch_quota"|"coverage"|"reputation"] }
+// "reputation" = this client was judged before; a new session starts at the decayed level
+//   instead of 0. Same session keeps its level; same address AND user agent is at least 2;
+//   same address alone is exactly 1; silence forgives one level per decay_hours.
 // records = distinct data records received (canonical JSON hashes); "budget" = session record
 //           budget crossed, "ip_budget" = the address's daily record budget is spent,
 //           "coverage" = a heavy reader's page was withheld by the rolling-hour coverage budget
@@ -728,6 +737,19 @@ budget:
   coverage_per_hour: 0           # 0 = off. Records all heavy readers together may receive per rolling
                                  #   hour; past it a heavy reader's page with a new record is withheld ("coverage")
 
+# Recognition and retention. The cookie secret is PERIMETER_SECRET when set, else the contents
+# of ~/.local/share/sentinel/perimeter.key (created 0600 on first run; PERIMETER_SECRET_FILE
+# overrides the path). Without a stable secret every restart re-keys every visitor.
+retention:
+  days: 30                       # raw client address lifetime in the session store; 0 = forever
+                                 # PERIMETER_RETENTION_DAYS overrides. The keyed hash (ip_hash)
+                                 # stays, so recognition survives the address going away.
+reputation:
+  max_age_hours: 168             # how long a judged client is remembered (PERIMETER_REPUTATION_HOURS)
+  decay_hours: 24                # one level forgiven per this much quiet time
+# Session rows persist to the shared store (migration 0023), keyed by ip_hash: the ledger keeps
+# only the hash, never the address, so retention never rewrites a chained line.
+
 # Tripwire's watermark ledger. Every session's JSON record key order (record objects of >= 6
 # keys only), and every decoy row's 8-character [A-Z2-7] mark, is appended to this JSONL file
 # once per session; `tripwire decode` reads it to tie pasted text, a HAR or a folder back to the
@@ -776,3 +798,41 @@ tripwire:
   "decoys": [{ "route": "/api/_v7/ledger-alias", "kind": "endpoint|page|row", "body": "...", "canary": "resolveTenantLedgerAliasV7" }],
   "signature": "ed25519 base64" }
 ```
+
+```jsonc
+// Evidence pack — "who copied us" (m6). Additive: no older route changes shape.
+// Built from Tripwire's marks, Perimeter's ledger and a Witness bundle, then
+// signed, so the zip verifies on a machine that has never run Sentinel.
+POST /api/witness/evidence { appId, suspect:{ root? | url? | text? }, bundleId? }
+                             -> { id, manifest, verify, warnings? } (201; exactly one suspect field)
+GET  /api/witness/evidence/list?appId= -> [ { id, file, app, appId, created, sessions, hits, chainOk, signed } ]
+GET  /api/witness/evidence?id=         -> application/zip (404 unknown or a path in the id)
+POST /api/witness/evidence/verify { id } -> { ok, items, chain, sig, version, app, created, sessions, problems? }
+// manifest = { v, created, app:{id,name,kind,url,root}, suspect, canaries[],
+//   decoded:{hits[],sessions[],candidates[],skipped?},
+//   sessions:[{ session, evidence[], firstSeen?, ip?, ua?, requests?, level?, risk?,
+//               signals?, ledger?, fromStore }],
+//   chain:{ lines, chained, legacy, ok, firstHash, lastHash, problems? },
+//   witness?:{ digest, created, tsa, rekor },
+//   items:[{ name, kind, sha256 }], signer:{ algorithm:"ed25519", publicKey, signature },
+//   digest, warnings?, limitations[], summary }
+// A session is named only when a mark or a key order in the suspect's own bytes
+// ties it to that session; candidates are included but marked as candidates.
+// `fromStore` says whether the address came from the durable session row or from
+// the ledger line alone. An address is a network, not a person: the pack's
+// limitations say so, and no field claims more. Packs live in
+// ~/.local/share/sentinel/evidence (SENTINEL_EVIDENCE overrides), mode 0600.
+//
+// Ledger lines gained fields — ip_hash (the address itself is never written, so
+// retention never has to rewrite a chained line), ua, path, status, body_sha, records, prev,
+// and a "served" line type recording one data response's final bytes. `prev` is
+// the SHA-256 of the previous line, so an edited or removed line breaks the
+// chain; older lines without it are reported as "legacy", never as intact.
+// Perimeter now persists sessions and decoy/canary events to the shared store
+// (migration 0022); the live map is still the only thing used to score.
+//
+// CLI: sentinel-vantage witness evidence --app <id|name> (--root DIR | --url URL | --text FILE)
+//        [--out pack.zip] [--json]
+//      sentinel-vantage witness pack <file.zip>     verify a pack with no store and no network
+```
+
