@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -80,15 +81,48 @@ func runBuildSteps(ctx context.Context, dir string, steps [][]string, env []stri
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = dir
 		cmd.Env = env
+		tail := &tailWriter{max: 1200}
+		cmd.Stdout, cmd.Stderr = tail, tail
 		groupCmd(cmd)
 		err := cmd.Run()
 		reapGroup(cmd)
 		if err != nil {
-			return fmt.Errorf("%s: %w", strings.Join(argv, " "), err)
+			msg := fmt.Sprintf("%s: %v", stepLabel(argv), err)
+			if out := strings.TrimSpace(tail.String()); out != "" {
+				msg += "\n" + out
+			}
+			return errors.New(msg)
 		}
 	}
 	return nil
 }
+
+// stepLabel names a build step without the sandbox prefix that wraps it.
+func stepLabel(argv []string) string {
+	if filepath.Base(argv[0]) == "bwrap" {
+		if i := slices.Index(argv, "--"); i >= 0 && i+1 < len(argv) {
+			argv = argv[i+1:]
+		}
+	}
+	return strings.Join(argv, " ")
+}
+
+// tailWriter keeps the last max bytes written: the end of a build log is where
+// the error is.
+type tailWriter struct {
+	max int
+	buf []byte
+}
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailWriter) String() string { return string(t.buf) }
 
 // VerifyBuild builds a throwaway copy of the project and searches its output
 // for opts.Atoms. The project itself is never built in place, and node_modules is
@@ -123,7 +157,7 @@ func VerifyBuild(ctx context.Context, root string, opts BuildOptions) (BuildScan
 		}
 	}
 	if nodeModules != "" {
-		if err := os.Symlink(nodeModules, filepath.Join(tree, "node_modules")); err != nil {
+		if err := linkNodeModules(nodeModules, filepath.Join(tree, "node_modules")); err != nil {
 			return BuildScan{}, fmt.Errorf("dragnet: link node_modules: %w", err)
 		}
 	}
@@ -175,17 +209,52 @@ func sandboxPrefix(work, tree, nodeModules string) []string {
 		"--tmpfs", "/home", "--tmpfs", "/root", "--bind", work, work}
 	// The toolchain and node_modules may live under /home: bind them back read-only
 	// at their own paths, after the tmpfs that hides /home.
-	mounts := append([]string{nodeModules}, filepath.SplitList(os.Getenv("PATH"))...)
-	for _, dir := range mounts {
-		if dir == "" || !(strings.HasPrefix(dir, "/home/") || strings.HasPrefix(dir, "/root/")) {
-			continue
-		}
-		if _, err := os.Stat(dir); err != nil {
-			continue
-		}
+	for _, dir := range sandboxMounts(os.Getenv("PATH"), nodeModules) {
 		args = append(args, "--ro-bind", dir, dir)
 	}
 	return append(args, "--chdir", tree, "--")
+}
+
+// sandboxMounts lists the folders under /home or /root that the build needs to
+// see: node_modules, each PATH folder, and the runtime that PATH folder belongs
+// to (node's npx is a symlink into ../lib, so the bin folder alone is not enough).
+// A parent that is a home or a shared tree (~/.local, ~/.cache) is never bound:
+// it would hand the build every credential kept there.
+func sandboxMounts(path, nodeModules string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(dir string) {
+		if dir == "" || seen[dir] || !(strings.HasPrefix(dir, "/home/") || strings.HasPrefix(dir, "/root/")) {
+			return
+		}
+		if _, err := os.Stat(dir); err != nil {
+			return
+		}
+		seen[dir] = true
+		out = append(out, dir)
+	}
+	add(nodeModules)
+	for _, dir := range filepath.SplitList(path) {
+		add(dir)
+		parent := filepath.Dir(dir)
+		if filepath.Base(dir) == "bin" && !sharedHomeTree(parent) {
+			add(parent)
+		}
+	}
+	return out
+}
+
+// sharedHomeTree reports a folder that holds many programs' data: a home itself,
+// or a dot folder directly under it.
+func sharedHomeTree(dir string) bool {
+	parts := strings.Split(strings.Trim(dir, "/"), "/")
+	switch {
+	case len(parts) <= 2: // /home/<user>, /root/<x>
+		return true
+	case strings.HasPrefix(parts[len(parts)-1], ".") && len(parts) <= 3:
+		return true
+	}
+	return false
 }
 
 // wrapSteps puts prefix in front of every build step.
@@ -350,4 +419,27 @@ func scanBuildOutput(tree string, atoms []Atom) (BuildScan, error) {
 		}
 	}
 	return scan, nil
+}
+
+// linkNodeModules makes dst a real folder holding one symlink per entry of src.
+// Tools write into node_modules while they build (Vite's .vite-temp, caches), and
+// the project's own node_modules must stay untouched and read-only: the entries
+// resolve to it, the writes land in dst.
+func linkNodeModules(src, dst string) error {
+	if err := os.Mkdir(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".vite") || e.Name() == ".cache" {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }

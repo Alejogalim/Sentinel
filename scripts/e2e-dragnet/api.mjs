@@ -114,7 +114,7 @@ async function main() {
     eq('studyforge: 5 automatic', 5, sfRep?.findings?.filter((f) => f.autofix).length)
     eq('studyforge: category counts', { debug_artifact: 3, logic_in_client: 1, prompt_leak: 1, secret: 1, sourcemap: 1 }, countBy(sfRep.findings, 'category'))
     check('studyforge: secret in src/config.ts', hasFinding(sfRep, 'src/config.ts', 'secret'), fileSummary(sfRep, 'src/config.ts'))
-    check('studyforge: logic_in_client in src/lib/db.ts', hasFinding(sfRep, 'src/lib/db.ts', 'logic_in_client'), fileSummary(sfRep, 'src/lib/db.ts'))
+    check('studyforge: logic_in_client in src/lib/scheduler.ts, not in the localStorage layer', hasFinding(sfRep, 'src/lib/scheduler.ts', 'logic_in_client') && !hasFinding(sfRep, 'src/lib/db.ts', 'logic_in_client'), fileSummary(sfRep, 'src/lib/scheduler.ts'))
     check('studyforge: prompt_leak in src/lib/prompts.ts', hasFinding(sfRep, 'src/lib/prompts.ts', 'prompt_leak'), fileSummary(sfRep, 'src/lib/prompts.ts'))
     check('studyforge: sourcemap in vite.config.ts', hasFinding(sfRep, 'vite.config.ts', 'sourcemap'), fileSummary(sfRep, 'vite.config.ts'))
     const stored = await report(A.s)
@@ -386,7 +386,8 @@ async function main() {
     await step('apply-all on studyforge', async () => {
       const pre = await call('list_findings', { appId: A.s, source: 'dragnet' })
       const rows = pre.value?.findings ?? []
-      const auto = rows.filter((r) => r.autofix)
+      // MCP also lists a logic finding's move_to_server as an automatic fix, but apply-all only runs the fixes the report flags Autofix: a logic move is finished by an agent.
+      const auto = rows.filter((r) => r.autofix && r.category !== 'logic_in_client')
       eq('before apply-all: 5 automatic rows', 5, auto.length)
 
       const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s, branch: false })
@@ -409,7 +410,8 @@ async function main() {
 
       for (const row of auto) {
         const v = await call('verify_fix', { appId: A.s, itemId: row.key })
-        const want = row.key === verifiedKey ? 'closed_pending_rotation' : 'not_found'
+        // A finding the apply-all rescan already dropped was still a finding: it verifies (source only), it is not unknown.
+        const want = row.key === verifiedKey ? 'closed_pending_rotation' : 'closed_source_only'
         eq(`verify_fix ${row.category} after apply-all -> ${want}`, want, v.ok ? v.value?.verdict : v.code)
       }
       const listed = await mcp.request('tools/list', {})

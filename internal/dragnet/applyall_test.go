@@ -188,3 +188,22 @@ func TestPlanAllAutofixListsBlockedFixesWithoutWriting(t *testing.T) {
 		t.Errorf("plan created branches: %s", branches)
 	}
 }
+
+// "Fix N automatically" counts the findings flagged Autofix, so it applies exactly
+// those: a logic finding's move_to_server fix is a two-step move that an agent or a
+// person finishes, and must not be written from apply-all.
+func TestApplyAllAutofixNeverMovesLogic(t *testing.T) {
+	root := copyDemoTree(t, filepath.Join("..", "..", "demo", "studyforge"))
+	out, err := ApplyAllAutofix(root, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Applied) == 0 {
+		t.Fatal("apply-all applied nothing on StudyForge")
+	}
+	for _, a := range out.Applied {
+		if strings.HasSuffix(a.Title, "/api/logic/scheduler") || strings.Contains(a.Title, "Move ") {
+			t.Errorf("apply-all wrote a logic move: %+v", a)
+		}
+	}
+}

@@ -460,8 +460,11 @@ func logicFindings(text string, loc func(line int) Location) []Finding {
 // computesWith reports whether a line of text that holds a word from groups
 // computes with it. Each line is read with comments and literal contents
 // removed, so prose and strings never count, and the word must sit in that
-// code. One pass over the text, run only once the groups have matched.
+// code. A number assigned to a field that repeats across records (ease: 2.36 in
+// seed cards) is data, not a rule, and does not count. Two passes over the text,
+// run only once the groups have matched.
 func computesWith(text string, groups []logicGroup) bool {
+	fields := recordFieldCounts(text)
 	var sc codeScanner
 	var code []byte
 	for start := 0; start <= len(text); {
@@ -471,13 +474,48 @@ func computesWith(text string, groups []logicGroup) bool {
 		} else {
 			end += start
 		}
-		code = sc.strip(code[:0], text[start:end])
-		if hasGroupWord(code, groups) && computes(code) {
+		line := text[start:end]
+		code = sc.strip(code[:0], line)
+		if hasGroupWord(code, groups) && computes(code) && !isRecordField(line, fields) {
 			return true
 		}
 		start = end + 1
 	}
 	return false
+}
+
+// recordFieldRe is a line that only assigns a number to a field: `ease: 2.36,`.
+var recordFieldRe = regexp.MustCompile(`^\s*([\w$]+)\s*:\s*-?\d+(?:\.\d+)?\s*,?\s*(?://.*)?$`)
+
+// recordFieldCounts counts, per field name, the lines that only assign it a
+// number. A name that does so on three or more lines is a record field.
+func recordFieldCounts(text string) map[string]int {
+	var counts map[string]int
+	for start := 0; start < len(text); {
+		end := strings.IndexByte(text[start:], '\n')
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += start
+		}
+		if m := recordFieldRe.FindStringSubmatch(text[start:end]); m != nil {
+			if counts == nil {
+				counts = map[string]int{}
+			}
+			counts[m[1]]++
+		}
+		start = end + 1
+	}
+	return counts
+}
+
+// isRecordField reports a field-only line whose name repeats as a record field.
+func isRecordField(line string, counts map[string]int) bool {
+	if len(counts) == 0 {
+		return false
+	}
+	m := recordFieldRe.FindStringSubmatch(line)
+	return m != nil && counts[m[1]] >= 3
 }
 
 // Markers of computation, matched on code with comments and literals removed.

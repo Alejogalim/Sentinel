@@ -448,6 +448,15 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 			}
 			_, known = dismissed[fp]
 		}
+		// A finding an earlier scan reported and a later one no longer does (an earlier
+		// verify rescanned the folder after its fix) was still a finding.
+		if !known && strings.HasPrefix(itemID, "D-") {
+			seen, err := e.st.SeenFinding(ctx, app.ID, fp)
+			if err != nil {
+				return "", "", err
+			}
+			known = seen
+		}
 	}
 	if !known {
 		return "", "", &mcp.ToolError{Code: "not_found", Message: "no finding or applied fix has that item id on this app"}
