@@ -1,0 +1,32 @@
+{
+  "v": 2,
+  "kind": "go",
+  "target": "sentinel-perimeter",
+  "variant": "plain",
+  "n": 1,
+  "started": "2026-12-06T22:41:19.783771756Z",
+  "finished": "2026-12-06T22:41:21.233727642Z",
+  "tool": {
+    "name": "go build",
+    "version": "go1.27.4",
+    "args": [
+      "build",
+      "-trimpath",
+      "-ldflags=-s -w",
+      "-o",
+      "<out>",
+      "--",
+      "./cmd/sentinel-perimeter"
+    ]
+  },
+  "go": {
+    "sizeBytes": 12062983,
+    "symbols": 0,
+    "sourceNames": 573,
+    "namesRecovered": 196,
+    "sourceStrings": 1420,
+    "stringsRecovered": 434,
+    "baselineExcluded": 179,
+    "buildSeconds": 0.226708924
+  }
+}
