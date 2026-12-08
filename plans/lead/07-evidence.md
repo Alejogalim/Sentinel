@@ -101,6 +101,22 @@ the same client came back at level 0.
   catching agents that stay under the budgets; daily rotation is available later
   if file size ever matters.
 
+## Planting survivability (this branch)
+
+The planted module used to announce itself (`tripwire_decoys.go`, "Sentinel
+Tripwire decoy helpers"), so one cleanup pass deleted every mark. Now:
+
+- generated files are app-named (`<slug>_telemetry.go`, `<slug>-telemetry.ts`)
+  with neutral comments and identifiers; a test fails if "Sentinel", "decoy" or
+  "canary" appears in the planted TypeScript;
+- the import is inserted after a `"use client"`/`"use server"` prologue;
+- entry detection accepts `.js`/`.jsx` and `index.*`, not only `main.tsx|ts`;
+- the Go patch uses the app's own mux variable and accepts `return m, nil` or a
+  wrapper, instead of hardcoding `mux`.
+
+Not yet done: verifying the patch by building a temp copy (tsc/go build), which
+is the remaining step before this can claim "it compiles".
+
 ## Open
 
 - Record coverage: CSV, XML, SSE and WebSocket bodies still carry no marks.
