@@ -11,6 +11,7 @@ import { categoryLabel, shortLocation } from '../lib/findings'
 import { cn } from '../lib/utils'
 import { Button } from './ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from './ui/dialog'
+import { Select } from './ui/select'
 
 const STORAGE_KEY = 'sentinel.agentChoice'
 /** Same rule the core applies: a model name the core would reject is caught here first. */
@@ -231,19 +232,18 @@ export function AgentFixDialog({
             <label htmlFor="agent-fix-agent" className={labelClass}>
               Agent
             </label>
-            <select
+            <Select
               id="agent-fix-agent"
+              aria-label="Agent"
               value={agent}
-              onChange={(e) => pickAgent(e.target.value)}
+              onChange={pickAgent}
               disabled={!info || busy !== null || launched !== null}
-              className={inputClass}
-            >
-              {info?.agents.map((a) => (
-                <option key={a.id} value={a.id} disabled={!a.installed}>
-                  {a.installed ? a.name : `${a.name} (not installed)`}
-                </option>
-              ))}
-            </select>
+              options={(info?.agents ?? []).map((a) => ({
+                value: a.id,
+                label: a.installed ? a.name : `${a.name} (not installed)`,
+                disabled: !a.installed,
+              }))}
+            />
           </div>
 
           <div>

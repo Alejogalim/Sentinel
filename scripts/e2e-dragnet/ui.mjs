@@ -95,9 +95,14 @@ async function goScreen(name) {
   }
 }
 
+async function chooseOption(combo, optionName) {
+  if ((await combo.getAttribute('aria-expanded')) !== 'true') await combo.click()
+  await page.getByRole('option', { name: optionName }).click()
+}
+
 async function pickApp(name) {
   await goScreen('Dragnet')
-  await page.getByRole('combobox', { name: /^App/ }).selectOption(String(ids[name]))
+  await chooseOption(page.getByRole('combobox', { name: /^App/ }), new RegExp('^' + name + '\\b'))
 }
 
 async function openAddDialog() {
@@ -231,8 +236,56 @@ await step('2. Apps: scan StudyForge from its card, tiles filter, Review opens D
   const review = sf.getByRole('button', { name: /^Review \d+$/ })
   check('StudyForge card has a "Review N" button', (await review.count()) > 0)
   await review.click()
-  const sel = await page.getByRole('combobox', { name: /^App/ }).inputValue()
-  eq('Review opens Dragnet with StudyForge selected', String(ids.StudyForge), sel)
+  const combo = page.getByRole('combobox', { name: /^App/ })
+  check('Review opens Dragnet with StudyForge selected', (await combo.innerText()).includes('StudyForge'), await combo.innerText())
+})
+
+// ---------------------------------------------------------------- 2b. App picker: readable trigger, listbox, keyboard, Escape
+const luminance = (rgb) => {
+  const [r, g, b] = rgb.match(/[\d.]+/g).slice(0, 3).map((v) => {
+    const c = Number(v) / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+await step('2b. App picker: readable trigger, listbox, keyboard, Escape', async () => {
+  await goScreen('Dragnet')
+  const combo = page.getByRole('combobox', { name: /^App/ })
+  check('app picker trigger is visible', await visible(combo))
+  const style = await combo.evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { bg: s.backgroundColor, fg: s.color }
+  })
+  check('app picker trigger has a dark background', luminance(style.bg) < 0.25, style.bg)
+  check('app picker trigger has light text', luminance(style.fg) > 0.6, style.fg)
+
+  const apps = (await api('GET', '/api/apps')).json ?? []
+  await combo.click()
+  const listbox = page.getByRole('listbox')
+  check('listbox opens on click', await visible(listbox))
+  const optionLocs = page.getByRole('option')
+  const labels = await optionLocs.allInnerTexts()
+  eq('listbox lists every app', apps.length, labels.length)
+  check('every app name is an option', apps.every((a) => labels.some((t) => t.startsWith(a.name))), labels.join(' | '))
+
+  const currentName = (await combo.innerText()).split('·')[0].trim()
+  const cur = labels.findIndex((t) => t.startsWith(currentName))
+  const goDown = cur < labels.length - 1
+  const target = goDown ? cur + 1 : cur - 1
+  await page.keyboard.press(goDown ? 'ArrowDown' : 'ArrowUp')
+  eq('arrow key moves the active option', await optionLocs.nth(target).getAttribute('id'), await combo.getAttribute('aria-activedescendant'))
+  const targetName = apps.map((a) => a.name).find((n) => labels[target].startsWith(n))
+  await page.keyboard.press('Enter')
+  check('Enter chooses the active option', await until(async () => (await combo.innerText()).includes(targetName)))
+  check('listbox closes after choosing', await until(async () => !(await visible(listbox))))
+
+  await combo.click()
+  await listbox.waitFor({ state: 'visible' })
+  await shot('app-picker-open')
+  await page.keyboard.press('Escape')
+  check('Escape closes the listbox', await until(async () => !(await visible(listbox))))
+  eq('trigger reports closed after Escape', 'false', await combo.getAttribute('aria-expanded'))
+  check('focus returns to the trigger after Escape', await combo.evaluate((el) => el === document.activeElement))
 })
 
 // ---------------------------------------------------------------- 3. Dragnet: never state, key scan, rows, filter
@@ -429,7 +482,7 @@ await step('7. Agent hand-off: picker, launch, screen updates by itself, Check n
   await page.getByRole('button', { name: /^Fix (\d+|the other \d+) with agent/ }).first().click()
   const dlg = page.getByRole('dialog', { name: 'Agent and model' })
   check('agent picker opens on first use', await visible(dlg))
-  await dlg.getByLabel('Agent', { exact: true }).selectOption('claude')
+  await chooseOption(dlg.getByRole('combobox', { name: 'Agent', exact: true }), /^Claude Code/)
   await dlg.getByLabel('Model (optional)').fill('haiku')
   // The agent works in the background: start watching for its toast and hero change before launching.
   const toastP = seeText(/Your agent marked 1 finding as not an issue/, TOAST_MS)
@@ -463,8 +516,9 @@ await step('8. Per-finding "Fix with agent" dialog: preselect, Copy report, Canc
   await page.getByRole('menu').getByRole('menuitem', { name: /Fix with agent/ }).click()
   const dlg = page.getByRole('dialog')
   await dlg.waitFor({ state: 'visible' })
-  await until(async () => (await dlg.locator('#agent-fix-agent').inputValue()) !== '')
-  eq('agent preselected from the remembered choice', 'claude', await dlg.locator('#agent-fix-agent').inputValue())
+  const agentTrigger = dlg.locator('#agent-fix-agent')
+  await until(async () => (await agentTrigger.innerText()).includes('Claude Code'))
+  check('agent preselected from the remembered choice', (await agentTrigger.innerText()).includes('Claude Code'), await agentTrigger.innerText())
   eq('model preselected from the remembered choice', 'haiku', await dlg.locator('#agent-fix-model').inputValue())
   check('folder field is the StudyForge folder', (await dlg.locator('#agent-fix-folder').inputValue()).includes('studyforge'))
 
@@ -556,9 +610,11 @@ await step('10. Remove Leaky: cancel keeps it, confirm removes it', async () => 
 
   await goScreen('Dragnet')
   const sel = page.getByRole('combobox', { name: /^App/ })
-  const opts = await sel.locator('option').allInnerTexts()
+  await sel.click()
+  const opts = await page.getByRole('option').allInnerTexts()
   check('Dragnet no longer lists Leaky', !opts.some((o) => o.includes('Leaky')), opts.join(' | '))
-  check('Dragnet selection is not the removed app', (await sel.inputValue()) !== String(ids.Leaky))
+  await page.keyboard.press('Escape')
+  check('Dragnet selection is not the removed app', !(await sel.innerText()).includes('Leaky'))
 })
 
 // ---------------------------------------------------------------- 11. Final: errors and requests

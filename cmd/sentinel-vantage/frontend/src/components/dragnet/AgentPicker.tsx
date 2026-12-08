@@ -2,6 +2,7 @@ import { useId, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type { AgentInfo, AgentsResponse } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
+import { Select } from '../ui/select'
 import type { AgentChoice } from './NextStep'
 
 /** Same rule the core applies: a model name the core would reject is caught here first. */
@@ -69,19 +70,18 @@ export function AgentPicker({ agents, choice, canLaunch, onUse, onSave, onEscape
           <label htmlFor={`${listId}-agent`} className={labelClass}>
             Agent
           </label>
-          <select
+          <Select
             id={`${listId}-agent`}
+            aria-label="Agent"
             value={agent}
-            onChange={(e) => pickAgent(e.target.value)}
+            onChange={pickAgent}
+            options={agents.agents.map((a) => ({
+              value: a.id,
+              label: a.installed ? a.name : `${a.name} (not installed)`,
+              disabled: !a.installed,
+            }))}
             autoFocus
-            className={inputClass}
-          >
-            {agents.agents.map((a) => (
-              <option key={a.id} value={a.id} disabled={!a.installed}>
-                {a.installed ? a.name : `${a.name} (not installed)`}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <div>

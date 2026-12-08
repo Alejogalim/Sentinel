@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
+import { Select } from '../components/ui/select'
 import type { AIProviderKind, AISettingsUpdate, Settings as SettingsBody } from '../lib/api'
 import { copyText } from '../lib/clipboard'
 import type { CoreStatus } from '../lib/useCore'
@@ -581,23 +582,20 @@ function AIForm({
               <label htmlFor="ai-ollama-model" className="mb-1.5 block text-[12px] font-medium text-ash">
                 Model
               </label>
-              <select
+              <Select
                 id="ai-ollama-model"
+                aria-label="Model"
                 value={form.model}
-                onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+                onChange={(model) => setForm((f) => ({ ...f, model }))}
                 disabled={models.length === 0}
-                className={cn(inputClass, 'disabled:opacity-60')}
-              >
-                {models.length === 0 && <option value="">No models detected</option>}
-                {models.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-                {form.model && !models.includes(form.model) && (
-                  <option value={form.model}>{form.model} (not detected)</option>
-                )}
-              </select>
+                options={[
+                  ...(models.length === 0 ? [{ value: '', label: 'No models detected' }] : []),
+                  ...models.map((m) => ({ value: m, label: m })),
+                  ...(form.model && !models.includes(form.model)
+                    ? [{ value: form.model, label: `${form.model} (not detected)` }]
+                    : []),
+                ]}
+              />
             </div>
 
             <p className="mt-3 flex items-center gap-2 text-[12px] text-verdigris">
