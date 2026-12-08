@@ -2128,11 +2128,23 @@ func markDecoyBody(body, canary, mark string) string {
 // agent reads for permission, and records it in the ledger. The line is truthful:
 // it is a reference number that maps to this visit, and the owner can look it up.
 func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
+	// Prefer a name-shaped canary for a human-readable reference line: an
+	// endpoint route ("/api/_v8/...") or a SKU reads like a path or a product
+	// code, not like the reference number a person would quote.
 	canary := ""
 	for _, d := range g.bundle.Decoys {
-		if d.Canary != "" {
-			canary = d.Canary
-			break
+		if d.Canary == "" || strings.HasPrefix(d.Canary, "/") || strings.HasPrefix(d.Canary, "SKU ") {
+			continue
+		}
+		canary = d.Canary
+		break
+	}
+	if canary == "" {
+		for _, d := range g.bundle.Decoys {
+			if d.Canary != "" {
+				canary = d.Canary
+				break
+			}
 		}
 	}
 	mark := g.sessionMark(id)

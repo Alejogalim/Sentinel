@@ -209,7 +209,9 @@ DELETE /api/license                      -> same, Free
 // Gated: POST /api/lineup/run (lineup), POST /api/nightscope/run (nightscope) → 402 { error,
 // feature, plan } without an unlocking licence; the CLIs exit 3.
 // Nucleus POST /license needs `Authorization: Bearer $NUCLEUS_ADMIN_TOKEN` (503 when unset).
-// app = { id, name, kind:"web|desktop", root?, url?, created }
+// app = { id, name, kind:"web|desktop", root?, url?, license?, contact?, created }
+//   license and contact are what Maze's honest files tell agents: the terms of use
+//   and who to ask for permission. Empty falls back to a labelled placeholder.
 // canary = { value, kind:"function|field|endpoint|sku", where, created }
 //   value is shaped like the app's own naming (a function name, a field, a route, a SKU code); where is the
 //   file or route the patch plants it in. Canaries live only in SQLite, never in a committed file.

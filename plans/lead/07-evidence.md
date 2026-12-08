@@ -85,6 +85,22 @@ afterwards, brand-new cookie, no flood counter → **level 3**, signal
 `POST /api/perimeter/allow {ip}` answered `cleared: 243` (memory and store) and
 the same client came back at level 0.
 
+## Maze/Tripwire follow-on (this branch)
+
+- A decoy **route** used to serve a static body: the pack could prove copying but
+  never name the client. Bodies are now stamped `<canary>-<mark>` per session and
+  ledgered with the client hash, UA and path. Verified live: a harvested
+  `/pricing-spec` decoded to session `s_6f8849…`, `127.0.0.1`, `live-check/1`.
+- `AGENTS.md` and `llms.txt` carry a per-session reference line (a plain,
+  truthful support reference), so reading the terms is attributable.
+- Apps gained `license` and `contact`; Maze writes them plus the app's real URL
+  into the honest files instead of `example.com` placeholders.
+- `DiscoverBundle` no longer falls back to another app's bundle; a mismatch gets
+  honest-only. `make dev` passes `PERIMETER_APP=Tradequote`.
+- Decision: the watermark ledger keeps every line (no deletion). Required for
+  catching agents that stay under the budgets; daily rotation is available later
+  if file size ever matters.
+
 ## Open
 
 - Record coverage: CSV, XML, SSE and WebSocket bodies still carry no marks.
