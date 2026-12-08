@@ -289,3 +289,21 @@ func (s *Store) PendingRotations(ctx context.Context, appID int64) ([]SecretRota
 	}
 	return out, nil
 }
+
+// SeenFinding says whether an earlier scan of the app reported a finding with this
+// fingerprint. A finding a later scan no longer reports (because it was fixed, or
+// because an earlier verify rescanned) is still one that existed, so verifying it
+// answers with a verdict instead of not_found.
+func (s *Store) SeenFinding(ctx context.Context, appID int64, fingerprint string) (bool, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx,
+		`SELECT 1 FROM dragnet_atom_baseline_fp WHERE app_id = ? AND fingerprint = ?`,
+		appID, fingerprint).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: read seen finding: %w", err)
+	}
+	return true, nil
+}

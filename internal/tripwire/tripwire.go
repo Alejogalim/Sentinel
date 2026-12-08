@@ -11,28 +11,23 @@ import (
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
-// Canary is one mark planted for a deployment: a value shaped like the app's
-// own naming, where the patch (or Perimeter) puts it, and when it was made.
-type Canary struct {
-	Value   string    `json:"value"`
-	Kind    string    `json:"kind"`  // function | field | endpoint | sku
-	Where   string    `json:"where"` // suggested file or route
-	Created time.Time `json:"created"`
-}
-
-// Generate makes n canaries for app. The names read like the app's own code:
-// when app.Root holds a folder, the identifiers, route paths and SKU prefixes
-// come from that source, otherwise from the app's name. Values are ASCII and
-// include a version-like suffix and a random part, so they are unique-looking
-// enough that finding one in a clone is evidence rather than coincidence.
+// Canary is one mark for a deployment: a value shaped like the app's own text,
+// data or code, where it goes, and how it got there.
 //
-// Generate is pure: it neither reads the store nor writes the app. Callers
-// persist the result (the core's generate route replaces the stored set).
-func Generate(app store.App, n int) []Canary {
-	if n <= 0 {
-		return []Canary{}
-	}
-	return generateFrom(inspectApp(app), n, time.Now())
+// Where is the bare file the patch edits (or the wire, for an app with no
+// source); Placement is the sentence a person reads, naming the file and the
+// spot inside it. Origin records whether a model proposed the mark ("ai") or a
+// template made it ("template"), and Status is what the last Check found:
+// "new", "in_source", "shipped", "live" or "missing".
+type Canary struct {
+	Value     string     `json:"value"`
+	Kind      string     `json:"kind"` // one of the kinds in markKinds
+	Where     string     `json:"where"`
+	Created   time.Time  `json:"created"`
+	Placement string     `json:"placement"`
+	Origin    string     `json:"origin"`
+	Status    string     `json:"status"`
+	Checked   *time.Time `json:"checked,omitempty"`
 }
 
 // List returns the stored active canaries for an app, oldest first.
@@ -58,7 +53,16 @@ func ListForDecode(ctx context.Context, st *store.Store, appID int64) ([]Canary,
 func fromStore(rows []store.Canary) []Canary {
 	out := make([]Canary, 0, len(rows))
 	for _, c := range rows {
-		out = append(out, Canary{Value: c.Value, Kind: c.Kind, Where: c.Where, Created: c.Created})
+		out = append(out, Canary{
+			Value:     c.Value,
+			Kind:      c.Kind,
+			Where:     c.Where,
+			Created:   c.Created,
+			Placement: c.Placement,
+			Origin:    c.Origin,
+			Status:    c.Status,
+			Checked:   c.Checked,
+		})
 	}
 	return out
 }
@@ -67,7 +71,16 @@ func fromStore(rows []store.Canary) []Canary {
 func toStore(cans []Canary) []store.Canary {
 	rows := make([]store.Canary, 0, len(cans))
 	for _, c := range cans {
-		rows = append(rows, store.Canary{Value: c.Value, Kind: c.Kind, Where: c.Where, Created: c.Created})
+		rows = append(rows, store.Canary{
+			Value:     c.Value,
+			Kind:      c.Kind,
+			Where:     c.Where,
+			Created:   c.Created,
+			Placement: c.Placement,
+			Origin:    c.Origin,
+			Status:    c.Status,
+			Checked:   c.Checked,
+		})
 	}
 	return rows
 }
@@ -101,9 +114,10 @@ func ForMaze(cans []Canary) []string {
 			out = append(out, v)
 		}
 	}
-	// Anything left (a second field, a second SKU) still travels, but after the
-	// three slots the templates read.
-	for _, kind := range canaryKinds {
+	// Anything left (a second field, a second SKU, an app-visible mark) still
+	// travels, but after the three slots the templates read. The order is the
+	// package's own kind list, so two runs over one set agree.
+	for _, kind := range markKinds {
 		out = append(out, byK[kind]...)
 	}
 	return out
@@ -151,9 +165,17 @@ func Ensure(ctx context.Context, st *store.Store, app store.App, min int) ([]Can
 	return fromStore(rows), nil
 }
 
-// DefaultCount is how many canaries a deployment gets: six is one per kind plus
-// a second SKU and endpoint, the smallest useful set for Witness and Maze.
-const DefaultCount = 6
+// DefaultCount is how many marks a deployment gets: twelve mixes the four code
+// kinds with the app-visible ones (copy, a sample record, a route, a response
+// field, a style name, a page tag, a storage key, an error sentence, a shown
+// version), so a render-and-rebuild clone carries marks without ever reading the
+// source. See docs/superpowers/specs/2026-12-08-tripwire-v2-design.md.
+const DefaultCount = 12
+
+// canaryKinds is the order a set is generated in. It is the package's kind
+// list; kept as a variable because other code in this package reads it as the
+// rotation order, and because a set always has every shape the app can carry.
+var canaryKinds = markKinds
 
 // atLeastFullSet returns n, but never fewer than a full set.
 func atLeastFullSet(n int) int {
@@ -161,37 +183,6 @@ func atLeastFullSet(n int) int {
 		return DefaultCount
 	}
 	return n
-}
-
-// canaryKinds is the rotation Generate follows, so a set always has every shape
-// the patch and Perimeter plant.
-var canaryKinds = []string{"function", "field", "endpoint", "sku"}
-
-// generateFrom is the whole generator: naming vocabulary in, marks out.
-func generateFrom(v vocab, n int, now time.Time) []Canary {
-	now = now.UTC().Truncate(time.Second)
-	rng := newRNG()
-	out := make([]Canary, 0, n)
-	for i := range n {
-		kind := canaryKinds[i%len(canaryKinds)]
-		var value, where string
-		switch kind {
-		case "function":
-			value = v.functionName(rng, i)
-			where = v.helper
-		case "field":
-			value = v.fieldName(rng, i)
-			where = v.fields
-		case "endpoint":
-			value = v.endpointName(rng, i)
-			where = v.endpointWhere
-		default:
-			value = v.skuName(rng, i)
-			where = v.skuWhere
-		}
-		out = append(out, Canary{Value: value, Kind: kind, Where: where, Created: now})
-	}
-	return out
 }
 
 // errNoCanaries is the answer when a patch is asked for an app with no marks:

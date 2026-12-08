@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -115,9 +116,11 @@ func TestMCPHardenBuildNeedsAFolder(t *testing.T) {
 	}
 }
 
-// TestMCPPlantCanariesPreviewApplyVerify: the canaries are planted on a fix branch,
-// the self-check finds every mark on a copy, verify closes it once the branch is
-// checked out, and no canary value reaches the audit file.
+// TestMCPPlantCanariesPreviewApplyVerify: the automatic marks are planted on a fix
+// branch, the self-check finds every one the patch can place, verify reports the
+// marks still waiting for an agent, and once those are placed too the check says
+// closed_source_only (all in source, nothing built). No canary value ever reaches
+// the audit file.
 func TestMCPPlantCanariesPreviewApplyVerify(t *testing.T) {
 	repo := gitFixtureRepo(t)
 	if err := os.MkdirAll(filepath.Join(repo, "src"), 0o755); err != nil {
@@ -144,10 +147,16 @@ func TestMCPPlantCanariesPreviewApplyVerify(t *testing.T) {
 	check, _ := pc.structured["selfCheck"].(map[string]any)
 	hits, _ := check["marksDecoded"].(float64)
 	marks, _ := check["marks"].(float64)
+	agentPlaced, _ := check["agentPlaced"].(float64)
 	if check["closed"] != true || marks == 0 || hits != marks {
-		t.Fatalf("selfCheck = %v, want every mark decoded", check)
+		t.Fatalf("selfCheck = %v, want every mark the patch plants decoded", check)
 	}
-	t.Logf("MEASURE: plant_canaries self-check: %d/%d marks decoded", int(hits), int(marks))
+	// The deterministic patch plants the automatic kinds only; the app-visible
+	// ones are the values an agent places, and the self-check says how many.
+	if agentPlaced == 0 {
+		t.Fatalf("selfCheck = %v, want the marks it left for an agent", check)
+	}
+	t.Logf("MEASURE: plant_canaries self-check: %d/%d automatic marks decoded, %d left for the agent", int(hits), int(marks), int(agentPlaced))
 
 	real := f.callTool(t, "apply_fix", map[string]any{"appId": f.app.ID, "itemId": itemCanaries, "diffHash": hash, "dryRun": false})
 	if real.isError {
@@ -164,9 +173,15 @@ func TestMCPPlantCanariesPreviewApplyVerify(t *testing.T) {
 	}
 
 	gitIn(t, repo, "checkout", "-q", branch)
+	// The patch is in, so the automatic marks are found in the source. The rest
+	// are not, and the verdict says so by name: that is the contract's rule, and
+	// the agent placing them is the next step.
 	v := f.callTool(t, "verify_fix", f.fixArgsFor(itemCanaries))
-	if v.isError || v.structured["verdict"] != "closed" || v.structured["status"] != "verified" {
-		t.Fatalf("verify on the fix branch = %s, want closed and verified", v.raw)
+	if v.isError || v.structured["verdict"] != "still_open" {
+		t.Fatalf("verify on the fix branch = %s, want still_open until an agent places the rest", v.raw)
+	}
+	if detail, _ := v.structured["detail"].(string); detail == "" {
+		t.Errorf("still_open carries no detail naming what is missing: %s", v.raw)
 	}
 
 	cans, err := tripwire.List(context.Background(), f.env.st, f.app.ID)
@@ -175,6 +190,27 @@ func TestMCPPlantCanariesPreviewApplyVerify(t *testing.T) {
 	}
 	if len(cans) == 0 {
 		t.Fatal("no canaries stored after plant_canaries")
+	}
+	// The agent places the app-visible marks; then every mark is in the source
+	// and only the build is unproven, which is closed_source_only.
+	auto := map[string]bool{}
+	for _, k := range tripwire.AutoKinds() {
+		auto[k] = true
+	}
+	var placed strings.Builder
+	placed.WriteString("// screen copy\nexport const SCREEN_TEXT = [\n")
+	for _, c := range cans {
+		if !auto[c.Kind] {
+			placed.WriteString("  " + strconv.Quote(c.Value) + ",\n")
+		}
+	}
+	placed.WriteString("]\n")
+	if err := os.WriteFile(filepath.Join(repo, "src", "screens.ts"), []byte(placed.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v = f.callTool(t, "verify_fix", f.fixArgsFor(itemCanaries))
+	if v.isError || v.structured["verdict"] != "closed_source_only" {
+		t.Fatalf("verify with every mark in source = %s, want closed_source_only", v.raw)
 	}
 	b, err := os.ReadFile(f.audit)
 	if err != nil {

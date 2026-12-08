@@ -318,6 +318,109 @@ export type PendingRotation = {
 /** What GET /api/dragnet/rotations reports. Attested secrets are not listed. */
 export type RotationsResult = { pending: PendingRotation[] }
 
+/** What internal/protect.Detect reports about an app's stack. */
+export type FortifyProfile = {
+  framework: 'vite' | 'next' | 'cra' | 'astro' | 'sveltekit' | 'static' | 'go' | 'node' | 'unknown'
+  /** "" for a web app, else the desktop shell that wraps it. */
+  desktop: '' | 'electron' | 'tauri' | 'wails'
+  /** Root-relative public dir served at "/", "" when none; "." is the repo root. */
+  webRoot: string
+  server: 'go-mux' | 'express' | ''
+  /** Root-relative file holding the mux or the express app; "" when none. */
+  serverFile: string
+  deploy: 'vercel' | 'netlify' | 'fly' | 'docker' | ''
+  notes: string[]
+}
+
+/**
+ * missing = Sentinel can write it · applied = in place · partial = part of it is ·
+ * present = the user's own file, left alone · not_applicable = no reason to ·
+ * agent_only = no generator for this stack, a coding agent can do it.
+ */
+export type ProtectionStatus =
+  | 'missing'
+  | 'applied'
+  | 'partial'
+  | 'present'
+  | 'not_applicable'
+  | 'agent_only'
+
+/** One protection the plan offers. Not a finding: never scored, never in the report. */
+export type ProtectionItem = {
+  /** "T-canaries" | "M-honest" | "M-trap". */
+  id: string
+  title: string
+  /** One plain sentence: why this is worth doing. */
+  why: string
+  status: ProtectionStatus
+  /** The reason for the status, or what is left to do. */
+  detail: string
+  /** Files the patch writes, root-relative. */
+  files: string[]
+  /** True when Sentinel can write it itself. */
+  autofix: boolean
+}
+
+/** The app's trap content: the prefix, and whether signed content is shipped. */
+export type FortifyTrap = {
+  prefix: string
+  published: boolean
+  decoys: number
+  /** The date in trap.json; "" before the first publish. */
+  rotation: string
+  /** .sentinel/ is git-ignored (false when the folder is not a git repo). */
+  ignored: boolean
+}
+
+/** The knobs behind the honest files. Empty strings fall back to the core's defaults. */
+export type FortifySettings = {
+  canonicalUrl: string
+  contact: string
+  license: string
+  /** Stable, generated once by the core; the trap's URL stem. */
+  trapPrefix: string
+}
+
+/** What GET /api/fortify/plan answers: the profile, the three items, the trap, the settings. */
+export type FortifyPlan = {
+  profile: FortifyProfile
+  items: ProtectionItem[]
+  trap: FortifyTrap
+  settings: FortifySettings
+}
+
+/** What POST /api/fortify/preview answers: the patch, its hash, and the trap's decoys. */
+export type FortifyPreview = {
+  id: string
+  diff: string
+  files: string[]
+  /** Sent back with an apply so a patch built from a stale tree is refused. */
+  hash: string
+  /** Present for M-trap: the decoy routes the content serves. */
+  decoys?: MazeDecoy[]
+}
+
+/** What POST /api/fortify/apply reports: what was written, what was skipped, and the new plan. */
+export type FortifyApplyResult = {
+  applied: { id: string; title: string; files: string[] }[]
+  skipped: { id: string; reason: string }[]
+  /** Present only when the patches were committed on a branch of their own. */
+  branch?: string
+  /** The branch the user was on; the review diff is `from..branch`. */
+  from?: string
+  plan: FortifyPlan
+}
+
+/** What POST /api/fortify/trap/publish reports once the signed content is on disk. */
+export type TrapPublish = {
+  /** Root-relative path of trap.json. */
+  path: string
+  decoys: MazeDecoy[]
+  rotation: string
+  /** The linter's verdict; a 422 carries the same list. */
+  problems: MazeProblem[]
+}
+
 /** One snapshot in the Witness timeline. Halves are recorded, not implied. */
 export type WitnessView = {
   id: number
@@ -482,13 +585,76 @@ export type MazeStats = {
   humanRequests: number
 }
 
-/** One decoy generated in the app's own naming style and planted by the patch. */
+/** Every kind Tripwire v2 generates. Older cores only send the four code kinds. */
+export type CanaryKind =
+  | 'copy'
+  | 'seed'
+  | 'route'
+  | 'response_field'
+  | 'css'
+  | 'meta'
+  | 'storage'
+  | 'error'
+  | 'config'
+  | 'function'
+  | 'field'
+  | 'endpoint'
+  | 'sku'
+
+/** How far a mark got, from the last check. Never read as "safe". */
+export type CanaryStatus = 'new' | 'in_source' | 'shipped' | 'live' | 'missing'
+
+/**
+ * One mark generated in the app's own naming style. `placement` is the spot it
+ * belongs in; `status` is what the last check found, not a promise.
+ */
 export type Canary = {
   value: string
-  kind: 'function' | 'field' | 'endpoint' | 'sku'
+  kind: CanaryKind | string
   /** The file or route the patch puts it in. */
   where: string
   created: string
+  /** A sentence naming the file and the spot, e.g. "src/screens/Stats.tsx — the empty state". */
+  placement?: string
+  /** "ai" when the model wrote it from the app, "template" when Sentinel did. */
+  origin?: 'ai' | 'template' | string
+  status?: CanaryStatus | string
+  /** When the status was last measured; absent when never checked. */
+  checked?: string
+}
+
+/** What POST /api/tripwire/generate answers: the set, how it was made, and why not AI. */
+export type TripwireGenerate = {
+  canaries: Canary[]
+  origin: 'ai' | 'template'
+  /** How many marks the model wrote; absent on a core that predates the count. */
+  aiCount?: number
+  /** How many marks the set holds; absent on a core that predates the count. */
+  total?: number
+  /** Set when the model could not be used; the marks are the template set. */
+  aiError?: string
+}
+
+/** One mark's verdict from POST /api/tripwire/check. */
+export type MarkCheck = {
+  value: string
+  kind: string
+  status: CanaryStatus | string
+  /** file:line in the source, or the built/shared file or URL it shipped in. */
+  where: string
+}
+
+/** What POST /api/tripwire/check measured. `shipped` of `total` is the honest count. */
+export type TripwireCheck = {
+  /** "build" | "live" | "source": how far the check could go. */
+  mode: string
+  ran: boolean
+  /** Why the build or the fetch did not run; empty when it did. */
+  reason: string
+  command: string
+  marks: MarkCheck[]
+  shipped: number
+  total: number
 }
 
 /** A canary found in decoded text, and the mark that travelled with it. */
@@ -1470,6 +1636,46 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, fingerprint, kind }),
     }),
+  // Fortify routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). ProtectionsPanel renders nothing on a 404
+  // and says so for anything else.
+  fortifyPlan: (appId: number) => request<FortifyPlan>(`/api/fortify/plan?appId=${appId}`),
+  fortifySaveSettings: (
+    appId: number,
+    input: { canonicalUrl: string; contact: string; license: string },
+  ) =>
+    request<FortifyPlan>('/api/fortify/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ appId, ...input }),
+    }),
+  /** Read-only: what one protection would write, built from the tree as it is now. */
+  fortifyPreview: (appId: number, id: string) =>
+    request<FortifyPreview>('/api/fortify/preview', {
+      method: 'POST',
+      body: JSON.stringify({ appId, id }),
+    }),
+  fortifyApply: (appId: number, ids: string[], opts?: { branch?: boolean; hash?: string }) =>
+    request<FortifyApplyResult>('/api/fortify/apply', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ids, ...opts }),
+    }),
+  /** A person publishes trap content here; the core lints it and answers 422 when it blocks. */
+  fortifyPublishTrap: (appId: number) =>
+    request<TrapPublish>('/api/fortify/trap/publish', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  /** Hands the selected protections to the user's own coding agent. */
+  agentLaunchProtections: (
+    appId: number,
+    ids: string[],
+    agent: AgentInfo['id'],
+    model?: string,
+  ) =>
+    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
+      method: 'POST',
+      body: JSON.stringify({ appId, protectionIds: ids, agent, model: model?.trim() || undefined }),
+    }),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
   // this build yet", so the screen never disappears behind an error.
@@ -1533,11 +1739,25 @@ export const api = {
   tripwireCanaries: (appId: number) =>
     request<Canary[]>(`/api/tripwire/canaries?appId=${appId}`),
   // Without regenerate the core keeps what an app already has; with it the old
-  // canaries are replaced.
-  tripwireGenerate: (appId: number, opts?: { regenerate?: boolean }) =>
-    request<Canary[]>('/api/tripwire/generate', {
+  // canaries are retired and a new set is written. The answer names how the set
+  // was made: by the model from the app, or from templates.
+  // Consent is this request's permission to call a hosted model, the same rule
+  // Dragnet's scan follows: a cloud provider runs only with it, and a local one
+  // needs none, so the screen sends it only when the install's preview setting
+  // lets a cloud call happen without another prompt.
+  tripwireGenerate: (
+    appId: number,
+    opts?: { regenerate?: boolean; ai?: boolean; consent?: boolean },
+  ) =>
+    request<TripwireGenerate>('/api/tripwire/generate', {
       method: 'POST',
-      body: JSON.stringify({ appId, ...opts }),
+      body: JSON.stringify({ appId, ai: true, ...opts }),
+    }),
+  /** What the marks do once the app ships: a build (or a live fetch) reads them back out. */
+  tripwireCheck: (appId: number, opts?: { build?: boolean }) =>
+    request<TripwireCheck>('/api/tripwire/check', {
+      method: 'POST',
+      body: JSON.stringify({ appId, build: true, ...opts }),
     }),
   tripwirePreview: (appId: number) =>
     request<TripwirePatch>('/api/tripwire/patch/preview', {

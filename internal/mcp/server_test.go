@@ -311,3 +311,17 @@ func TestMCPBlankLinesAreSkipped(t *testing.T) {
 		t.Fatalf("got %d responses, want 1", len(got))
 	}
 }
+
+// A value holding an email in angle brackets (the honest files' contact line) is
+// redacted and must still come back as structured JSON.
+func TestToolResultRedactedEmailStaysJSON(t *testing.T) {
+	s := &Server{}
+	r := s.toolResult(map[string]string{"line": "Write to <owner" + "@example.com> first."}, nil)
+	sc, ok := r["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("structuredContent missing: %v", r["content"])
+	}
+	if line, _ := sc["line"].(string); strings.Contains(line, "@example.com") {
+		t.Errorf("email not redacted: %q", line)
+	}
+}

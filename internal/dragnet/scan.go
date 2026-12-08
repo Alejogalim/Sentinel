@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -795,26 +796,38 @@ func dedupe(fs []Finding) []Finding {
 // collapse keeps one finding per repeated class: a pricing engine copied into
 // five files is one problem, and an endpoint map repeated per bundle is one
 // surface. Counting them separately would inflate the score and read as noise.
+// The first member stays (the fixers and fingerprints are built on its location),
+// and Why lists where the rest are so nobody fixes one file and believes it done.
 func collapse(fs []Finding) []Finding {
 	groups := map[string]int{}
-	out := fs[:0]
+	others := map[string][]string{}
+	out := make([]Finding, 0, len(fs))
 	for _, f := range fs {
-		var key string
 		switch f.Category {
 		case CatLogic, CatEndpoints, CatSourcemap:
-			key = string(f.Category) + "|" + f.Evidence
 		default:
 			out = append(out, f)
 			continue
 		}
-		if i, ok := groups[key]; ok {
-			if !strings.Contains(out[i].Evidence, "+") {
-				out[i].Evidence += fmt.Sprintf(" (+%d more)", 1)
-			}
+		key := string(f.Category) + "|" + f.Evidence
+		_, ok := groups[key]
+		if !ok {
+			groups[key] = len(out)
+			out = append(out, f)
 			continue
 		}
-		groups[key] = len(out)
-		out = append(out, f)
+		others[key] = append(others[key], f.Location.String())
+	}
+	for key, i := range groups {
+		o := others[key]
+		if len(o) == 0 {
+			continue
+		}
+		list := o
+		if len(list) > 4 {
+			list = append(slices.Clone(o[:4]), fmt.Sprintf("%d more", len(o)-4))
+		}
+		out[i].Why += " Also in: " + strings.Join(list, ", ") + "."
 	}
 	return out
 }

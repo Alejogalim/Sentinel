@@ -13,6 +13,7 @@ import { NextStep, type AgentChoice } from '../components/dragnet/NextStep'
 import { ScoreHero } from '../components/dragnet/ScoreHero'
 import { RotationPanel } from '../components/dragnet/RotationPanel'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
+import { ProtectionsPanel } from '../components/fortify/ProtectionsPanel'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
 import { useAgentChoice } from '../lib/useAgentChoice'
@@ -469,6 +470,19 @@ export function Dragnet({
 
           {report && selected !== null && (
             <DismissedList key={`dismissed-${selected}`} appId={selected} refreshKey={dismissVersion} onCount={setDismissedCount} />
+          )}
+
+          {selected !== null && (
+            <ProtectionsPanel
+              key={`protect-${selected}`}
+              appId={selected}
+              hasFolder={hasFolder}
+              enabled={status === 'online'}
+              agents={agents}
+              choice={choice}
+              onChoice={setChoice}
+              onToast={pushToast}
+            />
           )}
 
           {!report && !scanning && (

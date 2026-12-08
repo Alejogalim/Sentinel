@@ -1,0 +1,4 @@
+{
+  "name": "WailsApp",
+  "frontend:build": "npm run build"
+}

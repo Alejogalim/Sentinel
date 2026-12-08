@@ -4,8 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
+
+// CanaryStatusNew is the status of a mark no check has looked at yet. The other
+// values a check writes are "in_source", "shipped", "live" and "missing"; they
+// live in the tripwire package, which is what produces them.
+const CanaryStatusNew = "new"
 
 // Canary is one stored mark. It is the storage shape: the tripwire package
 // converts to and from its own Canary, so the store never depends on how marks
@@ -17,6 +23,14 @@ type Canary struct {
 	Where   string
 	Created time.Time
 	Retired bool
+
+	// Placement is the human sentence naming where the mark goes; Where stays
+	// the bare file the patch edits. Origin is "ai" or "template". Status and
+	// Checked come from the last Check run and are empty/new until one ran.
+	Placement string
+	Origin    string
+	Status    string
+	Checked   *time.Time
 }
 
 // SaveCanaries replaces an app's active canary set in one transaction. The set
@@ -100,7 +114,7 @@ func (s *Store) ListCanariesForDecode(ctx context.Context, appID int64) ([]Canar
 func listCanaries(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, appID int64, activeOnly bool) ([]Canary, error) {
-	query := `SELECT value, kind, location, created, retired FROM canaries WHERE app_id = ?`
+	query := `SELECT value, kind, location, created, retired, placement, origin, status, checked FROM canaries WHERE app_id = ?`
 	if activeOnly {
 		query += ` AND retired = 0`
 	}
@@ -118,14 +132,27 @@ func listCanaries(ctx context.Context, q interface {
 			location *string
 			created  string
 			retired  int
+			checked  *string
 		)
-		if err := rows.Scan(&c.Value, &c.Kind, &location, &created, &retired); err != nil {
+		if err := rows.Scan(&c.Value, &c.Kind, &location, &created, &retired,
+			&c.Placement, &c.Origin, &c.Status, &checked); err != nil {
 			return nil, fmt.Errorf("store: scan canary: %w", err)
 		}
 		c.Where = deref(location)
 		c.Retired = retired != 0
 		if t, err := time.Parse(time.RFC3339, created); err == nil {
 			c.Created = t
+		}
+		if s := deref(checked); s != "" {
+			if t, err := time.Parse(time.RFC3339, s); err == nil {
+				c.Checked = &t
+			}
+		}
+		if c.Origin == "" {
+			c.Origin = "template"
+		}
+		if c.Status == "" {
+			c.Status = CanaryStatusNew
 		}
 		out = append(out, c)
 	}
@@ -165,10 +192,50 @@ func insertCanary(ctx context.Context, db interface {
 	if c.Retired {
 		retired = 1
 	}
+	origin := c.Origin
+	if origin == "" {
+		origin = "template"
+	}
+	status := c.Status
+	if status == "" {
+		status = CanaryStatusNew
+	}
+	var checked any
+	if c.Checked != nil && !c.Checked.IsZero() {
+		checked = formatTime(*c.Checked)
+	}
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO canaries (app_id, value, kind, location, created, retired) VALUES (?, ?, ?, ?, ?, ?)`,
-		appID, c.Value, c.Kind, nullIfEmpty(c.Where), formatTime(created), retired); err != nil {
+		`INSERT INTO canaries (app_id, value, kind, location, created, retired, placement, origin, status, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		appID, c.Value, c.Kind, nullIfEmpty(c.Where), formatTime(created), retired,
+		c.Placement, origin, status, checked); err != nil {
 		return fmt.Errorf("store: insert canary %s: %w", c.Value, err)
 	}
 	return nil
+}
+
+// UpdateCanaryStatus records what one check found for one mark: its status and
+// when that status was established. It reports whether the value is one of the
+// app's active canaries, so a caller cannot claim a result for a mark that is
+// not there (a retired one, or another app's).
+func (s *Store) UpdateCanaryStatus(ctx context.Context, appID int64, value, status string, checked time.Time) (bool, error) {
+	if strings.TrimSpace(value) == "" {
+		return false, nil
+	}
+	when := checked
+	if when.IsZero() {
+		when = time.Now()
+	}
+	// retired = 0: a check must never write a status onto a mark a regenerate
+	// replaced, or the screen would show a retired value as current.
+	res, err := s.DB.ExecContext(ctx,
+		`UPDATE canaries SET status = ?, checked = ? WHERE app_id = ? AND value = ? AND retired = 0`,
+		status, formatTime(when), appID, value)
+	if err != nil {
+		return false, fmt.Errorf("store: update canary %s status: %w", value, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store: update canary %s status: %w", value, err)
+	}
+	return n > 0, nil
 }

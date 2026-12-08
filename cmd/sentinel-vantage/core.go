@@ -935,6 +935,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
 	})
 	registerAgentRoutes(mux, st)
+	registerFortifyRoutes(mux, st, loadAISettings)
 	registerDismissRoutes(mux, st)
 	registerApplyAllRoute(mux, st)
 	registerFixPlanRoute(mux, st)
@@ -1574,6 +1575,15 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		var body struct {
 			AppID      int64 `json:"appId"`
 			Regenerate bool  `json:"regenerate"`
+			// AI is the provider switch; absent means yes. A caller that wants the
+			// template set on purpose (a machine with no model, a fast test) sends
+			// false instead of relying on a provider being absent.
+			AI *bool `json:"ai"`
+			// Consent is this request's permission to call a hosted model, the same
+			// rule Dragnet, Lineup and Carbon follow: a cloud provider runs only
+			// with it and the install's preview setting. A local model needs none,
+			// which is why the check lives inside the provider decision.
+			Consent bool `json:"consent"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -1583,24 +1593,106 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		if !ok {
 			return
 		}
+		// Generating again would invalidate every patch and witness bundle that
+		// named the old marks, so a plain generate is a no-op when the app already
+		// has a set: it answers the stored one, with the origin it was made with.
 		if !body.Regenerate {
-			// Generating again would invalidate every patch and witness bundle
-			// that named the old marks, so a plain generate is a no-op when the
-			// app already has a set.
-			cans, err := tripwire.Ensure(r.Context(), st, app, 1)
+			cans, err := tripwire.List(r.Context(), st, app.ID)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, cans)
-			return
+			if len(cans) > 0 {
+				writeJSON(w, http.StatusOK, generateResponse(cans, ""))
+				return
+			}
 		}
-		cans := tripwire.Generate(app, tripwire.DefaultCount)
+		// The provider is the one the settings screen chose, the same decision
+		// Dragnet's triage and Maze's draft make; with none the templates answer.
+		// A model that fails is never a failed route: its fallback set is saved and
+		// the reason travels in aiError. A refused cloud call is the same kind of
+		// answer, not a 409: the user still gets a usable set and a sentence saying
+		// what to change.
+		var client ai.Client
+		aiError := ""
+		if body.AI == nil || *body.AI {
+			set, err := loadAISettings(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			if p, usable := providerFromSettings(set); usable {
+				switch {
+				case p.Local:
+					client = ai.New(p)
+				case body.Consent && set.ConsentPreview:
+					client = ai.New(p)
+				default:
+					aiError = "cloud AI needs consent in Settings; this set came from templates"
+				}
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), tripwireGenerateTimeout)
+		defer cancel()
+		cans, aiErr := tripwire.Propose(ctx, client, app, tripwire.DefaultCount)
+		reason := aiError
+		if aiErr != nil {
+			// A real failure replaces the refusal sentence: it is the newer fact.
+			reason = aiErr.Error()
+		}
+		// The save is not part of the model's budget: a propose that ran out of
+		// time still has a usable template set, and spending the expired context on
+		// the write would lose it.
 		if err := tripwire.SaveCanaries(r.Context(), st, app.ID, cans); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, cans)
+		writeJSON(w, http.StatusOK, generateResponse(cans, reason))
+	})
+
+	// POST /api/tripwire/check answers "do the marks actually ship": a source
+	// search, a real build when the app has a folder, a live fetch when it is only
+	// a URL. The build is project code and can take minutes, so the request's own
+	// context is given the whole budget rather than a short one.
+	mux.HandleFunc("POST /api/tripwire/check", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AppID int64 `json:"appId"`
+			Build *bool `json:"build"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, ok := tripwireApp(w, r, body.AppID, false)
+		if !ok {
+			return
+		}
+		cans, err := tripwire.List(r.Context(), st, app.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		build := body.Build == nil || *body.Build
+		if strings.TrimSpace(app.Root) == "" {
+			// Nothing to build: a URL app is checked on the wire, which Check does.
+			build = false
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), tripwireCheckTimeout)
+		defer cancel()
+		res, err := tripwire.Check(ctx, app, cans, build, nil)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		// The statuses are stored so the Fortify plan and the next screen read the
+		// same verdict instead of asking for another build. The request's own
+		// context writes them: a build that used its whole budget still measured
+		// something, and the expired budget must not throw the answer away.
+		if err := tripwire.SaveCheck(r.Context(), st, app.ID, res); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 	})
 
 	mux.HandleFunc("POST /api/tripwire/patch/preview", func(w http.ResponseWriter, r *http.Request) {
@@ -1670,7 +1762,6 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"applied": true, "path": patch.Files[0], "branch": branch, "from": from,
-				"build": tripwire.CheckBuild(app.Root),
 			})
 			return
 		}
@@ -1679,12 +1770,10 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			writeTripwireError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"applied": true, "path": patch.Files[0],
-			// The patch is written either way; the build says whether the app
-			// still compiles, which is the question a reviewer actually has.
-			"build": tripwire.CheckBuild(app.Root),
-		})
+		// The patch is written either way; whether the marks actually ship is the
+		// question a reviewer has, and the v2 check answers it (and builds a
+		// throwaway copy to do so).
+		writeJSON(w, http.StatusOK, map[string]any{"applied": true, "path": patch.Files[0]})
 	})
 
 	mux.HandleFunc("POST /api/tripwire/decode", func(w http.ResponseWriter, r *http.Request) {
@@ -2997,6 +3086,45 @@ func writeTripwireError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusBadRequest, err)
 	}
+}
+
+// tripwireGenerateTimeout bounds one /api/tripwire/generate call. Proposing a
+// set is one model round trip; the templates answer instantly, so the budget is
+// only ever spent on the model.
+const tripwireGenerateTimeout = 2 * time.Minute
+
+// tripwireCheckTimeout bounds one /api/tripwire/check call. A build is the
+// project's own build script on a throwaway copy (five minutes inside
+// dragnet.VerifyBuild) plus up to three minutes for a Go server, so the route
+// budget covers both paths without ever cutting a real build in half.
+const tripwireCheckTimeout = 8 * time.Minute
+
+// generateResponse is the shape POST /api/tripwire/generate answers: the set,
+// how it was made, why the model did not make it, and how many marks the model
+// actually wrote. Origin is "ai" only when no mark came from a template, so the
+// count is what lets the screen say "7 of 12 written by AI" instead of claiming
+// the whole set.
+func generateResponse(cans []tripwire.Canary, aiError string) map[string]any {
+	aiCount := 0
+	for _, c := range cans {
+		if c.Origin == tripwire.OriginAI {
+			aiCount++
+		}
+	}
+	origin := tripwire.OriginTemplate
+	if aiCount > 0 {
+		origin = tripwire.OriginAI
+	}
+	out := map[string]any{
+		"canaries": cans,
+		"origin":   origin,
+		"aiCount":  aiCount,
+		"total":    len(cans),
+	}
+	if aiError != "" {
+		out["aiError"] = aiError
+	}
+	return out
 }
 
 // errNoProvider is the answer when AI triage is asked for but nothing can run

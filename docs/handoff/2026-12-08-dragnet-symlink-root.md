@@ -86,7 +86,7 @@ git cherry-pick 5497c4f
   variable detection, directive-safe imports.
 - `internal/maze` + Perimeter — decoy routes and the two honest files carry a
   per-session mark; `DiscoverBundle` refuses another app's bundle; apps gained
-  `license`/`contact` (migration 0024); a terms editor on the Maze screen.
+  `license`/`contact` (migration 0025, renumbered on merge); a terms editor on the Maze screen.
 - `internal/evidence` — the signed, timestamped evidence pack and its routes.
 - The task notes: `plans/lead/07-evidence.md`.
 

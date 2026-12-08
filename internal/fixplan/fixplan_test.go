@@ -1,7 +1,9 @@
 package fixplan
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +156,27 @@ func TestBuildEmptyIsAnEmptyListAndSchema(t *testing.T) {
 	}
 	if !plan.GeneratedAt.Equal(now) || plan.AppID != 2 || plan.Target != "t" {
 		t.Errorf("plan header = %+v", plan)
+	}
+}
+
+// TestBuildCarriesAnEmptyProtectionsList keeps the additive field a list: the UI
+// and an agent both map over it, and a null row would be a different shape.
+func TestBuildCarriesAnEmptyProtectionsList(t *testing.T) {
+	plan := Build(1, "/work/app", nil, 0, time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC))
+	if plan.Protections == nil {
+		t.Fatal("Protections is nil; want an empty list")
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"protections":[]`) {
+		t.Fatalf("protections must serialize as an empty array: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"items":[]`) {
+		t.Fatalf("items must serialize as an empty array: %s", raw)
+	}
+	if plan.Schema != Schema {
+		t.Errorf("schema = %q, want v1: the field is additive", plan.Schema)
 	}
 }

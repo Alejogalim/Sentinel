@@ -114,7 +114,7 @@ async function main() {
     eq('studyforge: 5 automatic', 5, sfRep?.findings?.filter((f) => f.autofix).length)
     eq('studyforge: category counts', { debug_artifact: 3, logic_in_client: 1, prompt_leak: 1, secret: 1, sourcemap: 1 }, countBy(sfRep.findings, 'category'))
     check('studyforge: secret in src/config.ts', hasFinding(sfRep, 'src/config.ts', 'secret'), fileSummary(sfRep, 'src/config.ts'))
-    check('studyforge: logic_in_client in src/lib/db.ts', hasFinding(sfRep, 'src/lib/db.ts', 'logic_in_client'), fileSummary(sfRep, 'src/lib/db.ts'))
+    check('studyforge: logic_in_client in src/lib/scheduler.ts, not in the localStorage layer', hasFinding(sfRep, 'src/lib/scheduler.ts', 'logic_in_client') && !hasFinding(sfRep, 'src/lib/db.ts', 'logic_in_client'), fileSummary(sfRep, 'src/lib/scheduler.ts'))
     check('studyforge: prompt_leak in src/lib/prompts.ts', hasFinding(sfRep, 'src/lib/prompts.ts', 'prompt_leak'), fileSummary(sfRep, 'src/lib/prompts.ts'))
     check('studyforge: sourcemap in vite.config.ts', hasFinding(sfRep, 'vite.config.ts', 'sourcemap'), fileSummary(sfRep, 'vite.config.ts'))
     const stored = await report(A.s)
@@ -386,7 +386,8 @@ async function main() {
     await step('apply-all on studyforge', async () => {
       const pre = await call('list_findings', { appId: A.s, source: 'dragnet' })
       const rows = pre.value?.findings ?? []
-      const auto = rows.filter((r) => r.autofix)
+      // MCP also lists a logic finding's move_to_server as an automatic fix, but apply-all only runs the fixes the report flags Autofix: a logic move is finished by an agent.
+      const auto = rows.filter((r) => r.autofix && r.category !== 'logic_in_client')
       eq('before apply-all: 5 automatic rows', 5, auto.length)
 
       const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s, branch: false })
@@ -409,7 +410,8 @@ async function main() {
 
       for (const row of auto) {
         const v = await call('verify_fix', { appId: A.s, itemId: row.key })
-        const want = row.key === verifiedKey ? 'closed_pending_rotation' : 'not_found'
+        // A finding the apply-all rescan already dropped was still a finding: it verifies (source only), it is not unknown.
+        const want = row.key === verifiedKey ? 'closed_pending_rotation' : 'closed_source_only'
         eq(`verify_fix ${row.category} after apply-all -> ${want}`, want, v.ok ? v.value?.verdict : v.code)
       }
       const listed = await mcp.request('tools/list', {})
@@ -504,6 +506,151 @@ async function main() {
     check('dirty repo: local edit is still there', readFile(path.join(dirtyRepo, 'vite.config.ts')).includes('// local edit'))
     fs.rmSync(plain, { recursive: true, force: true })
     fs.rmSync(freshRoot, { recursive: true, force: true })
+  })
+
+  // ---------------------------------------------------------------- fortify
+  section('Fortify protections')
+  await step('fortify plan, settings, preview and apply', async () => {
+    // A fresh copy of studyforge: the shared fixture was already fixed above, and a
+    // branch run needs a clean tree.
+    const os = await import('node:os')
+    const { makeFixtures } = await import('./fixtures.mjs')
+    const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fortify-'))
+    const fresh = await makeFixtures(freshRoot)
+    const c = await api('POST', '/api/apps', { name: 'Fortify E2E', kind: 'desktop', root: fresh.studyforge })
+    const id = c.json?.id
+    await scan(id)
+
+    const plan = await api('GET', `/api/fortify/plan?appId=${id}`)
+    eq('fortify plan -> 200', 200, plan.status)
+    const items = plan.json?.items ?? []
+    eq('fortify plan lists the three protections in the contract order', 'T-canaries,M-honest,M-trap', items.map((x) => x.id).join(','))
+    check('every protection carries a status and a title', items.every((x) => typeof x.status === 'string' && typeof x.title === 'string'), snip(JSON.stringify(items.map((x) => [x.id, x.status]))))
+    check('the plan detects a profile with a web root', typeof plan.json?.profile?.webRoot === 'string' && plan.json.profile.webRoot.length > 0, snip(JSON.stringify(plan.json?.profile)))
+    check('the trap prefix was generated and is stored', /^\/[a-z0-9/_.-]+$/.test(plan.json?.settings?.trapPrefix ?? ''), plan.json?.settings?.trapPrefix)
+    const again = await api('GET', `/api/fortify/plan?appId=${id}`)
+    eq('the trap prefix does not move between reads', plan.json?.settings?.trapPrefix, again.json?.settings?.trapPrefix)
+    check('a URL-only app offers nothing Sentinel can write', ((await api('GET', `/api/fortify/plan?appId=${A.leaky}`)).json?.items ?? []).every((x) => x.autofix === false), 'a url app offers an automatic write')
+    eq('fortify plan for an unknown app -> 404', 404, (await api('GET', '/api/fortify/plan?appId=999999')).status)
+
+    await step('fortify settings validation', async () => {
+      eq('settings with a non-ASCII contact -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, contact: 'caf\u00e9@example.com' })).status)
+      eq('settings with a canonical URL that is not http(s) -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, canonicalUrl: 'not a url' })).status)
+      eq('settings with a license over 200 bytes -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, license: 'x'.repeat(201) })).status)
+      eq('settings for an unknown app -> 404', 404, (await api('PUT', '/api/fortify/settings', { appId: 999999, contact: 'ops@example.com' })).status)
+      const ok = await api('PUT', '/api/fortify/settings', { appId: id, contact: 'ops@example.com', canonicalUrl: 'https://fortify.example.com/', license: 'All rights reserved.' })
+      eq('a valid settings PUT -> 200', 200, ok.status)
+      eq('the saved contact comes back', 'ops@example.com', ok.json?.settings?.contact)
+      eq('the trap prefix survives a settings save', plan.json?.settings?.trapPrefix, ok.json?.settings?.trapPrefix)
+    })
+
+    await step('fortify preview', async () => {
+      const prev = await api('POST', '/api/fortify/preview', { appId: id, id: 'M-honest' })
+      eq('preview M-honest -> 200', 200, prev.status)
+      check('the preview diff writes robots.txt into the web root', /\+\+\+ b\/\S*robots\.txt/.test(prev.json?.diff ?? ''), snip(prev.json?.diff))
+      check('the preview names the files and a hash', Array.isArray(prev.json?.files) && (prev.json.hash ?? '').length === 64, snip(JSON.stringify([prev.json?.files, prev.json?.hash])))
+      check('the preview writes nothing', !fs.existsSync(path.join(fresh.studyforge, prev.json.files[0])), prev.json.files?.[0])
+      const bad = await api('POST', '/api/fortify/preview', { appId: A.leaky, id: 'M-trap' })
+      eq('preview M-trap on a URL-only app -> 409', 409, bad.status)
+      eq('the 409 names why', 'not_applicable', bad.json?.code)
+      eq('preview with an id that is not a protection -> 400', 400, (await api('POST', '/api/fortify/preview', { appId: id, id: 'F-nope' })).status)
+    })
+
+    await step('fortify apply on a branch', async () => {
+      const planNow = (await api('GET', `/api/fortify/plan?appId=${id}`)).json
+      const honest = planNow?.items?.find((x) => x.id === 'M-honest')
+      check('M-honest is missing before the apply', honest?.status === 'missing' || honest?.status === 'present', honest?.status)
+      const r = await api('POST', '/api/fortify/apply', { appId: id, ids: ['M-honest'] })
+      eq('apply M-honest -> 200', 200, r.status)
+      eq('M-honest is applied', 'M-honest', r.json?.applied?.[0]?.id)
+      check('the apply landed on one fortify branch', /^sentinel\/fortify-/.test(r.json?.branch ?? ''), r.json?.branch)
+      eq('the folder is checked out on that branch', r.json?.branch, git(fresh.studyforge, 'rev-parse', '--abbrev-ref', 'HEAD'))
+      check('the commit names the protection', /sentinel: /.test(git(fresh.studyforge, 'log', '-1', '--pretty=%s')), git(fresh.studyforge, 'log', '-1', '--pretty=%s'))
+      check('robots.txt is in the web root now', fs.existsSync(path.join(fresh.studyforge, 'public', 'robots.txt')), 'no public/robots.txt')
+      check('no AGENTS.md at the repository root', !fs.existsSync(path.join(fresh.studyforge, 'AGENTS.md')), 'root AGENTS.md was written')
+      const after = (await api('GET', `/api/fortify/plan?appId=${id}`)).json
+      eq('the plan shows M-honest applied', 'applied', after?.items?.find((x) => x.id === 'M-honest')?.status)
+      const twice = await api('POST', '/api/fortify/apply', { appId: id, ids: ['M-honest'] })
+      eq('a second apply skips it with a reason', 200, twice.status)
+      check('the skip says why', /already/i.test(twice.json?.skipped?.[0]?.reason ?? ''), snip(JSON.stringify(twice.json?.skipped)))
+      eq('apply with no ids -> 400', 400, (await api('POST', '/api/fortify/apply', { appId: id, ids: [] })).status)
+      eq('apply for an unknown app -> 404', 404, (await api('POST', '/api/fortify/apply', { appId: 999999, ids: ['M-honest'] })).status)
+      eq('publish for an unknown app -> 404', 404, (await api('POST', '/api/fortify/trap/publish', { appId: 999999 })).status)
+      eq('publish on a URL-only app -> 409', 409, (await api('POST', '/api/fortify/trap/publish', { appId: A.leaky })).status)
+    })
+    fs.rmSync(freshRoot, { recursive: true, force: true })
+  })
+
+  // ---------------------------------------------------------------- tripwire
+  section('Tripwire marks: generate, check')
+  await step('tripwire generate and check on a folder fixture', async () => {
+    // A fresh copy of studyforge, because the shared fixture was patched above.
+    const os = await import('node:os')
+    const { makeFixtures } = await import('./fixtures.mjs')
+    const twRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tripwire-'))
+    const tw = await makeFixtures(twRoot)
+    const c = await api('POST', '/api/apps', { name: 'Tripwire E2E', kind: 'desktop', root: tw.studyforge })
+    const id = c.json?.id
+
+    // The answer is {canaries, origin, aiCount, total, aiError?}, never a bare
+    // array. ai:false asks for the template set on purpose, so this pass needs no
+    // model configured, and consent:true is accepted on the request either way
+    // (with no hosted provider the route answers the set, never a 409).
+    const gen = await api('POST', '/api/tripwire/generate', { appId: id, ai: false, consent: true })
+    eq('generate -> 200', 200, gen.status)
+    check('generate answers {canaries, origin}', Array.isArray(gen.json?.canaries) && typeof gen.json?.origin === 'string', snip(gen.text))
+    eq('generate with ai:false names the template origin', 'template', gen.json?.origin)
+    check('a consent:true request with no hosted provider is answered, not refused', gen.json?.aiError === undefined, snip(gen.json?.aiError))
+    eq('generate reports aiCount 0 when no model wrote the set', 0, gen.json?.aiCount)
+    eq('generate reports total = the set size', (gen.json?.canaries ?? []).length, gen.json?.total)
+    const marks = gen.json?.canaries ?? []
+    check('generate returns a full set', marks.length >= 12, `marks ${marks.length}`)
+    check(
+      'every mark carries value, kind, placement, origin and status',
+      marks.every((m) => typeof m.value === 'string' && m.value.length > 0 && typeof m.kind === 'string' && typeof m.placement === 'string' && m.origin === 'template' && m.status === 'new'),
+      snip(JSON.stringify(marks.slice(0, 2))),
+    )
+    check('the set mixes several kinds', new Set(marks.map((m) => m.kind)).size >= 6, Object.keys(countBy(marks, 'kind')).join(','))
+
+    // A plain call keeps the set the app already has; regenerate replaces it.
+    const kept = await api('POST', '/api/tripwire/generate', { appId: id })
+    eq('a plain generate -> 200', 200, kept.status)
+    eq('a plain generate keeps the existing set', marks[0]?.value, kept.json?.canaries?.[0]?.value)
+    eq('a plain generate reports the stored origin', gen.json?.origin, kept.json?.origin)
+    const regen = await api('POST', '/api/tripwire/generate', { appId: id, regenerate: true, ai: false })
+    eq('regenerate -> 200', 200, regen.status)
+    check('regenerate stores a different set', regen.json?.canaries?.[0]?.value !== marks[0]?.value, snip(`${marks[0]?.value} -> ${regen.json?.canaries?.[0]?.value}`))
+    eq('regenerate keeps the same count', marks.length, regen.json?.canaries?.length)
+    const active = regen.json?.canaries ?? []
+
+    // The check route: source search first, and a real build when the fixture can
+    // run one. No node_modules here, so build:true is honest about not building.
+    const src = await api('POST', '/api/tripwire/check', { appId: id, build: false })
+    eq('check with build:false -> 200', 200, src.status)
+    const res = src.json ?? {}
+    eq('check answers mode source when nothing was built', 'source', res.mode)
+    eq('check did not claim to run', false, res.ran)
+    check('check says why it did not build', typeof res.reason === 'string' && res.reason.length > 0, res.reason)
+    eq('check reports total = number of marks', active.length, res.total)
+    eq('check reports one verdict per mark', active.length, res.marks?.length)
+    check('every verdict names a value, a kind and a status', (res.marks ?? []).every((m) => typeof m.value === 'string' && typeof m.kind === 'string' && typeof m.status === 'string'), snip(JSON.stringify(res.marks?.[0])))
+    check('check reports shipped as a number', Number.isInteger(res.shipped), `shipped ${res.shipped}`)
+
+    const built = await api('POST', '/api/tripwire/check', { appId: id })
+    eq('check with the default build -> 200', 200, built.status)
+    check('a folder the fixture cannot build still answers numbers, not an error', Number.isInteger(built.json?.total) && typeof built.json?.ran === 'boolean', snip(built.text))
+    eq('the default check reports the same total', active.length, built.json?.total)
+
+    // The statuses are stored: Fortify's plan reads them instead of checking again.
+    const plan = await api('GET', `/api/fortify/plan?appId=${id}`)
+    const canaries = (plan.json?.items ?? []).find((x) => x.id === 'T-canaries')
+    check('the plan reports T-canaries with a status after the check', typeof canaries?.status === 'string', snip(JSON.stringify(canaries)))
+    check('the plan names what the check found, never "protected"', /\d+ of \d+|in the source|ship/.test(canaries?.detail ?? ''), canaries?.detail)
+
+    eq('check for an unknown app -> 404', 404, (await api('POST', '/api/tripwire/check', { appId: 999999 })).status)
+    eq('generate for an unknown app -> 404', 404, (await api('POST', '/api/tripwire/generate', { appId: 999999 })).status)
+
+    fs.rmSync(twRoot, { recursive: true, force: true })
   })
 }
 

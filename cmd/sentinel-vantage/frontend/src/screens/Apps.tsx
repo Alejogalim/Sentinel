@@ -216,9 +216,7 @@ export function Apps({
               const summary = summaries[app.id]
               const open = summary ? summary.critical + summary.high : 0
               const band = summary ? summary.band : null
-              const tone = band
-                ? (band.tone.replace('text-', '') as 'ember' | 'gold' | 'ash')
-                : 'ash'
+              const tone = band ? band.badge : 'ash'
               const stateLabel = band ? band.label : 'Not scanned'
               return (
                 <motion.div

@@ -3,27 +3,30 @@ import {
   api,
   CoreError,
   type Canary,
-  type Decoded,
+  type MarkCheck,
   type TripwireApply,
-  type TripwireHit,
-  type TripwirePatch,
-  type TripwireSession,
+  type TripwireCheck,
+  type TripwireGenerate,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
-import { Diff } from '../components/Diff'
+import { useAppSelection } from '../lib/appSelection'
+import { useAgentChoice } from '../lib/useAgentChoice'
+import { useSettings } from '../lib/useSettings'
+import { AgentLaunchButton } from '../components/AgentLaunchButton'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
-import { cn } from '../lib/utils'
+import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { ApplyMarksDialog } from '../components/tripwire/ApplyMarksDialog'
+import { DecodeSection } from '../components/tripwire/DecodeSection'
+import { MarksTable } from '../components/tripwire/MarksTable'
+import { StepCard } from '../components/tripwire/StepCard'
+import { AUTO_KINDS } from '../components/tripwire/kinds'
 
-type Problem = { message: string; hint: string; unavailable: boolean }
+type Problem = { message: string; hint: string; unavailable?: boolean }
 
-/**
- * The core answers {"error": "..."}, which lib/api turns into a CoreError.
- * A core built before the Tripwire routes is a normal state while the Go side
- * lands, so 404 and 501 become a plain sentence instead of an error page.
- */
+/** The core's own words when it gave any; a plain sentence otherwise. */
 function readProblem(e: unknown): Problem {
   if (e instanceof CoreError) {
     const said = e.message.trim()
@@ -31,56 +34,44 @@ function readProblem(e: unknown): Problem {
       return {
         message: 'That app no longer exists.',
         hint: 'Remove it from the list or add it again. Nothing was written to your app.',
-        unavailable: false,
       }
     }
     if (e.status === 404 || e.status === 501) {
       return {
         message: 'This core build has no Tripwire routes yet.',
-        hint: 'Canaries, patching and decoding start working once the Go side ships them. Nothing was written to your app.',
+        hint: 'Marks start working once the Go side ships them. Nothing was written to your app.',
         unavailable: true,
       }
     }
     if (e.status === 409) {
-      // The core's body distinguishes the three 409s a patch route can answer.
       if (/already planted/i.test(said)) {
         return {
-          message: 'These canaries are already in the source.',
-          hint: 'Nothing was written. Review the existing patch, or regenerate the set and preview a new one.',
-          unavailable: false,
+          message: 'These marks are already in the source.',
+          hint: 'Nothing was written. Check them, or generate a new set and preview a new patch.',
         }
       }
       if (/changed since this preview/i.test(said)) {
         return {
           message: 'The patch changed since you previewed it.',
           hint: 'Preview again and review the new diff. Nothing was written to your app.',
-          unavailable: false,
         }
       }
       if (/no local source/i.test(said)) {
         return {
           message: 'This app has no local source to patch.',
-          hint: 'A link has no files. Decode what it hands out below instead. Nothing was written.',
-          unavailable: false,
+          hint: 'Add the source folder on Apps, or check a suspected copy below. Nothing was written.',
         }
-      }
-      return {
-        message: said || 'The core refused this patch.',
-        hint: 'Nothing was written to your app. Preview again, then apply the new diff.',
-        unavailable: false,
       }
     }
     return {
       message: said || `The core answered ${e.status}.`,
       hint: 'Nothing was written to your app. Try again; if it keeps failing, the core log on :7710 has the reason.',
-      unavailable: false,
     }
   }
   const said = e instanceof Error ? e.message.trim() : ''
   return {
     message: said || 'The core did not answer.',
     hint: 'Tripwire runs on the local core at :7710. Start it with make dev and try again. Nothing was written to your app.',
-    unavailable: false,
   }
 }
 
@@ -88,117 +79,96 @@ function readProblem(e: unknown): Problem {
 function canariesOf(input: unknown): Canary[] {
   if (!Array.isArray(input)) return []
   return input.filter(
-    (c): c is Canary =>
-      Boolean(c) && typeof c === 'object' && typeof (c as Canary).value === 'string',
+    (c): c is Canary => Boolean(c) && typeof c === 'object' && typeof (c as Canary).value === 'string',
   )
 }
 
-/** Lists the core did not send read as empty, never as an invented hit. */
-function normaliseDecoded(input: Decoded): Decoded {
-  const raw = (input && typeof input === 'object' ? input : {}) as Partial<Decoded>
-  const sessionsOf = (v: unknown): TripwireSession[] =>
-    Array.isArray(v)
-      ? v
-          .filter((s): s is TripwireSession => Boolean(s) && typeof s === 'object')
-          .map((s) => ({
-            session: typeof s.session === 'string' ? s.session : '',
-            evidence: Array.isArray(s.evidence)
-              ? s.evidence.filter((e): e is string => typeof e === 'string')
-              : [],
-          }))
-      : []
+/** A check the screen can read: lists it did not get read as empty, never as a count. */
+function checkOf(input: TripwireCheck): TripwireCheck {
+  const raw = (input && typeof input === 'object' ? input : {}) as Partial<TripwireCheck>
   return {
-    hits: Array.isArray(raw.hits)
-      ? raw.hits.filter((h): h is TripwireHit => Boolean(h) && typeof h === 'object')
+    mode: typeof raw.mode === 'string' ? raw.mode : '',
+    ran: Boolean(raw.ran),
+    reason: typeof raw.reason === 'string' ? raw.reason : '',
+    command: typeof raw.command === 'string' ? raw.command : '',
+    marks: Array.isArray(raw.marks)
+      ? raw.marks.filter((m): m is MarkCheck => Boolean(m) && typeof m === 'object')
       : [],
-    sessions: sessionsOf(raw.sessions),
-    candidates: sessionsOf(raw.candidates),
-    skipped: Array.isArray(raw.skipped)
-      ? raw.skipped.filter((s): s is string => typeof s === 'string')
-      : [],
+    shipped: typeof raw.shipped === 'number' ? raw.shipped : 0,
+    total: typeof raw.total === 'number' ? raw.total : 0,
   }
 }
 
-/** Zone-free, human date for a real ISO stamp; an unreadable one is shown as-is. */
-function stamp(iso: string) {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
-
-const kindLabel: Record<string, string> = {
-  function: 'function',
-  field: 'field',
-  endpoint: 'endpoint',
-  sku: 'SKU',
+/**
+ * The core's own sentence about the model, plus where to change it. A refused
+ * cloud call is a setting, not a fault, so the hint names Settings rather than
+ * offering a retry that would fail the same way.
+ */
+function consentHint(aiError: string): string {
+  const said = aiError.trim()
+  const where = /consent/i.test(said)
+    ? 'Settings → AI: review cloud snippets, or use a local model.'
+    : 'Settings → AI.'
+  return said ? `${said}. ${where}` : where
 }
 
 function ErrorNote({ error }: { error: Problem }) {
   return (
-    <div role="alert" className="mt-3 rounded-md border border-ember/40 bg-void px-4 py-3">
+    <div role="alert" className="rounded-md border border-ember/40 bg-void px-4 py-3">
       <p className="text-sm text-ember">{error.message}</p>
       <p className="mt-1 text-xs text-ash">{error.hint}</p>
     </div>
   )
 }
 
-/** One decoded session list; matched and candidate lists differ only in wording. */
-function SessionList({
-  title,
-  empty,
-  sessions,
-}: {
-  title: string
-  empty: string
-  sessions: TripwireSession[]
-}) {
-  return (
-    <div>
-      <h3 className="mb-2 text-[11px] uppercase tracking-widest text-ash">{title}</h3>
-      {sessions.length === 0 ? (
-        <p className="text-sm text-ash">{empty}</p>
-      ) : (
-        <ul className="space-y-2">
-          {sessions.map((s) => (
-            <li key={s.session} className="rounded-md border border-seam bg-void px-3 py-2">
-              <code className="font-mono text-[12px] text-gold">{s.session}</code>
-              {s.evidence && s.evidence.length > 0 && (
-                <ul className="mt-1 space-y-0.5">
-                  {s.evidence.map((e, i) => (
-                    <li key={`${s.session}-${i}`} className="text-[11px] text-ash">
-                      {e}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
-}
-
+/**
+ * Tripwire's flow, in three steps: write marks that look like the app's own
+ * text, data and code; read the marks back; then put them where a copying agent
+ * will swallow them. The app is the shell's choice, so the screen never offers a
+ * second picker.
+ */
 export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const { selectedId: selected } = useAppSelection()
+  const app = apps.find((a) => a.id === selected)
+  const hasFolder = Boolean(app?.root)
+  const { choice, setChoice, agents } = useAgentChoice()
+  // The install's own AI consent setting, read the way Dragnet's scan reads it:
+  // the core runs a hosted model only for a request carrying consent while that
+  // setting allows cloud calls. Pressing Generate is the request; the setting is
+  // the standing permission. Without it the core answers with aiError and the
+  // screen says which Settings switch to turn on.
+  const settings = useSettings(status)
+  const aiConsent =
+    settings.availability.state === 'ready' && settings.availability.settings.ai.consentPreview
+
   const [canaries, setCanaries] = useState<Canary[]>([])
+  const [origin, setOrigin] = useState<'ai' | 'template' | null>(null)
+  /** How many of the marks the model wrote; null when the core did not say. */
+  const [aiCount, setAiCount] = useState<number | null>(null)
+  const [aiError, setAiError] = useState<string | null>(null)
   const [loadingCanaries, setLoadingCanaries] = useState(false)
   const [canariesProblem, setCanariesProblem] = useState<Problem | null>(null)
+
   const [generating, setGenerating] = useState(false)
   const [generateProblem, setGenerateProblem] = useState<Problem | null>(null)
-  const [askingToRegenerate, setAskingToRegenerate] = useState(false)
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false)
 
-  const [preview, setPreview] = useState<TripwirePatch | null>(null)
-  const [previewProblem, setPreviewProblem] = useState<Problem | null>(null)
-  const [previewing, setPreviewing] = useState(false)
-  const [applying, setApplying] = useState<'file' | 'branch' | null>(null)
-  const [applyProblem, setApplyProblem] = useState<Problem | null>(null)
-  const [result, setResult] = useState<TripwireApply | null>(null)
+  const [applyOpen, setApplyOpen] = useState(false)
+  const [applyTrigger, setApplyTrigger] = useState<HTMLElement | null>(null)
+  const [applied, setApplied] = useState<TripwireApply | null>(null)
 
-  const [text, setText] = useState('')
-  const [decoding, setDecoding] = useState(false)
-  const [decoded, setDecoded] = useState<Decoded | null>(null)
-  const [decodeProblem, setDecodeProblem] = useState<Problem | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [checkResult, setCheckResult] = useState<TripwireCheck | null>(null)
+  const [checkProblem, setCheckProblem] = useState<Problem | null>(null)
+  /** A core built before the check route: the button stays off with a reason. */
+  const [checkMissing, setCheckMissing] = useState(false)
+  /** Set when the marks were written but the branch is not checked out yet. */
+  const [checkStale, setCheckStale] = useState(false)
+
+  const [launching, setLaunching] = useState(false)
+  const [launchProblem, setLaunchProblem] = useState<Problem | null>(null)
+  const [launched, setLaunched] = useState<string | null>(null)
+  const launchingRef = useRef(false)
 
   /** One sentence per action for screen readers; the visible panels say the rest. */
   const [announcement, setAnnouncement] = useState('')
@@ -208,24 +178,26 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
   const canarySeq = useRef(0)
 
   useEffect(() => {
-    if (selected === null && apps.length > 0) setSelected(apps[0].id)
-  }, [apps, selected])
-
-  useEffect(() => {
     selectedRef.current = selected
   }, [selected])
 
-  // Canaries, a patch and its preview belong to one app; switching starts clean.
+  // Marks, a check and a patch belong to one app; switching starts clean.
   useEffect(() => {
     setCanaries([])
+    setOrigin(null)
+    setAiCount(null)
+    setAiError(null)
     setCanariesProblem(null)
     setGenerateProblem(null)
-    setPreview(null)
-    setPreviewProblem(null)
-    setResult(null)
-    setApplyProblem(null)
+    setCheckResult(null)
+    setCheckProblem(null)
+    setCheckMissing(false)
+    setCheckStale(false)
+    setApplied(null)
+    setLaunchProblem(null)
+    setLaunched(null)
+    setConfirmRegenerate(false)
     setAnnouncement('')
-    setAskingToRegenerate(false)
   }, [selected])
 
   const loadCanaries = useCallback(async (appId: number) => {
@@ -234,12 +206,26 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
     try {
       const list = await api.tripwireCanaries(appId)
       if (mine !== canarySeq.current || appId !== selectedRef.current) return
-      setCanaries(canariesOf(list))
+      const next = canariesOf(list)
+      setCanaries(next)
       setCanariesProblem(null)
+      // Generate's own answer wins for the set it just wrote; a stored set read
+      // on its own takes the origin the core saved with its marks — and when the
+      // marks carry none, the screen says nothing rather than guess.
+      const stored = next.find((c) => c.origin === 'ai' || c.origin === 'template')?.origin
+      setOrigin((current) =>
+        current ?? (stored === 'ai' || stored === 'template' ? stored : null),
+      )
+      // Each mark keeps its own origin, so a stored set counts itself. A set the
+      // current generate just wrote keeps that response's count.
+      setAiCount((current) => current ?? (next.length === 0 ? null : next.filter((c) => c.origin === 'ai').length))
     } catch (e) {
       if (mine !== canarySeq.current || appId !== selectedRef.current) return
+      const problem = readProblem(e)
       setCanaries([])
-      setCanariesProblem(readProblem(e))
+      setCanariesProblem(problem)
+      // A core without the canaries route has no check route either.
+      if (problem.unavailable) setCheckMissing(true)
     } finally {
       if (mine === canarySeq.current) setLoadingCanaries(false)
     }
@@ -256,588 +242,438 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
   async function generate(regenerate: boolean) {
     if (selected === null || generating) return
     const appId = selected
-    setAskingToRegenerate(false)
+    setConfirmRegenerate(false)
     setGenerating(true)
     setGenerateProblem(null)
+    setAnnouncement(regenerate ? 'Writing a new set of marks.' : 'Writing marks for this app.')
     try {
-      const list = await api.tripwireGenerate(appId, regenerate ? { regenerate: true } : undefined)
+      const res = await api.tripwireGenerate(appId, {
+        regenerate: regenerate || undefined,
+        consent: aiConsent,
+      })
       if (appId !== selectedRef.current) return
-      const next = canariesOf(list)
+      const next = canariesOf(res.canaries)
       setCanaries(next)
-      // A new canary set makes a patch built from the old one stale.
-      setPreview(null)
-      setPreviewProblem(null)
-      setResult(null)
-      setApplyProblem(null)
+      setOrigin(res.origin === 'ai' ? 'ai' : 'template')
+      setAiCount(typeof res.aiCount === 'number' ? res.aiCount : null)
+      setAiError(res.aiError ? String(res.aiError) : null)
+      // A new set makes an old patch, a check and an old hand-off stale.
+      setApplied(null)
+      setCheckResult(null)
+      setCheckProblem(null)
+      setCheckStale(false)
+      setLaunched(null)
+      setLaunchProblem(null)
       setCanariesProblem(null)
       setAnnouncement(
-        `${next.length} ${next.length === 1 ? 'canary' : 'canaries'} ${
-          regenerate ? 'regenerated' : 'ready'
-        }.`,
+        `${next.length} ${next.length === 1 ? 'mark' : 'marks'} ${regenerate ? 'written' : 'ready'}.`,
       )
     } catch (e) {
-      if (appId === selectedRef.current) setGenerateProblem(readProblem(e))
+      if (appId === selectedRef.current) {
+        setGenerateProblem(readProblem(e))
+        setAnnouncement('Writing marks failed.')
+      }
     } finally {
       setGenerating(false)
     }
   }
 
-  async function loadPreview() {
-    if (selected === null || previewing || applying) return
+  async function runCheck() {
+    if (selected === null || checking) return
     const appId = selected
-    setPreviewing(true)
-    setPreviewProblem(null)
-    setApplyProblem(null)
-    setResult(null)
+    setChecking(true)
+    setCheckProblem(null)
+    setAnnouncement(
+      hasFolder ? 'Checking your marks. Building your app…' : 'Checking your marks on the live app…',
+    )
     try {
-      const next = await api.tripwirePreview(appId)
+      const res = checkOf(await api.tripwireCheck(appId, { build: hasFolder }))
       if (appId !== selectedRef.current) return
-      if (!next || typeof next.diff !== 'string') {
-        setPreviewProblem({
-          message: 'The core returned no patch.',
-          hint: 'Nothing was written to your app.',
-          unavailable: false,
+      setCheckResult(res)
+      setCheckMissing(false)
+      // The core persists each mark's status; a refetch shows what it stored.
+      void loadCanaries(appId)
+      setAnnouncement(
+        res.ran
+          ? `${res.shipped} of ${res.total} marks ship.`
+          : `The check could not run: ${res.reason || 'no reason given.'}`,
+      )
+    } catch (e) {
+      if (appId !== selectedRef.current) return
+      const problem = readProblem(e)
+      if (problem.unavailable) {
+        // Not a failure of the app: this core has no check route. Say so once.
+        setCheckMissing(true)
+        setAnnouncement('This core build cannot measure marks yet.')
+      } else {
+        setCheckProblem(problem)
+        setAnnouncement(`The check failed: ${problem.message}`)
+      }
+    } finally {
+      if (appId === selectedRef.current) setChecking(false)
+    }
+  }
+
+  async function inject(
+    picked: { agent: 'claude' | 'codex' | 'opencode'; model: string },
+  ) {
+    if (selected === null || launchingRef.current || canaries.length === 0) return
+    const appId = selected
+    launchingRef.current = true
+    setLaunching(true)
+    setLaunchProblem(null)
+    setLaunched(null)
+    try {
+      const res = await api.agentLaunchProtections(appId, ['T-canaries'], picked.agent, picked.model)
+      if (appId !== selectedRef.current) return
+      if (!res.launched) {
+        setLaunchProblem({
+          message: 'No terminal opened.',
+          hint: 'Install a terminal the app can use, then try again. Nothing was written.',
         })
         return
       }
-      setPreview({
-        diff: next.diff,
-        files: Array.isArray(next.files) ? next.files : [],
-        hash: typeof next.hash === 'string' ? next.hash : undefined,
-      })
-      setAnnouncement('Patch preview ready. Nothing has been written yet.')
+      setChoice(picked)
+      setLaunched(`Opened a terminal in ${res.dir || 'the app folder'}.`)
+      // The agent edits the tree from here on, so a count measured before it
+      // started is no longer this app's count. Check again when it is done.
+      setCheckResult(null)
+      setCheckProblem(null)
+      setCheckStale(false)
+      setAnnouncement('Handed your marks to your agent.')
     } catch (e) {
-      if (appId === selectedRef.current) setPreviewProblem(readProblem(e))
-    } finally {
-      setPreviewing(false)
-    }
-  }
-
-  async function apply(branch: boolean) {
-    if (selected === null || applying || !preview) return
-    const appId = selected
-    if (!preview.hash) {
-      setApplyProblem({
-        message: 'This preview has no fingerprint.',
-        hint: 'Rebuild the preview, review the new diff, then apply. Nothing was written to your app.',
-        unavailable: false,
-      })
-      return
-    }
-    setApplying(branch ? 'branch' : 'file')
-    setApplyProblem(null)
-    try {
-      const res = await api.tripwireApply(appId, { branch, diffHash: preview.hash })
-      if (appId !== selectedRef.current) return
-      if (!res.applied) {
-        setApplyProblem({
-          message: 'The core answered but reported that nothing was applied.',
-          hint: 'Nothing was changed on disk. Try the preview again.',
-          unavailable: false,
-        })
-        return
+      if (appId === selectedRef.current) {
+        setLaunchProblem(readProblem(e))
+        setAnnouncement('The agent could not be started.')
       }
-      setResult(res)
-      // The patch is written, but the reviewer's real question is whether the
-      // app still builds. Say it before they ship it.
-      if (res.build?.ran && !res.build.ok) {
-        setApplyProblem({
-          message: `The patch was written, but the ${res.build.tool ?? 'build'} check failed.`,
-          hint: (res.build.output ?? '').split('\n').slice(-3).join(' ') || 'Undo the patch or fix the error before shipping.',
-          unavailable: false,
-        })
-      } else if (res.build && !res.build.ran) {
-        setApplyProblem({
-          message: 'The patch was written, but it was not compiled.',
-          hint: res.build.skipped ?? 'No toolchain was available to check the build.',
-          unavailable: false,
-        })
-      }
-      setAnnouncement(
-        res.branch
-          ? `Patch committed on branch ${res.branch}.`
-          : `Canaries planted in ${res.path || 'your app'}.`,
-      )
-    } catch (e) {
-      if (appId === selectedRef.current) setApplyProblem(readProblem(e))
     } finally {
-      setApplying(null)
+      launchingRef.current = false
+      setLaunching(false)
     }
   }
 
-  async function decode() {
-    if (decoding || text.trim() === '') return
-    setDecoding(true)
-    setDecodeProblem(null)
-    try {
-      const next = normaliseDecoded(await api.tripwireDecode(text))
-      setDecoded(next)
-      setAnnouncement(
-        `${next.hits.length} ${next.hits.length === 1 ? 'canary' : 'canaries'} found, ${
-          next.sessions.length
-        } ${next.sessions.length === 1 ? 'session' : 'sessions'} matched.`,
-      )
-    } catch (e) {
-      setDecoded(null)
-      setDecodeProblem(readProblem(e))
-    } finally {
-      setDecoding(false)
-    }
-  }
-
-  const app = apps.find((a) => a.id === selected)
-  const files = preview ? (preview.files.length ? preview.files : ['the app']) : []
   const hasCanaries = canaries.length > 0
+  const appName = app?.name ?? 'this app'
+  const checkedByValue = new Map<string, MarkCheck>(
+    (checkResult?.marks ?? []).map((m) => [m.value, m]),
+  )
+  const shipped = checkResult?.shipped ?? 0
+  const total = checkResult?.total ?? 0
+
+  if (apps.length === 0) {
+    return (
+      <Card className="py-10 text-center">
+        <CardTitle className="text-base">Nothing to mark yet</CardTitle>
+        <CardBody className="mx-auto mt-2 max-w-md">
+          Add an app on the Apps screen first — a source folder so the marks can go into the code, or
+          a link so they travel on the wire.
+        </CardBody>
+      </Card>
+    )
+  }
 
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold">Tripwire</h1>
-          <p className="mt-1 text-sm text-ash">
-            Decoys and watermarks in your own naming style, so a clone can be traced back to the
-            session that took it.
-          </p>
-        </div>
-        <Button
-          variant="primary"
-          onClick={() => {
-            if (hasCanaries) setAskingToRegenerate(true)
-            else void generate(false)
-          }}
-          disabled={status !== 'online' || selected === null || generating}
-          title={
-            hasCanaries
-              ? 'Generate a new active set; the old marks stay decodable but leave Witness and Maze'
-              : 'Generate canaries for this app'
-          }
-        >
-          {generating ? 'Generating…' : hasCanaries ? 'Regenerate' : 'Generate canaries'}
-        </Button>
-      </div>
-
-      {askingToRegenerate && (
-        <div
-          role="alertdialog"
-          aria-label="Replace canaries"
-          className="mb-5 rounded-md border border-gold/40 bg-void px-4 py-3"
-        >
-          <p className="text-sm text-ivory">
-            Replace this app’s {canaries.length} active {canaries.length === 1 ? 'canary' : 'canaries'}?
-          </p>
-          <p className="mt-1 text-xs text-ash">
-            New marks are generated for Witness and Maze. Old marks stay decodable for copies already
-            out there, but any source patch built from the old set must be rebuilt.
-          </p>
-          <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => setAskingToRegenerate(false)}
-              disabled={generating}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => void generate(true)}
-              disabled={generating}
-            >
-              {generating ? 'Regenerating…' : 'Regenerate'}
-            </Button>
-          </div>
-        </div>
-      )}
-
       <p role="status" className="sr-only">
         {announcement}
       </p>
 
-      {apps.length === 0 && (
-        <Card className="py-10 text-center">
-          <CardTitle className="text-base">Nothing to mark yet</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-md">
-            Add an app on the Apps screen first — a source folder for the canaries patch, or a link
-            to decode what a copy hands back.
-          </CardBody>
-        </Card>
-      )}
-
-      {apps.length > 0 && (
-        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="App to mark">
-          {apps.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              aria-pressed={a.id === selected}
-              aria-label={`${a.name}, ${a.sideLabel}`}
-              onClick={() => setSelected(a.id)}
-              className={cn(
-                'rounded-md border px-3 py-1.5 text-xs',
-                a.id === selected
-                  ? 'border-gold/50 bg-raised font-medium text-ivory'
-                  : 'border-seam text-ash hover:text-ivory',
-              )}
+      <div className="space-y-5">
+        {/* ---------------------------------------------------------- step 1 */}
+        <StepCard
+          step={1}
+          title="Make marks"
+          description="Sentinel reads your app and writes marks that look like its own text, data and code."
+          done={hasCanaries}
+          action={
+            <Button
+              variant="primary"
+              onClick={() => {
+                if (hasCanaries) setConfirmRegenerate(true)
+                else void generate(false)
+              }}
+              disabled={status !== 'online' || selected === null || generating}
+              loading={generating}
+              title={
+                hasCanaries
+                  ? 'Write a new set; the old marks stay decodable but leave Witness and Maze'
+                  : `Write marks for ${appName}`
+              }
             >
-              {a.id === selected && (
-                <span aria-hidden className="mr-1.5 text-gold">
-                  ✓
-                </span>
-              )}
-              {a.name}
-              <span className="ml-2 text-ash">{a.sideLabel}</span>
-            </button>
-          ))}
-        </div>
-      )}
+              {generating ? 'Writing…' : hasCanaries ? 'Regenerate' : 'Generate marks'}
+            </Button>
+          }
+        >
+          {loadingCanaries && (
+            <p role="status" className="text-sm text-ash">
+              Reading marks…
+            </p>
+          )}
 
-      {apps.length > 0 && (
-        <div className="space-y-5">
-          <Card>
-            <CardHeader>
-              <div>
-                <CardTitle>Canaries</CardTitle>
-                <p className="mt-1 text-xs text-ash">
-                  Fake names shaped like your app’s own. They live in the local store — never in
-                  this repository.
-                </p>
-              </div>
-              <Badge tone={hasCanaries ? 'gold' : 'ash'}>
-                {hasCanaries ? `${canaries.length} planted` : 'none yet'}
+          {!loadingCanaries && canariesProblem && <ErrorNote error={canariesProblem} />}
+          {generateProblem && <ErrorNote error={generateProblem} />}
+
+          {!loadingCanaries && !canariesProblem && !hasCanaries && !generateProblem && (
+            <p className="text-sm text-ash">
+              {status !== 'online'
+                ? 'The core is offline. Start it with make dev, then generate marks.'
+                : `No marks for ${appName} yet. Generate a set — twelve is the default.`}
+            </p>
+          )}
+
+          {hasCanaries && (
+            <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ash">
+              <Badge tone={aiCount !== null && aiCount > 0 ? 'gold' : 'ash'}>
+                {aiCount !== null && aiCount > 0
+                  ? `${aiCount} of ${canaries.length} written by AI from your app`
+                  : origin === 'ai'
+                    ? 'Made by AI from your app'
+                    : 'Made from templates'}
               </Badge>
-            </CardHeader>
+              {aiError !== null && <span>{consentHint(aiError)}</span>}
+            </p>
+          )}
+        </StepCard>
 
-            {loadingCanaries && (
-              <p role="status" className="text-sm text-ash">
-                Reading canaries…
-              </p>
-            )}
+        {/* ---------------------------------------------------------- step 2 */}
+        <StepCard
+          step={2}
+          title="Your marks"
+          description="Each mark is a value that has to appear in the copy exactly. Where it goes is the spot an agent reading your app will pick it up from."
+          done={hasCanaries}
+          action={
+            hasCanaries ? (
+              <Badge tone="ash">
+                {canaries.length} {canaries.length === 1 ? 'mark' : 'marks'}
+              </Badge>
+            ) : undefined
+          }
+        >
+          {!hasCanaries ? (
+            <p className="text-sm text-ash">Generate marks in step 1 and they are listed here.</p>
+          ) : (
+            <>
+              <MarksTable canaries={canaries} appName={appName} checked={checkedByValue} />
 
-            {!loadingCanaries && canariesProblem && <ErrorNote error={canariesProblem} />}
-
-            {!loadingCanaries && !canariesProblem && !hasCanaries && (
-              <CardBody>
-                No canaries for {app?.name ?? 'this app'} yet. Generate a set, then preview the
-                patch that plants them.
-              </CardBody>
-            )}
-
-            {hasCanaries && (
-              <div className="scroll-thin -mx-1 overflow-x-auto px-1">
-                <table className="w-full border-collapse text-left text-sm">
-                  <caption className="sr-only">Generated canaries for {app?.name}</caption>
-                  <thead>
-                    <tr className="text-[10px] uppercase tracking-widest text-ash">
-                      <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                        Value
-                      </th>
-                      <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                        Kind
-                      </th>
-                      <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                        Where
-                      </th>
-                      <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                        Created
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {canaries.map((c) => (
-                      <tr key={c.value} className="align-top">
-                        <th scope="row" className="border-b border-seam/60 px-2 py-2 text-left">
-                          <code className="font-mono text-[12px] text-gold">{c.value}</code>
-                        </th>
-                        <td className="border-b border-seam/60 px-2 py-2 text-xs text-ash">
-                          {kindLabel[c.kind] ?? c.kind}
-                        </td>
-                        <td className="border-b border-seam/60 px-2 py-2 font-mono text-[11px] text-ivory/90">
-                          {c.where || '—'}
-                        </td>
-                        <td className="border-b border-seam/60 px-2 py-2 text-[11px] text-ash">
-                          {c.created ? stamp(c.created) : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {generateProblem && <ErrorNote error={generateProblem} />}
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div>
-                <CardTitle>Inject into source</CardTitle>
-                <p className="mt-1 text-xs text-ash">
-                  A reviewable patch, never a silent write. Preview it, then apply it to the
-                  folder{app && app.hasFolder ? ` ${app.name}` : ''}.
+              {checkResult && checkResult.ran && (
+                <p className="mt-3 text-sm text-ivory">
+                  <span className="font-semibold text-gold">
+                    {shipped} of {total}
+                  </span>{' '}
+                  {total === 1 ? 'mark ships' : 'marks ship'} in{' '}
+                  {checkResult.mode === 'live'
+                    ? 'your live app'
+                    : checkResult.mode === 'source'
+                      ? 'your source (no build ran)'
+                      : 'your build'}
+                  .
                 </p>
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => void loadPreview()}
-                disabled={
-                  status !== 'online' ||
-                  selected === null ||
-                  !hasCanaries ||
-                  !Boolean(app?.hasFolder) ||
-                  previewing ||
-                  applying !== null
-                }
-                title={
-                  !hasCanaries
-                    ? 'Generate canaries first'
-                    : !app?.hasFolder
-                      ? 'A link has no files to patch'
-                      : 'Build the patch without writing it'
-                }
-              >
-                {previewing ? 'Building…' : preview ? 'Rebuild preview' : 'Preview patch'}
-              </Button>
-            </CardHeader>
+              )}
+              {checkResult && !checkResult.ran && (
+                <p className="mt-3 text-sm text-amber">
+                  No number to show: {checkResult.reason || 'the check could not run.'}
+                </p>
+              )}
+            </>
+          )}
+        </StepCard>
 
-            {!hasCanaries && (
-              <CardBody>Generate canaries first; there is nothing to patch yet.</CardBody>
-            )}
-
-            {!app?.hasFolder && hasCanaries && (
-              <CardBody>
-                A link has no files to patch. Decode what it hands out below, or point Tripwire at
-                the app’s source folder.
-              </CardBody>
-            )}
-
-            {previewProblem && <ErrorNote error={previewProblem} />}
-
-            {preview && (
-              <>
-                <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <span className="text-[10px] uppercase tracking-widest text-ash">Touches</span>
-                  {preview.files.length === 0 && (
-                    <span className="text-xs text-ash">no files named</span>
-                  )}
-                  {preview.files.map((f) => (
-                    <span
-                      key={f}
-                      className="rounded border border-seam px-2 py-0.5 font-mono text-[11px] text-ivory"
-                    >
-                      {f}
-                    </span>
-                  ))}
-                </div>
-
-                <Diff diff={preview.diff} files={files} />
-
-                {result ? (
-                  <div
-                    role="status"
-                    className="mt-4 rounded-md border border-verdigris/40 bg-void px-4 py-3"
-                  >
-                    <p className="text-sm text-verdigris">
-                      {result.branch ? (
-                        <>
-                          Patch committed on branch{' '}
-                          <span className="font-mono text-ivory">{result.branch}</span>. You are
-                          back on{' '}
-                          <span className="font-mono text-ivory">{result.from ?? 'your branch'}</span>.
-                        </>
-                      ) : (
-                        <>
-                          Patch written to{' '}
-                          <span className="font-mono text-ivory">
-                            {result.path || 'your app'}
-                          </span>
-                          .
-                        </>
-                      )}
-                    </p>
-                    {result.branch && (
-                      <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ash">
-                        <span>Review it with</span>
-                        <code className="rounded border border-seam bg-void px-2 py-0.5 font-mono text-[11px] text-ivory">
-                          git diff {result.from ?? '<branch>'}..{result.branch}
-                        </code>
-                        <span>then merge or delete it.</span>
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="mt-3 text-xs text-ash">
-                    Nothing has been written. Applying checks that the folder still produces this
-                    exact diff and refuses if it changed since the preview.
-                  </p>
-                )}
-
-                {applyProblem && <ErrorNote error={applyProblem} />}
-              </>
-            )}
-
-            {preview && !result && (
-              <div className="mt-4 flex flex-wrap justify-end gap-2">
-                {app && app.hasFolder && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => void apply(true)}
-                    disabled={applying !== null}
-                    title="Commit the patch on a branch of its own and leave your branch and working tree untouched"
-                  >
-                    {applying === 'branch' ? 'Applying…' : 'Apply on new branch'}
-                  </Button>
-                )}
-                <Button
-                  type="button"
+        {/* ---------------------------------------------------------- step 3 */}
+        <StepCard
+          step={3}
+          title="Put them in your app"
+          description="Your agent places every mark where it ships. Sentinel can place the code, style and page-tag marks itself."
+          done={Boolean(applied) || launched !== null}
+          action={
+            <div className="flex flex-col items-end gap-1">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <AgentLaunchButton
+                  agents={agents}
+                  choice={choice}
                   variant="primary"
-                  onClick={() => void apply(false)}
-                  disabled={applying !== null}
-                >
-                  {applying === 'file' ? 'Applying…' : 'Apply patch'}
-                </Button>
-              </div>
-            )}
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div>
-                <CardTitle>Decode</CardTitle>
-                <p className="mt-1 text-xs text-ash">
-                  Paste text, JSON or a HAR. Every stored canary is searched, and the ledger turns a
-                  mark or key order back into the session that copied it.
-                </p>
-              </div>
-              <Badge tone="ash">text · JSON · HAR</Badge>
-            </CardHeader>
-
-            <label htmlFor="tripwire-decode" className="text-[10px] uppercase tracking-widest text-ash">
-              Captured response
-            </label>
-            <textarea
-              id="tripwire-decode"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              spellCheck={false}
-              rows={6}
-              placeholder='Paste a page body, a JSON response, or a HAR file…'
-              className="scroll-thin mt-2 w-full resize-y rounded-md border border-seam bg-void px-3 py-2 font-mono text-[11px] leading-relaxed text-ivory placeholder:text-ash/60"
-            />
-
-            <div className="mt-3 flex flex-wrap items-center gap-3">
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => void decode()}
-                disabled={decoding || text.trim() === ''}
-              >
-                {decoding ? 'Decoding…' : 'Decode'}
-              </Button>
-              {(text !== '' || decoded || decodeProblem) && (
+                  label="Inject with your agent"
+                  pickerLabel="Change the agent and model for your marks"
+                  disabled={
+                    status !== 'online' || !hasCanaries || !hasFolder || launching
+                  }
+                  onChoice={setChoice}
+                  onLaunch={(c) => void inject(c)}
+                />
                 <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setText('')
-                    setDecoded(null)
-                    setDecodeProblem(null)
+                  variant="secondary"
+                  onClick={(e) => {
+                    setApplyTrigger(e.currentTarget)
+                    setApplyOpen(true)
                   }}
+                  disabled={status !== 'online' || !hasCanaries || !hasFolder}
+                  title={
+                    !hasCanaries
+                      ? 'Generate marks first'
+                      : !hasFolder
+                        ? 'Add the source folder on Apps to put marks in the code'
+                        : 'Preview the patch Sentinel writes, then commit it on a branch'
+                  }
                 >
-                  Clear
+                  Apply automatically
                 </Button>
+              </div>
+              {!hasFolder && (
+                <p className="text-[11px] text-ash">
+                  Add the source folder on Apps to put marks in the code.
+                </p>
+              )}
+              {launching && (
+                <p role="status" className="text-[11px] text-ash">
+                  Opening a terminal…
+                </p>
+              )}
+              {launched && (
+                <p role="status" className="text-[11px] text-verdigris">
+                  {launched}
+                </p>
               )}
             </div>
+          }
+        >
+          {!hasCanaries && (
+            <p className="text-sm text-ash">Generate marks first; there is nothing to place yet.</p>
+          )}
 
-            {decodeProblem && <ErrorNote error={decodeProblem} />}
+          {hasCanaries && (
+            <div className="space-y-3">
+              <p className="text-xs leading-relaxed text-ash">
+                <span className="text-ivory">Apply automatically</span> covers {AUTO_KINDS} The rest
+                needs your agent.
+              </p>
 
-            {decoded && (
-              <div className="mt-4 space-y-4">
-                <div>
-                  <h3 className="mb-2 text-[11px] uppercase tracking-widest text-ash">
-                    Canary hits · {decoded.hits.length}
-                  </h3>
-                  {decoded.hits.length === 0 ? (
-                    <p className="text-sm text-ash">No stored canary appears here.</p>
-                  ) : (
-                    <div className="scroll-thin -mx-1 overflow-x-auto px-1">
-                      <table className="w-full border-collapse text-left text-sm">
-                        <thead>
-                          <tr className="text-[10px] uppercase tracking-widest text-ash">
-                            <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                              Canary
-                            </th>
-                            <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                              Kind
-                            </th>
-                            <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                              Mark
-                            </th>
-                            <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
-                              Where
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {decoded.hits.map((h, i) => (
-                            <tr key={`${h.canary}-${h.where}-${i}`} className="align-top">
-                              <th scope="row" className="border-b border-seam/60 px-2 py-2 text-left">
-                                <code className="font-mono text-[12px] text-gold">{h.canary}</code>
-                              </th>
-                              <td className="border-b border-seam/60 px-2 py-2 text-xs text-ash">
-                                {kindLabel[h.kind] ?? h.kind}
-                              </td>
-                              <td className="border-b border-seam/60 px-2 py-2 font-mono text-[11px] text-ivory">
-                                {h.mark || '—'}
-                              </td>
-                              <td className="border-b border-seam/60 px-2 py-2 font-mono text-[11px] text-ivory/90">
-                                {h.where || 'input'}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+              {launchProblem && <ErrorNote error={launchProblem} />}
+
+              {applied && (
+                <div
+                  role="status"
+                  className="rounded-md border border-verdigris/40 bg-void px-4 py-3"
+                >
+                  <p className="text-sm text-verdigris">
+                    {applied.branch ? (
+                      <>
+                        Patch committed on branch{' '}
+                        <span className="font-mono text-ivory">{applied.branch}</span>. You are back
+                        on <span className="font-mono text-ivory">{applied.from ?? 'your branch'}</span>.
+                      </>
+                    ) : (
+                      <>
+                        Patch written to{' '}
+                        <span className="font-mono text-ivory">{applied.path || 'your app'}</span>.
+                      </>
+                    )}
+                  </p>
+                  {applied.branch && (
+                    <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ash">
+                      <span>Review it with</span>
+                      <code className="rounded border border-seam bg-void px-2 py-0.5 font-mono text-[11px] text-ivory">
+                        git diff {applied.from ?? '<branch>'}..{applied.branch}
+                      </code>
+                      <span>then merge or delete it.</span>
+                    </p>
                   )}
                 </div>
+              )}
 
-                <SessionList
-                  title={`Matched sessions · ${decoded.sessions.length}`}
-                  empty="No session in the ledger matches. A human session leaves no canary and no mark behind."
-                  sessions={decoded.sessions}
-                />
-
-                {(decoded.candidates?.length ?? 0) > 0 && (
-                  <SessionList
-                    title={`Candidate sessions · ${decoded.candidates?.length ?? 0}`}
-                    empty=""
-                    sessions={decoded.candidates ?? []}
-                  />
+              <div className="border-t border-seam/60 pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-[12px] font-medium text-ivory">Check</h3>
+                    <p className="mt-0.5 max-w-[60ch] text-[11px] leading-snug text-ash">
+                      {hasFolder
+                        ? 'Builds your app and looks for every mark in what ships. Nothing leaves this machine.'
+                        : 'Fetches your live app and looks for every mark in what it hands out.'}
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    onClick={() => void runCheck()}
+                    disabled={status !== 'online' || !hasCanaries || checking || checkMissing}
+                    loading={checking}
+                    title={
+                      checkMissing
+                        ? 'This core build has no check route'
+                        : !hasCanaries
+                          ? 'Generate marks first'
+                          : 'Measure which marks ship'
+                    }
+                  >
+                    {checking ? (hasFolder ? 'Building your app…' : 'Fetching your app…') : 'Check'}
+                  </Button>
+                </div>
+                {checkMissing && (
+                  <p className="mt-2 text-[11px] text-ash">
+                    This core build has no check route yet, so the marks cannot be measured.
+                  </p>
                 )}
-
-                {(decoded.skipped?.length ?? 0) > 0 && (
-                  <div className="rounded-md border border-seam bg-void px-3 py-2">
-                    <p className="text-sm text-ivory">Some files were too large to decode.</p>
-                    <ul className="mt-1 space-y-0.5">
-                      {decoded.skipped?.map((s) => (
-                        <li key={s} className="font-mono text-[11px] text-ash">
-                          {s}
-                        </li>
-                      ))}
-                    </ul>
+                {checkStale && applied?.branch && (
+                  <p className="mt-2 text-[11px] text-amber">
+                    Merge or check out{' '}
+                    <span className="font-mono text-ivory">{applied.branch}</span> before Check —
+                    Check builds the folder as it is now.
+                  </p>
+                )}
+                {checkProblem && (
+                  <div className="mt-2">
+                    <ErrorNote error={checkProblem} />
                   </div>
                 )}
+                {checkResult && !checkResult.ran && (
+                  <p className="mt-2 text-[11px] text-amber">
+                    {checkResult.reason || 'The check could not run.'}
+                    {checkResult.command ? (
+                      <span className="ml-1 font-mono text-ash">{checkResult.command}</span>
+                    ) : null}
+                  </p>
+                )}
               </div>
-            )}
-          </Card>
-        </div>
-      )}
+            </div>
+          )}
+        </StepCard>
+
+        <DecodeSection onAnnounce={setAnnouncement} />
+      </div>
+
+      <ConfirmDialog
+        open={confirmRegenerate}
+        onOpenChange={setConfirmRegenerate}
+        title="Replace these marks?"
+        description={
+          <>
+            New marks are written for {appName}. The {canaries.length} current{' '}
+            {canaries.length === 1 ? 'mark stays' : 'marks stay'} decodable for copies already out
+            there, but they leave Witness and Maze, and any patch built from the old set must be
+            rebuilt.
+          </>
+        }
+        confirmLabel="Regenerate"
+        onConfirm={() => void generate(true)}
+      />
+
+      <ApplyMarksDialog
+        open={applyOpen}
+        onOpenChange={setApplyOpen}
+        appId={selected ?? 0}
+        kindsNote={AUTO_KINDS}
+        returnFocus={applyTrigger}
+        onApplied={(res) => {
+          setApplied(res)
+          // A branch leaves the tree as it was: the old count still describes
+          // the files Check would read, so it is dropped rather than kept.
+          setCheckResult(null)
+          setCheckProblem(null)
+          setCheckStale(Boolean(res.branch))
+          setAnnouncement(
+            res.branch
+              ? `Patch committed on branch ${res.branch}. Merge or check it out before checking.`
+              : `Marks planted in ${res.path || 'your app'}.`,
+          )
+        }}
+      />
     </>
   )
 }

@@ -357,3 +357,43 @@ func TestPreviewURLNeedsLiveApp(t *testing.T) {
 		t.Error("PreviewURL must leave Local false")
 	}
 }
+
+// TestRestoreFilesFindsHEADBelowTheTop is the restore rule for an app folder that
+// is not the repository root: HEAD is read relative to the folder, so a tracked
+// file is restored instead of being removed as untracked.
+func TestRestoreFilesFindsHEADBelowTheTop(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	top := t.TempDir()
+	root := filepath.Join(top, "apps", "web")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tracked := "export function greet(): string {\n  return \"hi\"\n}\n"
+	write(t, filepath.Join(root, "app.ts"), tracked)
+	git(t, top, "init", "--quiet", "-b", "main")
+	git(t, top, "config", "user.email", "test@example.com")
+	git(t, top, "config", "user.name", "Test")
+	git(t, top, "add", ".")
+	git(t, top, "commit", "--quiet", "-m", "init")
+
+	// The patch wrote both files; the commit that would have kept them failed.
+	created := "// sentinel middleware\nexport const trap = true\n"
+	write(t, filepath.Join(root, "sentinel-trap.ts"), created)
+	write(t, filepath.Join(root, "app.ts"), "// broken write\n")
+
+	if err := restoreFiles(root, []string{"app.ts", "sentinel-trap.ts"}); err != nil {
+		t.Fatalf("restoreFiles: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "app.ts"))
+	if err != nil {
+		t.Fatalf("the tracked file was removed: %v", err)
+	}
+	if string(data) != tracked {
+		t.Errorf("app.ts = %q, want the committed bytes back", data)
+	}
+	if _, err := os.Stat(filepath.Join(root, "sentinel-trap.ts")); !os.IsNotExist(err) {
+		t.Error("the file the patch created is still there")
+	}
+}

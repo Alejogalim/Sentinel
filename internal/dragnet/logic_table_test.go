@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -174,5 +175,26 @@ func TestDecisionTableSkipsTestAndDeclarationFiles(t *testing.T) {
 	// A file that only mentions "test" in its name is still shipped logic.
 	if got := decisionTableFindings("src/testing-rules.ts", rulesModule, func(int) Location { return Location{} }); got == nil {
 		t.Fatal("src/testing-rules.ts is not a test file and was not flagged")
+	}
+}
+
+// Seed records name the rule's words (ease, interval) beside decimal numbers, but
+// they are data: the module that computes with them is the finding, not the file
+// that only stores sample cards.
+func TestSeedRecordsAreNotALogicRule(t *testing.T) {
+	var seed strings.Builder
+	seed.WriteString("export type Grade = \"again\" | \"hard\" | \"good\" | \"easy\"\nexport type Card = { interval: number; ease: number }\nconst cards: Card[] = [\n")
+	for i := 0; i < 5; i++ {
+		seed.WriteString("  {\n    interval: 3,\n    ease: 2.36,\n  },\n")
+	}
+	seed.WriteString("]\n")
+	loc := func(l int) Location { return Location{File: "db.ts", Line: l} }
+	if got := logicFindings(seed.String(), loc); len(got) != 0 {
+		t.Errorf("seed data reported as a rule: %+v", got)
+	}
+
+	rule := "export type Grade = \"again\" | \"hard\" | \"good\" | \"easy\"\nexport function next(interval: number, ease: number) {\n  return interval * ease\n}\n"
+	if got := logicFindings(rule, loc); len(got) != 1 {
+		t.Errorf("the scheduling module was not reported: %+v", got)
 	}
 }

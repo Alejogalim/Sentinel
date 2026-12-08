@@ -137,12 +137,15 @@ func ApplyAllAutofix(root string, branch bool, ds map[string]Dismissal) (ApplyAl
 }
 
 // actionable applies the dismissals and drops the findings the user accepted or
-// marked structural: no fix is offered for them.
+// marked structural, and the ones no automatic fix is promised for (Autofix is
+// false): "Fix N automatically" counts the Autofix findings, so it must apply
+// exactly those. A move_to_server fix for a logic finding is a two-step move an
+// agent or person finishes; it never runs from here.
 func actionable(rep Report, ds map[string]Dismissal) Report {
 	rep = ApplyDismissals(rep, ds)
 	kept := make([]Finding, 0, len(rep.Findings))
 	for _, f := range rep.Findings {
-		if f.Accepted || f.Class == classStructural {
+		if f.Accepted || f.Class == classStructural || !f.Autofix {
 			continue
 		}
 		kept = append(kept, f)

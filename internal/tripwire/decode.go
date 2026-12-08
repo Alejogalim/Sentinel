@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -263,16 +264,93 @@ func normaliseCanaries(canaries []string) []wanted {
 func kindOf(v string) string {
 	switch {
 	case strings.HasPrefix(v, "SKU "):
-		return "sku"
+		return KindSKU
+	case strings.HasPrefix(v, "--"):
+		return KindCSS
 	case strings.HasPrefix(v, "/"):
-		return "endpoint"
+		return KindEndpoint
 	case strings.ContainsAny(v, "-0123456789") && !strings.ContainsAny(v, "/.") && looksLikeSKU(v):
-		return "sku"
+		return KindSKU
+	case looksLikeStorageKey(v):
+		return KindStorage
+	case looksLikeVersion(v):
+		return KindConfig
+	case looksLikeSeedID(v):
+		return KindSeed
+	case strings.Contains(v, " "):
+		// A sentence: the copy and error kinds, which the decoder tells apart by
+		// the code token an error carries and copy does not.
+		if errorCodeRe.MatchString(v) {
+			return KindError
+		}
+		return KindCopy
 	case v != "" && v[0] >= 'a' && v[0] <= 'z':
-		return "function"
+		return KindFunction
 	default:
-		return "field"
+		return KindField
 	}
+}
+
+// errorCodeRe matches the code token an error sentence carries.
+var errorCodeRe = regexp.MustCompile(`(?i)\(?\bcode\s+[0-9]{3,}\b`)
+
+// looksLikeSeedID matches "<word>-<word>-<digits>-<TAIL>", the seed kind's shape:
+// a lowercase kebab id ending in the four-character base32 tail.
+func looksLikeSeedID(v string) bool {
+	if v == "" || v[0] < 'a' || v[0] > 'z' || strings.ContainsAny(v, " /.") {
+		return false
+	}
+	parts := strings.Split(v, "-")
+	if len(parts) < 4 {
+		return false
+	}
+	tail := parts[len(parts)-1]
+	if len(tail) != 4 {
+		return false
+	}
+	for _, r := range tail {
+		if !((r >= 'A' && r <= 'Z') || (r >= '2' && r <= '7')) {
+			return false
+		}
+	}
+	for _, p := range parts[:len(parts)-2] {
+		if p == "" || p[0] < 'a' || p[0] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeStorageKey matches "<slug>.<word>.v<N>", the storage kind's shape.
+func looksLikeStorageKey(v string) bool {
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	return strings.HasPrefix(parts[2], "v") && len(parts[2]) > 1 && !strings.ContainsAny(v, " /")
+}
+
+// looksLikeVersion matches "1.2.3-TAIL", the config kind's shape.
+func looksLikeVersion(v string) bool {
+	parts := strings.SplitN(v, "-", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	dots := strings.Split(parts[0], ".")
+	if len(dots) != 3 {
+		return false
+	}
+	for _, d := range dots {
+		if d == "" {
+			return false
+		}
+		for _, r := range d {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return len(parts[1]) == 4
 }
 
 // looksLikeSKU matches the "<PFX>-<digits>-<letter>" shape Generate emits.

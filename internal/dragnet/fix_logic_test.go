@@ -420,9 +420,10 @@ func TestLogicShippedDeletedModuleIsEmptyAndClosed(t *testing.T) {
 	}
 }
 
-// StudyForge's db.ts is a localStorage layer. It has rules and an export, so the
-// move would scaffold a server that cannot run it: no move_to_server fix is offered,
-// and the logic finding stays in the report for a human.
+// StudyForge's db.ts is a localStorage layer with sample cards: it names the
+// rule's words (ease, interval) beside decimals, but that is data. The logic
+// finding sits on scheduler.ts, the module that computes, and no move_to_server
+// fix is offered for db.ts.
 func TestMoveLogicRefusesStudyForgeDB(t *testing.T) {
 	ctx := context.Background()
 	root := copyDemoTree(t, filepath.Join("..", "..", "demo", "studyforge"))
@@ -434,26 +435,26 @@ func TestMoveLogicRefusesStudyForgeDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := 0
 	for _, fx := range fixes {
-		if fx.Kind != KindMoveLogic {
-			continue
-		}
-		n++
-		if fx.Path == "src/lib/db.ts" {
+		if fx.Kind == KindMoveLogic && fx.Path == "src/lib/db.ts" {
 			t.Fatalf("move_to_server offered for src/lib/db.ts: %+v", fx)
 		}
 	}
-	t.Logf("MEASURE: studyforge move_to_server offers after browser-only guard: %d", n)
 
-	inReport := false
+	atScheduler := false
 	for _, f := range rep.Findings {
-		if f.Category == CatLogic && f.Location.File == "src/lib/db.ts" {
-			inReport = true
+		if f.Category != CatLogic {
+			continue
+		}
+		if f.Location.File == "src/lib/db.ts" {
+			t.Errorf("the localStorage layer is reported as the logic: %+v", f)
+		}
+		if f.Location.File == "src/lib/scheduler.ts" {
+			atScheduler = true
 		}
 	}
-	if !inReport {
-		t.Fatal("the logic finding for src/lib/db.ts left the report")
+	if !atScheduler {
+		t.Fatal("the logic finding is not on src/lib/scheduler.ts")
 	}
 }
 

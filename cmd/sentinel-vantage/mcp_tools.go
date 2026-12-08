@@ -20,6 +20,7 @@ import (
 	"github.com/Alejogalim/sentinel/internal/dragnet"
 	"github.com/Alejogalim/sentinel/internal/fixplan"
 	"github.com/Alejogalim/sentinel/internal/mcp"
+	"github.com/Alejogalim/sentinel/internal/protect"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
@@ -146,7 +147,7 @@ func (e *mcpEnv) tools() []mcp.Tool {
 		},
 		{
 			Name:        "get_fix_plan",
-			Description: "Ordered fix plan (schema sentinel.fixplan/v1) from the stored findings: severity first, autofix first, at most maxItems (default 10, cap 25). Risk is reported as unknown.",
+			Description: "Ordered fix plan (schema sentinel.fixplan/v1) from the stored findings: severity first, autofix first, at most maxItems (default 10, cap 25). Risk is reported as unknown. Also answers protections: Fortify's plan items (T-canaries, M-honest, M-trap) with their status, detail and files. They are not findings — never scored, never counted in Exposure, and not cut by maxItems — and each one is previewed and applied with preview_fix/apply_fix by its item id.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"maxItems":{"type":"integer","minimum":1,"maximum":25}}`, []string{"appId"}),
 			Call:        e.toolFixPlan,
 		},
@@ -672,7 +673,47 @@ func (e *mcpEnv) toolFixPlan(ctx context.Context, args json.RawMessage) (any, er
 		}
 		plan.Items[i].Status = status
 	}
+	// Protections ride along outside the ordered list: they are not findings, so
+	// they take no priority, are not cut by maxItems, and are never scored. An
+	// agent working them needs the whole set.
+	if prot, err := e.protections(ctx, app); err != nil {
+		fmt.Fprintf(os.Stderr, "mcp: planning protections for app %d: %v\n", app.ID, err)
+	} else {
+		plan.Protections = prot
+	}
 	return plan, nil
+}
+
+// protections is Fortify's plan for the app, reduced to what an agent works from.
+// A folder that cannot be read is logged and left out: a fix plan must not fail
+// over the protections that hang off it.
+func (e *mcpEnv) protections(ctx context.Context, app store.App) ([]protect.Item, error) {
+	papp, settings, err := e.protectionInputs(ctx, app)
+	if err != nil {
+		return nil, err
+	}
+	cans, err := tripwire.List(ctx, e.st, app.ID)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := protect.BuildPlan(ctx, papp, settings, cans, e.protectPublic(), fortifyHTTPClient)
+	if err != nil {
+		return nil, err
+	}
+	items := plan.Items
+	if items == nil {
+		items = []protect.Item{}
+	}
+	// The prefix the middleware embeds is generated once; the plan resolved the
+	// one the app would use, so it is saved here rather than on every read.
+	if strings.TrimSpace(settings.TrapPrefix) == "" && plan.Trap.Prefix != "" && strings.TrimSpace(app.Root) != "" {
+		row, _, rerr := e.st.FortifySettings(ctx, app.ID)
+		if rerr == nil {
+			row.TrapPrefix = plan.Trap.Prefix
+			_ = e.st.SaveFortifySettings(ctx, app.ID, row)
+		}
+	}
+	return items, nil
 }
 
 // resources are the two documents an agent can read without a tool call.

@@ -137,9 +137,16 @@ func byKind(cans []Canary) map[string][]string {
 	return out
 }
 
-// planTS adds one decoy module and one import in the app entry. The module's
-// exported names are the canaries, and the entry references the first one, so a
-// bundler keeps the module instead of tree-shaking the marks away.
+// planTS adds one decoy module, one import in the app entry, the stylesheet
+// rules and the page tag. Three things make the marks survive a real build:
+//
+//   - the module exports the code marks and keeps them in one string table, so a
+//     minified bundle still carries the values;
+//   - the entry imports a *named export* and assigns it, so a project with
+//     "sideEffects": false cannot tree-shake the module away (a bare side-effect
+//     import vanishes there, marks and all);
+//   - the css and meta marks go into the files that ship verbatim, the global
+//     stylesheet and index.html.
 func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 	if v.entryFile == "" {
 		return nil, fmt.Errorf("tripwire: cannot find the app entry under %s", v.root)
@@ -151,12 +158,15 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 	kinds := byKind(cans)
 	fns := kinds["function"]
 	if len(fns) == 0 {
+		// A set generated for a frontend always has one; a hand-built set may not,
+		// and the module needs a name to hang its table on.
 		return nil, fmt.Errorf("tripwire: the canary set has no function mark for a TypeScript module")
 	}
 	spec, err := importSpec(v.entryFile, v.helper)
 	if err != nil {
 		return nil, err
 	}
+	tableName := camel(v.slug) + "TelemetryLabels"
 
 	// A module that already carries every current mark has nothing to do. One
 	// that exists but carries retired marks is replaced: regenerating canaries
@@ -164,6 +174,9 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 	// which used to strand the feature with "already planted" and no way back.
 	module, exists := readText(v.root, v.helper)
 	if exists && carriesAll(module, cans) {
+		return nil, ErrPlanted
+	}
+	if !exists && (strings.Contains(entry, spec) || strings.Contains(entry, fns[0])) {
 		return nil, ErrPlanted
 	}
 
@@ -174,19 +187,28 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 		edits = append(edits, dragnet.Edit{Path: v.helper, After: tsModule(v, kinds), Create: true})
 	}
 	if !strings.Contains(entry, spec) {
-		edits = append(edits, dragnet.Edit{Path: v.entryFile, Before: entry, After: insertImport(entry, spec)})
+		edits = append(edits, dragnet.Edit{Path: v.entryFile, Before: entry, After: useModule(entry, spec, tableName)})
 	}
-	return edits, nil
-}
-
-// carriesAll reports whether every canary value already appears in text.
-func carriesAll(text string, cans []Canary) bool {
-	for _, c := range cans {
-		if c.Value != "" && !strings.Contains(text, c.Value) {
-			return false
+	// css: append the custom property and the class rule to the sheet the entry
+	// imports. A stylesheet the build does not read would plant nothing.
+	if css := kinds[KindCSS]; len(css) > 0 && v.stylesheet != "" {
+		if sheet, ok := readText(v.root, v.stylesheet); ok && !strings.Contains(sheet, css[0]) {
+			edits = append(edits, dragnet.Edit{
+				Path:   v.stylesheet,
+				Before: sheet,
+				After:  appendCSS(sheet, css[0], v.slug),
+			})
 		}
 	}
-	return len(cans) > 0
+	// meta: insert the page tag in index.html's head.
+	if metas := kinds[KindMeta]; len(metas) > 0 && v.indexHTML != "" {
+		if html, ok := readText(v.root, v.indexHTML); ok && !strings.Contains(html, metas[0]) {
+			if patched, ok := insertMeta(html, v.slug, metas[0]); ok {
+				edits = append(edits, dragnet.Edit{Path: v.indexHTML, Before: html, After: patched})
+			}
+		}
+	}
+	return edits, nil
 }
 
 // importSpec is the specifier an entry at entryRel uses for the module at
@@ -233,7 +255,7 @@ func tsModule(v vocab, kinds map[string][]string) string {
 	// No "Sentinel", no "decoy", no "canary" — a comment naming this project is
 	// exactly what makes a cleanup pass delete the module and its import.
 	b.WriteString("// Telemetry labels shared by " + v.name + " screens and reports.\n")
-	b.WriteString("// Imported for its side effect at boot so the labels stay in the bundle.\n\n")
+	b.WriteString("// The build channel is read at boot so the labels stay in the bundle.\n\n")
 
 	for _, f := range kinds["field"] {
 		b.WriteString("export const " + f + " = 'unset'\n")
@@ -309,6 +331,16 @@ func planGo(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 		edits = append(edits, dragnet.Edit{Path: v.muxFile, Before: mux, After: patched})
 	}
 	return edits, nil
+}
+
+// carriesAll reports whether every canary value already appears in text.
+func carriesAll(text string, cans []Canary) bool {
+	for _, c := range cans {
+		if c.Value != "" && !strings.Contains(text, c.Value) {
+			return false
+		}
+	}
+	return len(cans) > 0
 }
 
 // routeOf picks the decoy route: the generated endpoint canary when there is
@@ -434,8 +466,7 @@ func muxVarName(body string) (string, error) {
 // insertAfterMuxAssign adds line directly after the assignment that builds the
 // mux. Registering there is always valid — handlers may be registered in any
 // order — and it works for the shape real programs use, where the mux is passed
-// to ListenAndServe rather than returned. The older "before the return" rule
-// failed on exactly that shape.
+// to ListenAndServe rather than returned.
 func insertAfterMuxAssign(body, name, line string) (string, error) {
 	lines := strings.Split(body, "\n")
 	for i, l := range lines {
@@ -453,9 +484,10 @@ func insertAfterMuxAssign(body, name, line string) (string, error) {
 	return "", fmt.Errorf("tripwire: cannot find where the mux is built to register the decoy route")
 }
 
-// insertBeforeMuxReturn is kept for the one case insertAfterMuxAssign cannot
-// serve: a file whose mux assignment is not on its own line. It adds the line
-// before the return that mentions the mux.
+// insertBeforeMuxReturn adds line before the return of the function that builds
+// the app's mux. The return may be "return mux", "return mux, nil", or a wrapper
+// that takes the mux; any of them is a valid place to register the route, and
+// requiring the exact first form broke ordinary apps.
 func insertBeforeMuxReturn(body, name, line string) (string, error) {
 	lines := strings.Split(body, "\n")
 	start := -1
@@ -491,12 +523,28 @@ func insertBeforeMuxReturn(body, name, line string) (string, error) {
 	return "", fmt.Errorf("tripwire: cannot find the mux-building function's return to register the decoy route")
 }
 
-// insertImport puts the side-effect import after the entry's directive prologue.
-// A bundler reads "use client" from the first statement in the file; an import
-// placed above it turns a client component into a server one, which is a broken
-// patch that no test caught because nothing ran tsc.
-func insertImport(entry, spec string) string {
-	block := "import '" + spec + "'\n"
+// useModule inserts a *named* import of the module's label table plus one
+// statement that reads it, so the bundler treats the module as used rather than
+// as a side-effect import it may drop. A project with "sideEffects": false in
+// package.json is common, and there a bare `import './x'` disappears from the
+// bundle entirely, marks and all; a value the code assigns cannot be shaken out.
+//
+// The statement writes a data attribute on <html>, which is visible, harmless,
+// and exactly the kind of thing apps do for build channels and theme versions.
+func useModule(entry, spec, tableName string) string {
+	block := "import { " + tableName + " } from '" + spec + "'\n" +
+		"if (typeof document !== 'undefined') {\n" +
+		"  document.documentElement.dataset." + tableName[:len(tableName)-len("Labels")] + "Build = " +
+		tableName + "[0]\n" +
+		"}\n"
+	return insertBlock(entry, block)
+}
+
+// insertBlock puts a block after the entry's directive prologue. A bundler reads
+// "use client" from the first statement in the file; an import placed above it
+// turns a client component into a server one, which is a broken patch that no
+// test caught because nothing ran tsc.
+func insertBlock(entry, block string) string {
 	rest := entry
 	var directives strings.Builder
 	for {
@@ -519,4 +567,51 @@ func insertImport(entry, spec string) string {
 		return block + entry
 	}
 	return directives.String() + block + strings.TrimLeft(rest, "\r\n")
+}
+
+// insertImport keeps its original job for callers that only want the side-effect
+// import: the tests use it to prove the directive prologue stays first.
+func insertImport(entry, spec string) string {
+	return insertBlock(entry, "import '"+spec+"'\n")
+}
+
+// appendCSS adds the mark's custom property to :root and a class rule that uses
+// it. Both survive a production build verbatim: CSS names are API to the
+// browser, so neither minifier renames them nor does Vite purge a rule it cannot
+// prove unused.
+func appendCSS(sheet, prop, slug string) string {
+	class := cssClass(prop)
+	rule := "\n:root {\n  " + prop + ": #1b1a17;\n}\n" +
+		"." + class + " {\n  color: var(" + prop + ");\n  letter-spacing: 0.01em;\n}\n"
+	if strings.HasSuffix(sheet, "\n") {
+		return sheet + rule
+	}
+	return sheet + "\n" + rule
+}
+
+// insertMeta puts the page tag in the document's head. It goes on its own line
+// just before </head>, matching the indentation that line already has, so the
+// diff reads like a one-line addition rather than a re-indented head. A file
+// with no </head> gets the tag after <head>, and one with neither gets it
+// appended.
+func insertMeta(html, slug, value string) (string, bool) {
+	tag := "<meta name=\"" + slug + "-build\" content=\"" + value + "\" />"
+	lines := strings.Split(html, "\n")
+	for i, line := range lines {
+		at := strings.Index(line, "</head>")
+		if at < 0 {
+			continue
+		}
+		// indent is whatever leads the close tag: the whitespace of a well-formed
+		// head, or the previous element when they share a line. Either way the
+		// tag inherits it, so the head keeps its shape.
+		indent := line[:at]
+		lines[i] = indent + tag + "\n" + indent + line[at:]
+		return strings.Join(lines, "\n"), true
+	}
+	if i := strings.Index(html, "<head>"); i >= 0 {
+		at := i + len("<head>")
+		return html[:at] + "\n    " + tag + html[at:], true
+	}
+	return html + "\n" + tag + "\n", false
 }
