@@ -176,3 +176,32 @@ func TestRedactCommonSecretShapes(t *testing.T) {
 		}
 	}
 }
+
+// Provider shapes added to the API_KEY alternation. Built at runtime so no
+// provider-shaped literal lands in source.
+func TestRedactWidenedKeyShapes(t *testing.T) {
+	body := strings.Repeat("aB3dE5fG7hJ9", 3)
+	cases := []struct {
+		name, in, want string
+	}{
+		{name: "anthropic", in: "sk-ant-" + "api03-" + body, want: "[API_KEY_1]"},
+		{name: "groq", in: "gsk_" + strings.Repeat(body, 2), want: "[API_KEY_1]"},
+		{name: "gitlab pat", in: "glpat-" + body[:20], want: "[API_KEY_1]"},
+		{name: "huggingface", in: "hf_" + strings.Repeat("aBcDeFgHiJ", 4), want: "[API_KEY_1]"},
+		{name: "slack bot", in: "xoxb-" + body, want: "[API_KEY_1]"},
+		{name: "npm", in: "npm_" + body, want: "[API_KEY_1]"},
+		{name: "aws temporary", in: "ASIA" + "2345ABCDEFGHIJKL", want: "[API_KEY_1]"},
+		{name: "short groq prefix is not a key", in: "gsk_short", want: "gsk_short"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, reds := Redact(tc.in)
+			if out != tc.want {
+				t.Fatalf("out = %q, want %q", out, tc.want)
+			}
+			if (tc.want == tc.in) != (len(reds) == 0) {
+				t.Fatalf("redactions = %+v for %q", reds, tc.in)
+			}
+		})
+	}
+}

@@ -1,69 +1,28 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { api, type ApplyResult, type Consent, type Finding, type ScanReport } from '../lib/api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { api, type DismissResult, type Finding } from '../lib/api'
 import type { AppView } from '../lib/useApps'
-import { ChevronDown } from 'lucide-react'
 import { AiTriageToggle } from '../components/AiTriageToggle'
+import { AgentFixDialog } from '../components/AgentFixDialog'
 import { ConsentDialog } from '../components/ConsentDialog'
+import { DismissFindingDialog } from '../components/DismissFindingDialog'
+import { DismissedList } from '../components/DismissedList'
 import { FixDialog } from '../components/FixDialog'
-import { Badge } from '../components/ui/badge'
+import { FindingList } from '../components/dragnet/FindingList'
+import { NextStep, type AgentChoice } from '../components/dragnet/NextStep'
+import { ScoreHero } from '../components/dragnet/ScoreHero'
+import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
-import { useAIStatus } from '../lib/useAIStatus'
+import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { useAgentChoice } from '../lib/useAgentChoice'
+import { useDragnetScan } from '../lib/useDragnetScan'
 import { copyText } from '../lib/clipboard'
-import type { CoreStatus } from '../lib/useCore'
-import { cn } from '../lib/utils'
-import { copyabilityBand, copyabilityOf } from '../lib/score'
-import {
-  SEVERITIES,
-  categoryLabel,
-  countTotals,
-  filterGroups,
-  type FindingCounts,
-  groupFindings,
-  shortLocation,
-} from '../lib/findings'
 import { useAppSelection } from '../lib/appSelection'
+import type { CoreStatus } from '../lib/useCore'
+import { splitNotes, useDragnetReport, useDragnetWork } from '../lib/useDragnetReport'
+import { copyabilityOf } from '../lib/score'
+import { countTotals, filterGroups, groupFindings, shortLocation } from '../lib/findings'
 
-const severityTone: Record<Finding['severity'], string> = {
-  critical: 'bg-ember text-void border-ember',
-  high: 'border-ember/70 text-ember',
-  medium: 'border-ash/40 text-ivory',
-  low: 'border-seam text-ash',
-}
-
-const severityText: Record<Finding['severity'], string> = {
-  critical: 'text-ember',
-  high: 'text-ember',
-  medium: 'text-ivory',
-  low: 'text-ash',
-}
-
-const severityRail: Record<Finding['severity'], string> = {
-  critical: 'bg-ember',
-  high: 'bg-ember/70',
-  medium: 'bg-ash/40',
-  low: 'bg-seam',
-}
-
-/** Wall-clock time of a scan, HH:MM. */
-function clock(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return 'unknown time'
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-
-/** A note is about AI triage if the core names it; the core owns the wording. */
-function isTriageNote(n: string) {
-  return /\b(ai|triage|llm|chunks?)\b/i.test(n)
-}
-
-/** Drop the leading "AI triage:" the screen already says, keep the facts. */
-function tidyTriageNote(n: string) {
-  const stripped = n
-    .replace(/^\s*(?:(?:ai|llm)[\s-]*)?triage(?:d)?\s*[:\-–—]?\s*/i, '')
-    .trim()
-  return stripped || n.trim()
-}
+type UiState = 'never' | 'scanning' | 'ready' | 'working' | 'clean'
 
 export function Dragnet({
   apps,
@@ -74,294 +33,285 @@ export function Dragnet({
   status: CoreStatus
   onOpenApps: () => void
 }) {
-  const { selectedId: selected, setSelectedId: setSelected } = useAppSelection()
-  const [report, setReport] = useState<ScanReport | null>(null)
-  const [scanning, setScanning] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  /** The finding whose patch is open in the dialog. */
-  const [fixFor, setFixFor] = useState<Finding | null>(null)
-  /** The button that opened the dialog, so focus returns there when it closes. */
-  const fixTrigger = useRef<HTMLButtonElement | null>(null)
-  /** The finding whose details are expanded in the table. */
-  const [expanded, setExpanded] = useState<string | null>(null)
-  /** The finding whose panel is sliding shut; it unmounts when the slide ends. */
-  const [closing, setClosing] = useState<string | null>(null)
-  const closeTimer = useRef<number | undefined>(undefined)
-  /** Table filters: severity chip plus a free-text filter. */
-  const [severityFilter, setSeverityFilter] = useState<'all' | Finding['severity']>('all')
-  const [query, setQuery] = useState('')
-  const [openGroups, setOpenGroups] = useState<Set<Finding['category']>>(new Set())
-  const [showAll, setShowAll] = useState<Set<Finding['category']>>(new Set())
-  /** findingId -> file the core wrote, so a row can say what already happened. */
-  const [applied, setApplied] = useState<Record<string, string>>({})
-  const [aiOn, setAiOn] = useState(false)
-  /** Cloud AI: review the redacted chunks before anything is sent. */
-  const [consentOpen, setConsentOpen] = useState(false)
-  /** The cloud preview awaiting approval before any chunk leaves the machine. */
-  const [consent, setConsent] = useState<Consent | null>(null)
-  /** Offers the rules-only scan after a 409 or after the user declines consent. */
-  const [rulesOnly, setRulesOnly] = useState(false)
-  /** True while acceptConsent runs, so closing the dialog is not read as a decline. */
-  const consentAccepted = useRef(false)
-  /** One sentence for screen readers per scan; the visual screen says the rest. */
-  const [announcement, setAnnouncement] = useState('')
-
-  const ai = useAIStatus(status)
+  const { selectedId: selected } = useAppSelection()
+  const app = apps.find((a) => a.id === selected)
+  const hasFolder = Boolean(app?.root)
   /** The app currently on screen, for results that arrive after a switch. */
   const selectedRef = useRef<number | null>(selected)
+  const { choice, setChoice, agents } = useAgentChoice()
+
+  const [applyingAuto, setApplyingAuto] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+
+  /** Per-finding dialogs; the button that opened one gets focus back when it closes. */
+  const [fixFor, setFixFor] = useState<Finding | null>(null)
+  const [agentFor, setAgentFor] = useState<Finding | null>(null)
+  const [dismissFor, setDismissFor] = useState<Finding | null>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
+  /** Set on success: the row is gone, so focus goes to the note instead. */
+  const dismissDone = useRef(false)
+  const [dismissNote, setDismissNote] = useState<string | null>(null)
+  const dismissNoteRef = useRef<HTMLParagraphElement>(null)
+  /** Bumped after a dismissal so the dismissed list reloads its count. */
+  const [dismissVersion, setDismissVersion] = useState(0)
+  /** The dismissed count the list reports; null until it loads or after a switch. */
+  const [dismissedCount, setDismissedCount] = useState<number | null>(null)
+  /** The count the working toast last measured from; null outside a working state. */
+  const dismissBase = useRef<number | null>(null)
+
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const toastSeq = useRef(0)
+  const launching = useRef(false)
+
+  const pushToast = useCallback((text: string, tone: Toast['tone'] = 'ok') => {
+    toastSeq.current += 1
+    const id = toastSeq.current
+    setToasts((list) => [...list.slice(-2), { id, text, tone }])
+  }, [])
+
+  const dismissToast = useCallback(
+    (id: number) => setToasts((list) => list.filter((t) => t.id !== id)),
+    [],
+  )
+
+  const work = useDragnetWork(selected, pushToast)
+  const { set: setWork, finish: finishWork, working } = work
+
+  const onWatchExpired = useCallback(() => {
+    if (selectedRef.current !== null) setWork(selectedRef.current, null)
+  }, [setWork])
+
+  const { report, history, fixed, applyReport, refresh } = useDragnetReport(
+    selected,
+    status,
+    working?.since ?? null,
+    onWatchExpired,
+  )
+
+  const {
+    ai,
+    aiOn,
+    setAiOn,
+    scanning,
+    error,
+    rulesOnly,
+    announcement,
+    consent,
+    consentOpen,
+    runScan,
+    startScan,
+    acceptConsent,
+    changeConsentOpen,
+  } = useDragnetScan({
+    appId: selected,
+    appName: app?.name ?? 'the app',
+    status,
+    selectedRef,
+    onReport: applyReport,
+  })
 
   useEffect(() => {
     selectedRef.current = selected
   }, [selected])
 
-  // A report, its applied fixes and a pending preview belong to one app;
-  // switching app starts clean rather than approving another app's code.
+  // A switch clears the per-finding dialogs and the note, so nothing from one app acts on another.
   useEffect(() => {
-    setApplied({})
     setFixFor(null)
-    setConsent(null)
-    setReport(null)
-    setConsentOpen(false)
-    setRulesOnly(false)
+    setAgentFor(null)
+    setDismissFor(null)
+    setDismissNote(null)
+    setDismissedCount(null)
+    setActionError(null)
   }, [selected])
 
-  // A previous report for this app survives a screen switch.
+  // A stored report that is already clean ends a working state (a reload, or a
+  // watch tick that saw the fixes land).
   useEffect(() => {
-    if (selected === null || status !== 'online') return
-    let alive = true
-    api
-      .report(selected)
-      .then((r) => alive && setReport(r))
-      .catch(() => alive && setReport(null))
-    return () => {
-      alive = false
-    }
-  }, [selected, status])
+    if (selected === null || working === null || report === null || report.findings.length > 0) return
+    finishWork(selected, copyabilityOf(report.score))
+  }, [report, working, selected, finishWork])
 
-  async function runScan(opts?: { ai?: boolean; consent?: boolean }) {
-    if (selected === null) return
-    const appId = selected
-    const name = apps.find((a) => a.id === appId)?.name ?? 'the app'
-    setScanning(true)
-    setError(null)
-    setRulesOnly(false)
-    setAnnouncement(`Scanning ${name}${opts?.ai ? ' with AI triage' : ''}…`)
-    try {
-      const next = await api.scan(appId, opts)
-      // The user may have picked another app mid-scan; its findings are not this
-      // app's and must not be shown as if they were.
-      if (appId !== selectedRef.current) {
-        setAnnouncement('')
-        return
-      }
-      setReport(next)
-      // A fresh report is the truth: a patched finding is only "fixed" if it is
-      // gone now, so drop the old notes.
-      setApplied({})
-      setAnnouncement(
-        `Scan finished. ${next.findings.length} ${
-          next.findings.length === 1 ? 'finding' : 'findings'
-        }. Copyability ${copyabilityOf(next.score)} out of 100 — higher is easier to clone.`,
-      )
-    } catch (e) {
-      if (appId !== selectedRef.current) {
-        setAnnouncement('')
-        return
-      }
-      const message = (e as Error).message
-      setError(message)
-      setAnnouncement(`Scan failed: ${message}`)
-    } finally {
-      setScanning(false)
-    }
-  }
+  const isWorking = working !== null
 
-  /**
-   * Every scan entry point goes through here. With triage off the scan is the
-   * rules-only path it always was; with it on a local model needs no preview, and
-   * a cloud one does — the scan waits for the user to approve the exact redacted
-   * chunks the core would send.
-   */
-  async function startScan() {
-    if (selected === null || scanning) return
-    setRulesOnly(false)
-    consentAccepted.current = false
-    if (!aiOn || ai.state !== 'ready' || !ai.ai.configured) {
-      await runScan()
-      return
-    }
-    if (ai.ai.local) {
-      await runScan({ ai: true })
-      return
-    }
-    setScanning(true)
-    setError(null)
-    try {
-      const preview = await api.consent(selected)
-      setConsent(preview)
-      setConsentOpen(true)
-    } catch (e) {
-      // 409 is the core saying there is no provider to preview for: the scan
-      // would be rules-only, so say that instead of opening a hollow dialog.
-      const err = e as { status?: number; message?: string }
-      setRulesOnly(err.status === 409)
-      setError(
-        err.status === 409
-          ? `${err.message ?? 'No AI provider configured'} — set SENTINEL_AI_PROVIDER=ollama or SENTINEL_AI_KEY, or scan without AI triage.`
-          : err.message || 'The scan did not run.',
-      )
-      setConsent(null)
-      setConsentOpen(false)
-    } finally {
-      setScanning(false)
-    }
-  }
-
-  async function acceptConsent() {
-    consentAccepted.current = true
-    setConsentOpen(false)
-    await runScan({ ai: true, consent: true })
-  }
-
-  /** Not now / Esc / overlay close: the user declined, so offer the rules-only scan. */
-  function changeConsentOpen(open: boolean) {
-    setConsentOpen(open)
-    if (open) return
-    if (!consentAccepted.current) setRulesOnly(true)
-    consentAccepted.current = false
-  }
-
-  function noteApplied(result: ApplyResult, finding: Finding) {
-    const where = result.path || 'the file'
-    setApplied((m) => ({
-      ...m,
-      [finding.id]: result.branch ? `${where} on ${result.branch}` : where,
-    }))
-  }
-
-  const app = apps.find((a) => a.id === selected)
-  const notes = report?.notes ?? []
-  const triageLine = notes
-    .filter(isTriageNote)
-    .map(tidyTriageNote)
-    .filter(Boolean)
-    .join(' · ')
-  const otherNotes = notes.filter((n) => !isTriageNote(n))
-  const copyability = report ? copyabilityOf(report.score) : 0
-  const band = copyabilityBand(copyability)
-
-  const grouped = useMemo(() => groupFindings(report?.findings ?? []), [report])
-  const totals = useMemo(() => countTotals(grouped), [grouped])
-  const filtering = severityFilter !== 'all' || query.trim() !== ''
-  const visibleGroups = useMemo(
-    () => filterGroups(grouped, severityFilter, query),
-    [grouped, severityFilter, query],
-  )
-  const matched = visibleGroups.reduce((n, g) => n + g.findings.length, 0)
-  const autofixCount = report?.findings.filter((f) => f.autofix).length ?? 0
-
-  useEffect(
-    () => () => {
-      if (closeTimer.current) window.clearTimeout(closeTimer.current)
-    },
-    [],
-  )
-
-  function toggleFinding(f: Finding) {
-    if (closeTimer.current) {
-      window.clearTimeout(closeTimer.current)
-      closeTimer.current = undefined
-    }
-    // Clicking again mid-close reopens instead of restarting the close.
-    if (closing === f.id) {
-      setClosing(null)
-      setExpanded(f.id)
-      return
-    }
-    if (expanded === f.id) {
-      setClosing(f.id)
-      // Fallback only: the animation's own end event unmounts the row, so a
-      // slow frame can never cut the slide short.
-      closeTimer.current = window.setTimeout(() => {
-        setExpanded(null)
-        setClosing(null)
-        closeTimer.current = undefined
-      }, 400)
-      return
-    }
-    setClosing(null)
-    setExpanded(f.id)
-  }
-
-  // A fresh scan opens only the categories that contain something critical.
-  const scannedAt = report?.scannedAt
+  // A poll that changed the report may carry agent dismissals: reload the dismissed list with it.
   useEffect(() => {
-    if (!report) return
-    const fresh = groupFindings(report.findings)
-    setOpenGroups(new Set(fresh.filter((g) => g.counts.critical > 0).map((g) => g.category)))
-    setShowAll(new Set())
-    setExpanded(null)
-    setClosing(null)
-    if (closeTimer.current) window.clearTimeout(closeTimer.current)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scannedAt])
+    if (isWorking) setDismissVersion((v) => v + 1)
+  }, [report, isWorking])
 
-  // Filtering reveals every match; clearing it returns to the default state
-  // (only categories with a critical finding open) rather than leaving all open.
-  const wasFiltering = useRef(false)
+  // Toasts when the dismissed count grows while the agent works; the base is the count last measured.
   useEffect(() => {
-    if (filtering) {
-      wasFiltering.current = true
-      setOpenGroups(new Set(grouped.map((g) => g.category)))
+    if (!isWorking) {
+      dismissBase.current = null
       return
     }
-    if (wasFiltering.current) {
-      wasFiltering.current = false
-      setOpenGroups(new Set(grouped.filter((g) => g.counts.critical > 0).map((g) => g.category)))
-    }
-  }, [filtering, grouped])
+    if (dismissedCount === null) return
+    const base = dismissBase.current
+    dismissBase.current = dismissedCount
+    const grew = base === null ? 0 : dismissedCount - base
+    if (grew > 0)
+      pushToast(`Your agent marked ${grew} ${grew === 1 ? 'finding' : 'findings'} as not an issue. Review them under Dismissed.`)
+  }, [isWorking, dismissedCount, pushToast])
 
-  function toggleGroup(category: Finding['category']) {
-    setOpenGroups((prev) => {
-      const next = new Set(prev)
-      if (next.has(category)) next.delete(category)
-      else next.add(category)
-      return next
+  /** A dismissal leaves the stored report: re-read it so findings and score match the core. */
+  function afterDismiss(appId: number, result: DismissResult) {
+    dismissDone.current = true
+    setDismissVersion((v) => v + 1)
+    const said = `Marked as not an issue. ${result.dismissed} dismissed for this app.`
+    setDismissNote(said)
+    window.requestAnimationFrame(() => dismissNoteRef.current?.focus())
+    refresh().catch(() => {
+      if (selectedRef.current === appId)
+        setDismissNote(`${said} The report did not refresh; scan again to see the new score.`)
     })
   }
 
-  function revealGroup(category: Finding['category']) {
-    setOpenGroups((prev) => new Set(prev).add(category))
-    document.getElementById(`h-${category}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  async function fixAuto() {
+    if (selected === null || applyingAuto || !report) return
+    const appId = selected
+    const before = copyabilityOf(report.score)
+    setApplyingAuto(true)
+    setActionError(null)
+    try {
+      const res = await api.dragnetApplyAll(appId, { branch: true })
+      if (appId !== selectedRef.current) return
+      const after = copyabilityOf(res.score)
+      const n = res.applied.length
+      pushToast(
+        n === 0
+          ? 'No automatic fix was applied.'
+          : `Applied ${n} ${n === 1 ? 'fix' : 'fixes'}${res.branch ? ` on ${res.branch}` : ''}. Copyability ${before} → ${after}`,
+      )
+      await refresh().catch(() => {
+        if (appId === selectedRef.current)
+          setActionError('The fixes applied, but the report did not refresh. Scan again to see the new score.')
+      })
+    } catch (e) {
+      if (appId === selectedRef.current) setActionError((e as Error).message)
+    } finally {
+      setApplyingAuto(false)
+    }
   }
 
-  function clearFilters() {
-    setSeverityFilter('all')
-    setQuery('')
+  async function launchAgent(c: AgentChoice) {
+    if (selected === null || launching.current || !report) return
+    const appId = selected
+    launching.current = true
+    setChoice(c)
+    setActionError(null)
+    try {
+      const res = await api.agentLaunchMany(
+        appId,
+        { all: true },
+        { agent: c.agent, model: c.model.trim() || undefined },
+      )
+      if (appId !== selectedRef.current) return
+      if (!res.launched) {
+        setActionError('No terminal opened. Install a terminal the app can use, then try again.')
+        return
+      }
+      setWork(appId, { since: Date.now(), from: copyabilityOf(report.score) })
+      pushToast(`Opened a terminal in ${res.dir || app?.root || 'the app folder'}`)
+    } catch (e) {
+      if (appId === selectedRef.current) setActionError((e as Error).message)
+    } finally {
+      launching.current = false
+    }
   }
+
+  async function checkNow() {
+    if (selected === null) return
+    const appId = selected
+    const next = await runScan()
+    if (next && appId === selectedRef.current) finishWork(appId, copyabilityOf(next.score))
+  }
+
+  async function copyFix(f: Finding) {
+    const ok = await copyText(`${f.fix}\n\n${shortLocation(f)}`)
+    pushToast(
+      ok ? 'Fix copied. Paste it where it belongs.' : 'Copy failed. Select the fix text and copy it yourself.',
+      ok ? 'ok' : 'error',
+    )
+  }
+
+  /** Opens a per-finding dialog and remembers the button that did it. */
+  function open(set: (f: Finding) => void, f: Finding) {
+    returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    dismissDone.current = false
+    set(f)
+  }
+
+  function restoreFocus() {
+    window.requestAnimationFrame(() => returnFocus.current?.focus())
+  }
+
+  const grouped = useMemo(() => groupFindings(report?.findings ?? []), [report])
+  const counts = useMemo(() => countTotals(grouped), [grouped])
+  const shown = useMemo(
+    () => filterGroups(grouped, 'all', query).flatMap((g) => g.findings),
+    [grouped, query],
+  )
+  const autofixable = report?.findings.filter((f) => f.autofix).length ?? 0
+  const uiState: UiState = scanning
+    ? 'scanning'
+    : report === null
+      ? 'never'
+      : working
+        ? 'working'
+        : report.findings.length === 0
+          ? 'clean'
+          : 'ready'
+
+  /** The "f" key: the one next step the state offers. */
+  function primary() {
+    if (uiState === 'never' || uiState === 'clean') void startScan()
+    else if (uiState === 'working') void checkNow()
+    else if (uiState === 'ready') {
+      if (autofixable > 0) void fixAuto()
+      else if (hasFolder && choice) void launchAgent(choice)
+    }
+  }
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
+      if (document.querySelector('[role=dialog],[role=alertdialog]')) return
+      if (e.key === 's') {
+        e.preventDefault()
+        void startScan()
+      } else if (e.key === 'f') {
+        e.preventDefault()
+        primary()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const notes = splitNotes(report?.notes ?? [])
 
   return (
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-[13px] leading-[1.55] text-ash">
-            What your app hands to anyone who opens it: secrets, logic, source maps, prompts.
-          </p>
-        </div>
+        <p className="text-[13px] leading-[1.55] text-ash">
+          What your app hands to anyone who opens it: secrets, logic, source maps, prompts.
+        </p>
         <div className="flex items-start gap-2">
-          <AiTriageToggle
-            availability={ai}
-            enabled={aiOn}
-            onChange={setAiOn}
-            busy={scanning}
-          />
-          <Button
-            variant="primary"
-            onClick={startScan}
-            disabled={status !== 'online' || selected === null || scanning}
-          >
-            {scanning ? 'Scanning…' : 'Scan now'}
-          </Button>
+          <AiTriageToggle availability={ai} enabled={aiOn} onChange={setAiOn} busy={scanning} />
+          {uiState !== 'never' && (
+            <Button
+              variant="secondary"
+              onClick={() => void startScan()}
+              disabled={status !== 'online' || selected === null || scanning}
+            >
+              {scanning ? 'Scanning…' : 'Scan again'}
+              <kbd aria-hidden className="ml-2 rounded border border-current/40 px-1 font-mono text-[10px] leading-4 opacity-70">
+                S
+              </kbd>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -373,8 +323,7 @@ export function Dragnet({
         <Card className="py-12 text-center">
           <CardTitle className="text-[15px]">Nothing to scan yet</CardTitle>
           <CardBody className="mx-auto mt-2 max-w-[46ch] text-[13px]">
-            Add an app first — a live URL for a quick exposure check, or a source folder for the full
-            pass.
+            Add an app first — a live URL for a quick exposure check, or a source folder for the full pass.
           </CardBody>
           <Button variant="primary" className="mt-5" onClick={onOpenApps}>
             Add an app
@@ -382,533 +331,166 @@ export function Dragnet({
         </Card>
       )}
 
-      {error && (
-        <div
-          role="alert"
-          className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember"
-        >
-          <p className="font-medium">The scan did not run.</p>
-          <p className="mt-1 break-words">{error}</p>
-          <p className="mt-1 text-xs text-ash">
-            Nothing was uploaded. Check that the core is running, that the app still exists, then
-            scan again.
-          </p>
-        </div>
-      )}
+      {apps.length > 0 && (
+        <div className="space-y-5">
+          {error && (
+            <div role="alert" className="rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember">
+              <p className="font-medium">The scan did not run.</p>
+              <p className="mt-1 break-words">{error}</p>
+              <p className="mt-1 text-xs text-ash">
+                Nothing was uploaded. Check that the core is running, that the app still exists, then scan again.
+              </p>
+            </div>
+          )}
 
-      {rulesOnly && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-md border border-seam bg-basalt px-4 py-3">
-          <p className="text-sm text-ash">
-            The rules-only scan finds every leak Dragnet can see without a model. Nothing leaves
-            this machine.
-          </p>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => void runScan()}
-            disabled={scanning}
-          >
-            Scan without AI
-          </Button>
-        </div>
-      )}
-
-      {report && (
-        <div className="grid gap-5 [animation:fade-in_160ms_ease-out] lg:grid-cols-[240px_1fr]">
-          <div className="space-y-2">
-            <Card className="h-fit text-center">
-              <div className="text-[10px] uppercase tracking-widest text-ash">Copyability</div>
-              <div className={cn('mt-2 font-display text-6xl leading-none', band.tone)}>
-                {copyability}
-              </div>
-              <div className="mt-2 text-[11px] text-ash">
-                {band.label} · higher is easier to clone
-              </div>
-              <div aria-hidden className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-raised">
-                <div
-                  className={cn('h-full rounded-full', band.bar)}
-                  style={{ width: `${copyability}%` }}
-                />
-              </div>
-              <div className="mt-1 flex justify-between font-mono text-[10px] text-ash-dim">
-                <span>0</span>
-                <span>100</span>
-              </div>
-              <div className="mt-4 space-y-1 text-left text-[11px] text-ash">
-                <div className="flex justify-between">
-                  <span>Findings</span>
-                  <span className="text-ivory">{report.findings.length}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Files</span>
-                  <span className="text-ivory">{report.files}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Took</span>
-                  <span className="text-ivory">{Math.round(report.duration / 1e6)} ms</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Target</span>
-                  <span className="font-mono text-[10px] text-ivory">{report.kind}</span>
-                </div>
-              </div>
-              <p className="mt-3 text-[10px] text-ash-dim">Scanned {clock(report.scannedAt)}</p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="mt-1 h-7 w-full"
-                onClick={startScan}
-                disabled={status !== 'online' || scanning}
-              >
-                {scanning ? 'Scanning…' : 'Scan again'}
+          {rulesOnly && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-seam bg-basalt px-4 py-3">
+              <p className="text-sm text-ash">
+                The rules-only scan finds every leak Dragnet can see without a model. Nothing leaves this machine.
+              </p>
+              <Button type="button" variant="secondary" size="sm" onClick={() => void runScan()} disabled={scanning}>
+                Scan without AI
               </Button>
-              {otherNotes.length > 0 && (
-                <div className="mt-4 pt-3 text-left text-[10px] text-ash-dim">
-                  {otherNotes.map((n) => (
-                    <div key={n} className="mb-1">
-                      {n}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
+            </div>
+          )}
 
-            {triageLine && (
-              // One line, not the notes dump: what the AI step sent, in the core's
-              // own words. The full sentence stays in the DOM for screen readers.
-              <p className="truncate text-[11px] leading-snug text-ash" title={triageLine}>
-                <span className="text-ash">AI triage · </span>
-                {triageLine}
-              </p>
-            )}
-          </div>
+          {dismissNote && (
+            <p
+              ref={dismissNoteRef}
+              tabIndex={-1}
+              role="status"
+              className="rounded-md border border-verdigris/40 bg-void px-4 py-3 text-sm text-verdigris outline-none"
+            >
+              {dismissNote}
+            </p>
+          )}
 
-          <div className="space-y-3">
-            {report.kind === 'url' && report.findings.length > 0 && (
-              <p className="text-xs text-ash">
-                URL scans read the live page, so there is no file to patch. Copy a fix to take it to
-                your code.
-              </p>
-            )}
+          <ScoreHero
+            hardening={report?.score ?? null}
+            history={history}
+            counts={counts}
+            autofixable={autofixable}
+            scanning={scanning}
+            scannedAt={report?.scannedAt}
+            agentWorking={uiState === 'working'}
+          />
 
-            {report.findings.length === 0 ? (
-              <Card>
-                <CardTitle>Nothing found</CardTitle>
-                <CardBody className="mt-1">
-                  No secrets, no client-side business logic, no source maps. That is a good result —
-                  and an honest one: Dragnet only reports what it can see.
-                </CardBody>
-              </Card>
-            ) : (
-              <div className="space-y-4">
-                <Card className="px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                      <p className="text-[13px] text-ivory">
-                        {totals.total} findings · {grouped.length}{' '}
-                        {grouped.length === 1 ? 'category' : 'categories'}
-                        {autofixCount > 0 && ` · ${autofixCount} autofixable`}
-                      </p>
-                      <ul className="flex flex-wrap gap-3" aria-label="Findings by severity">
-                        {SEVERITIES.filter((s) => totals[s] > 0).map((sev) => (
-                          <li key={sev} className="flex items-baseline gap-1">
-                            <span className={cn('font-mono text-[12px]', severityText[sev])}>
-                              {totals[sev]}
-                            </span>
-                            <span className="text-[11px] text-ash">{sev}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setOpenGroups(new Set(grouped.map((g) => g.category)))}
-                        className="rounded px-1 text-ash transition-colors hover:text-ivory"
-                      >
-                        Expand all
-                      </button>
-                      <span aria-hidden className="text-ash-dim">
-                        ·
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setOpenGroups(new Set())}
-                        className="rounded px-1 text-ash transition-colors hover:text-ivory"
-                      >
-                        Collapse all
-                      </button>
-                    </div>
-                  </div>
+          <NextStep
+            state={uiState}
+            hasFolder={hasFolder}
+            counts={counts}
+            autofixable={autofixable}
+            applyingAuto={applyingAuto}
+            agents={agents}
+            choice={choice}
+            error={actionError}
+            onScan={() => void startScan()}
+            onFixAuto={() => void fixAuto()}
+            onFixWithAgent={(c) => void launchAgent(c)}
+            onChangeChoice={setChoice}
+            onCheckNow={() => void checkNow()}
+          />
 
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {grouped.map((g) => (
-                      <button
-                        key={g.category}
-                        type="button"
-                        onClick={() => revealGroup(g.category)}
-                        className="btn-fill rounded-full border border-seam px-2.5 py-1 text-[10px] text-ash [--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)] [--btn-hover-color:var(--color-gold-bright)]"
-                      >
-                        {g.label}
-                        <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{g.counts.total}</span>
-                        {g.counts.critical > 0 && (
-                          <span className="ml-1.5 text-ember">{g.counts.critical} crit</span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </Card>
+          {report && (notes.triage || notes.other.length > 0) && (
+            <div className="space-y-1 text-[12px] text-ash">
+              {notes.triage && <p>AI triage: {notes.triage}</p>}
+              {notes.other.map((n) => (
+                <p key={n}>{n}</p>
+              ))}
+            </div>
+          )}
 
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by severity">
-                    {(['all', ...SEVERITIES] as const).map((sev) => {
-                      const count = sev === 'all' ? totals.total : totals[sev]
-                      if (sev !== 'all' && count === 0) return null
-                      const active = severityFilter === sev
-                      return (
-                        <button
-                          key={sev}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setSeverityFilter(sev)}
-                          className={cn(
-                            'btn-fill rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide',
-                            '[--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)]',
-                            '[--btn-hover-color:var(--color-gold-bright)]',
-                            active
-                              ? 'border-gold/60 bg-raised text-ivory'
-                              : 'border-seam text-ash',
-                          )}
-                        >
-                          {sev}
-                          <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{count}</span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <div className="flex items-center gap-3">
-                    {filtering && (
-                      <span role="status" className="text-[11px] text-ash-dim">
-                        Showing {matched} of {totals.total}
-                      </span>
-                    )}
-                    <input
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder="Filter findings"
-                      aria-label="Filter findings"
-                      className="h-8 w-52 rounded-md border border-ash/40 bg-void/60 px-3 text-[12px] text-ivory placeholder:text-ash"
-                    />
-                  </div>
-                </div>
+          {report && report.kind === 'url' && report.findings.length > 0 && (
+            <p className="text-[12px] text-ash">
+              URL scans read the live page, so there is no file to patch. Copy a fix to take it to your code.
+            </p>
+          )}
 
-                {visibleGroups.length === 0 ? (
-                  <Card className="py-10 text-center">
-                    <p className="text-[13px] text-ash">No findings match this filter.</p>
-                    <Button variant="secondary" size="sm" className="mt-3" onClick={clearFilters}>
-                      Clear filters
-                    </Button>
-                  </Card>
-                ) : (
-                  <div className="space-y-3">
-                    {visibleGroups.map((g) => {
-                      const open = openGroups.has(g.category)
-                      const rows =
-                        filtering || showAll.has(g.category)
-                          ? g.findings
-                          : g.findings.slice(0, 8)
-                      return (
-                        <section
-                          key={g.category}
-                          aria-labelledby={`h-${g.category}`}
-                          className="overflow-hidden rounded-lg bg-panel"
-                        >
-                          <h3 id={`h-${g.category}`} className="m-0">
-                            <button
-                              type="button"
-                              aria-expanded={open}
-                              aria-controls={`rows-${g.category}`}
-                              onClick={() => toggleGroup(g.category)}
-                              className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40"
-                            >
-                              <ChevronDown
-                                aria-hidden
-                                className={cn(
-                                  'size-4 shrink-0 text-ash transition-transform',
-                                  open && 'rotate-180',
-                                )}
-                                strokeWidth={1.5}
-                              />
-                              <span className="text-[13px] text-ivory">{g.label}</span>
-                              <Pips counts={g.counts} />
-                              <span className="ml-auto font-mono text-[11px] text-ash-dim">
-                                {filtering ? g.findings.length : g.counts.total}
-                              </span>
-                              <span className="sr-only">
-                                {g.counts.critical} critical, {g.counts.high} high, {g.counts.medium}{' '}
-                                medium, {g.counts.low} low
-                              </span>
-                            </button>
-                          </h3>
+          {report && (
+            <FindingList
+              findings={shown}
+              fixed={fixed}
+              hasFolder={hasFolder}
+              query={query}
+              onQuery={setQuery}
+              onFixWithAgent={(f) => open(setAgentFor, f)}
+              onFixAuto={(f) => open(setFixFor, f)}
+              onCopyFix={(f) => void copyFix(f)}
+              onDismiss={(f) => open(setDismissFor, f)}
+            />
+          )}
 
-                          <div
-                            id={`rows-${g.category}`}
-                            inert={!open}
-                            className={cn(
-                              'grid overflow-hidden transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
-                              open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-                            )}
-                          >
-                            <div className="min-h-0">
-                            <table className="w-full border-collapse text-[13px]">
-                              <caption className="sr-only">
-                                {g.label}: {g.findings.length} findings
-                              </caption>
-                              <thead>
-                                <tr className="text-left">
-                                  <th scope="col" className="w-28 px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
-                                    Severity
-                                  </th>
-                                  <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
-                                    Evidence
-                                  </th>
-                                  <th scope="col" className="px-4 py-2 text-[10px] font-medium uppercase tracking-[0.08em] text-ash-dim">
-                                    Location
-                                  </th>
-                                  <th scope="col" className="w-10 px-4 py-2">
-                                    <span className="sr-only">Details</span>
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {rows.map((f) => {
-                                  const isOpen = expanded === f.id && closing !== f.id
-                                  const showDetail = isOpen || closing === f.id
-                                  return (
-                                    <Fragment key={f.id}>
-                                      <tr
-                                        className="cursor-pointer even:bg-white/[0.015] hover:bg-raised/40"
-                                        onClick={() => {
-                                          // Let people select evidence text without toggling.
-                                          if (window.getSelection()?.toString()) return
-                                          toggleFinding(f)
-                                        }}
-                                      >
-                                        <td className="relative px-4 py-2.5">
-                                          <span
-                                            aria-hidden
-                                            className={cn(
-                                              'absolute left-0 top-0 h-full w-0.5',
-                                              severityRail[f.severity],
-                                            )}
-                                          />
-                                          <span
-                                            className={cn(
-                                              'text-[10px] uppercase tracking-[0.08em]',
-                                              severityText[f.severity],
-                                            )}
-                                          >
-                                            {f.severity}
-                                          </span>
-                                        </td>
-                                        <td
-                                          className="max-w-[46ch] truncate px-4 py-2.5 text-ivory"
-                                          title={f.evidence}
-                                        >
-                                          {f.evidence}
-                                        </td>
-                                        <td
-                                          className="max-w-[38ch] truncate px-4 py-2.5 font-mono text-[11px] text-ash"
-                                          title={shortLocation(f)}
-                                        >
-                                          {shortLocation(f)}
-                                        </td>
-                                        <td className="px-4 py-1.5 text-right">
-                                          <button
-                                            type="button"
-                                            aria-expanded={isOpen}
-                                            aria-controls={`finding-${f.id}`}
-                                            className="rounded p-1 text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                                          >
-                                            <ChevronDown
-                                              aria-hidden
-                                              className={cn(
-                                                'size-4 transition-transform',
-                                                isOpen && 'rotate-180',
-                                              )}
-                                              strokeWidth={1.5}
-                                            />
-                                            <span className="sr-only">
-                                              {isOpen ? 'Hide' : 'Show'} details for {shortLocation(f)}
-                                            </span>
-                                          </button>
-                                        </td>
-                                      </tr>
-                                      {showDetail && (
-                                        <tr id={`finding-${f.id}`} className="bg-void/40">
-                                          <td colSpan={4} className="p-0">
-                                            <div
-                                              onAnimationEnd={() => {
-                                                if (closing !== f.id) return
-                                                if (closeTimer.current) {
-                                                  window.clearTimeout(closeTimer.current)
-                                                  closeTimer.current = undefined
-                                                }
-                                                setExpanded(null)
-                                                setClosing(null)
-                                              }}
-                                              className={cn(
-                                                'grid grid-rows-[1fr] overflow-hidden',
-                                                isOpen
-                                                  ? '[animation:detail-open_170ms_cubic-bezier(0.23,1,0.32,1)]'
-                                                  : '[animation:detail-close_160ms_cubic-bezier(0.45,0,0.9,1)_forwards]',
-                                              )}
-                                            >
-                                              <div className="min-h-0">
-                                                <div className="px-4 py-4">
-                                            <p className="overflow-hidden rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
-                                              {f.evidence}
-                                            </p>
-                                            <div className="mt-3 grid gap-4 rounded-md bg-void/40 p-4 md:grid-cols-2">
-                                              <div className="relative pl-4">
-                                                <span
-                                                  aria-hidden
-                                                  className="absolute left-0 top-0 h-full w-0.5 rounded-full bg-amber/80"
-                                                />
-                                                <div className="text-[10px] uppercase tracking-[0.08em] text-amber">
-                                                  Why it matters
-                                                </div>
-                                                <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
-                                                  {f.why}
-                                                </p>
-                                              </div>
-                                              <div className="relative pl-4">
-                                                <span
-                                                  aria-hidden
-                                                  className="absolute left-0 top-0 h-full w-0.5 rounded-full bg-verdigris"
-                                                />
-                                                <div className="text-[10px] uppercase tracking-[0.08em] text-verdigris">
-                                                  Fix
-                                                </div>
-                                                <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
-                                                  {f.fix}
-                                                </p>
-                                              </div>
-                                            </div>
-                                            {report.kind === 'url' ? (
-                                              <div className="mt-3">
-                                                <CopyFixButton finding={f} />
-                                              </div>
-                                            ) : (
-                                              f.autofix && (
-                                                <div className="mt-3 flex flex-wrap items-center gap-3">
-                                                  <Badge tone="gold">autofix available</Badge>
-                                                  <Button
-                                                    type="button"
-                                                    variant="secondary"
-                                                    size="sm"
-                                                    onClick={(e) => {
-                                                      fixTrigger.current = e.currentTarget
-                                                      setFixFor(f)
-                                                    }}
-                                                  >
-                                                    Fix…
-                                                    <span className="sr-only">
-                                                      {' '}
-                                                      — {shortLocation(f)}
-                                                    </span>
-                                                  </Button>
-                                                  {applied[f.id] && (
-                                                    <span className="text-[11px] text-verdigris">
-                                                      patched{' '}
-                                                      <span className="font-mono">{applied[f.id]}</span>{' '}
-                                                      · scan again to verify
-                                                    </span>
-                                                  )}
-                                                </div>
-                                              )
-                                            )}
-                                                </div>
-                                              </div>
-                                            </div>
-                                          </td>
-                                        </tr>
-                                      )}
-                                    </Fragment>
-                                  )
-                                })}
-                                {!filtering && g.findings.length > 8 && (
-                                  <tr>
-                                    <td colSpan={4} className="px-4 py-2">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setShowAll((prev) => {
-                                            const next = new Set(prev)
-                                            if (next.has(g.category)) next.delete(g.category)
-                                            else next.add(g.category)
-                                            return next
-                                          })
-                                        }
-                                        className="rounded text-[11px] text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                                      >
-                                        {showAll.has(g.category)
-                                          ? 'Show fewer'
-                                          : `Show all ${g.findings.length}`}
-                                      </button>
-                                    </td>
-                                  </tr>
-                                )}
-                              </tbody>
-                            </table>
-                            </div>
-                          </div>
-                        </section>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          {report && selected !== null && (
+            <DismissedList key={selected} appId={selected} refreshKey={dismissVersion} onCount={setDismissedCount} />
+          )}
+
+          {!report && !scanning && (
+            <p className="text-sm text-ash">
+              Run a scan. URL scans read only the page and its scripts; folder scans read your source and respect{' '}
+              <code className="font-mono text-ivory">.gitignore</code>.
+            </p>
+          )}
         </div>
       )}
-
-      {!report && apps.length > 0 && (
-        <p className="text-sm text-ash">
-          Pick an app and run a scan. URL scans read only the page and its scripts; folder scans read
-          your source and respect <code className="font-mono text-ivory">.gitignore</code>.
-        </p>
-      )}
-
-      {app && !report && scanning && <p className="mt-4 text-sm text-ash">Scanning {app.name}…</p>}
 
       {selected !== null && (
-        <FixDialog
-          // Remount per finding so a previous patch never flashes in the new one.
-          key={fixFor?.id ?? 'none'}
-          open={fixFor !== null}
-          onOpenChange={(open) => {
-            if (!open) {
+        <>
+          <FixDialog
+            // Remount per finding so a previous patch never flashes in the new one.
+            key={fixFor?.id ?? 'none'}
+            open={fixFor !== null}
+            onOpenChange={(o) => {
+              if (!o) {
+                setFixFor(null)
+                restoreFocus()
+              }
+            }}
+            appId={selected}
+            finding={fixFor}
+            // A patch needs files: any app with a source folder has them.
+            canBranch={hasFolder}
+            onApplied={(r) => pushToast(`Patched ${r.path || 'the file'}${r.branch ? ` on ${r.branch}` : ''}`)}
+            onScanAgain={() => {
               setFixFor(null)
-              // The dialog remounts per finding, so Radix cannot hand focus back
-              // to its trigger; put the keyboard user back on the button they used.
-              window.requestAnimationFrame(() => fixTrigger.current?.focus())
-            }
-          }}
-          appId={selected}
-          finding={fixFor}
-          // A patch needs files: any app with a source folder has them, whether
-          // or not it also has a live address.
-          canBranch={Boolean(app?.root)}
-          onApplied={noteApplied}
-          onScanAgain={() => {
-            setFixFor(null)
-            void startScan()
-          }}
-        />
+              void startScan()
+            }}
+          />
+
+          <AgentFixDialog
+            // Remount per finding, as FixDialog does, so one finding's choices never show on another.
+            key={agentFor?.id ?? 'none'}
+            open={agentFor !== null}
+            onOpenChange={(o) => {
+              if (!o) {
+                setAgentFor(null)
+                restoreFocus()
+              }
+            }}
+            appId={selected}
+            root={app?.root ?? ''}
+            finding={agentFor}
+            onRescan={() => {
+              setAgentFor(null)
+              void startScan()
+            }}
+          />
+
+          <DismissFindingDialog
+            // Remount per finding, as the other dialogs do, so no stale wording shows.
+            key={dismissFor?.id ?? 'none'}
+            open={dismissFor !== null}
+            onOpenChange={(o) => {
+              if (!o) {
+                setDismissFor(null)
+                // A dismissal removes this row, so focus goes to the note (afterDismiss).
+                if (!dismissDone.current) restoreFocus()
+              }
+            }}
+            appId={selected}
+            finding={dismissFor}
+            onDismissed={(result) => afterDismiss(selected, result)}
+          />
+        </>
       )}
 
       <ConsentDialog
@@ -919,73 +501,8 @@ export function Dragnet({
         onAccept={() => void acceptConsent()}
         busy={scanning}
       />
+
+      <Toaster toasts={toasts} onDismiss={dismissToast} />
     </>
-  )
-}
-
-/** A tiny severity distribution bar for a group header. */
-function Pips({ counts }: { counts: FindingCounts }) {
-  const total = counts.total || 1
-  return (
-    <span aria-hidden className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-raised sm:flex">
-      {SEVERITIES.map((sev) =>
-        counts[sev] > 0 ? (
-          <span
-            key={sev}
-            className={cn('h-full', severityRail[sev])}
-            style={{ flexGrow: counts[sev] / total }}
-          />
-        ) : null,
-      )}
-    </span>
-  )
-}
-
-/**
- * URL findings have nothing to patch, so the fix text is guidance. Copy it with
- * its location and confirm briefly, without implying any file changed.
- */
-function CopyFixButton({ finding }: { finding: Finding }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const timer = useRef<number | undefined>(undefined)
-
-  useEffect(
-    () => () => {
-      if (timer.current) window.clearTimeout(timer.current)
-    },
-    [],
-  )
-
-  async function copy() {
-    const ok = await copyText(`${finding.fix}\n\n${shortLocation(finding)}`)
-    if (timer.current) window.clearTimeout(timer.current)
-    setState(ok ? 'copied' : 'failed')
-    timer.current = window.setTimeout(() => setState('idle'), 3000)
-  }
-
-  return (
-    <div className="flex flex-wrap items-center gap-3">
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        className="border-gold/40 text-gold hover:bg-raised hover:text-gold-bright"
-        onClick={() => void copy()}
-      >
-        Copy fix
-        <span className="sr-only"> — {categoryLabel[finding.category]}</span>
-      </Button>
-      <span
-        role="status"
-        aria-live="polite"
-        className={cn('text-[11px]', state === 'failed' ? 'text-ember' : 'text-verdigris')}
-      >
-        {state === 'copied'
-          ? 'Copied'
-          : state === 'failed'
-            ? 'Copy failed — select the fix text and copy it yourself.'
-            : ''}
-      </span>
-    </div>
   )
 }

@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/pricing.ts","category":"logic_in_client"}],"mustNotFind":[{"file":"src/types.ts","category":"logic_in_client"}]}

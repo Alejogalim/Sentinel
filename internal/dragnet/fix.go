@@ -436,13 +436,20 @@ var nameTailRe = regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::=|[:=])\s*
 // providerEnv is the name a provider's own docs use, for when the code around
 // the literal does not name it.
 var providerEnv = map[string]string{
-	"OpenAI-style API key":  "OPENAI_API_KEY",
-	"AWS access key":        "AWS_ACCESS_KEY_ID",
-	"GitHub token":          "GITHUB_TOKEN",
-	"Google API key":        "GOOGLE_API_KEY",
-	"Stripe secret key":     "STRIPE_SECRET_KEY",
-	"Private key":           "PRIVATE_KEY",
-	"Credential assignment": "API_KEY",
+	"OpenAI-style API key":     "OPENAI_API_KEY",
+	"Anthropic API key":        "ANTHROPIC_API_KEY",
+	"OpenRouter API key":       "OPENROUTER_API_KEY",
+	"AWS access key":           "AWS_ACCESS_KEY_ID",
+	"AWS temporary access key": "AWS_ACCESS_KEY_ID",
+	"GitHub token":             "GITHUB_TOKEN",
+	"GitHub app token":         "GITHUB_TOKEN",
+	"Google API key":           "GOOGLE_API_KEY",
+	"Stripe secret key":        "STRIPE_SECRET_KEY",
+	"Stripe test key":          "STRIPE_SECRET_KEY",
+	"npm token":                "NPM_TOKEN",
+	"npm auth token":           "NPM_TOKEN",
+	"Private key":              "PRIVATE_KEY",
+	"Credential assignment":    "API_KEY",
 }
 
 func suggestSecretEnv(root string, f Finding, env *envExample) (Fix, error) {

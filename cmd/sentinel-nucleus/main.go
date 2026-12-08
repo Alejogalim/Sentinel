@@ -209,16 +209,28 @@ func main() {
 		defer st.Close()
 	}
 
+	// SIGTERM/SIGINT stop the scheduler and the listener. Without the Shutdown a
+	// signal only cancelled the scheduler and the process kept :7700 open, so
+	// `make stop` left an orphan that blocked the next `make dev`.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	var r *radar
 	if st != nil {
 		r = newRadar(st)
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
 		startScheduler(ctx, r)
 	}
 
+	srv := &http.Server{Addr: listen, Handler: routes(st, r)}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+
 	log.Printf("nucleus: listening on %s", listen)
-	if err := http.ListenAndServe(listen, routes(st, r)); err != nil {
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("nucleus: %v", err)
 	}
 }

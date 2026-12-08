@@ -42,7 +42,7 @@ func TestTripwireCanaryRoutes(t *testing.T) {
 	srv, st := newCore(t)
 
 	res, body := call(t, srv, http.MethodPost, "/api/apps", map[string]any{
-		"name": "TwCanaries", "kind": "web", "root": tripwireGoRoot(t),
+		"name": "TwCanaries", "kind": "desktop", "root": tripwireGoRoot(t),
 	})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("create app: %d %s", res.StatusCode, body)

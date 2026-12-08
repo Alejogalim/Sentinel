@@ -1,0 +1,1 @@
+{"name":"quote-cli","private":true,"scripts":{"quote":"node src/cli.ts"}}

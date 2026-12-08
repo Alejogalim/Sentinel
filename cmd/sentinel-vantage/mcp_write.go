@@ -73,6 +73,14 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
 			Call:        e.toolPlantCanaries,
 		},
+		{
+			// Write is set because the call stores a dismissal; no file changes and no --write is needed.
+			Name:        "dismiss_finding",
+			Write:       true,
+			Description: "Mark one Dragnet finding (D-... item) as a false positive. Use it only when the finding is not a leak: the code it describes is not in the folder, the file only declares data shapes or calls its own API, or it is tooling, a test or a fixture that does not ship, or a public-by-design key. Give a reason of 20 to 300 characters that names what you searched and why it is not shipped or holds no rule. The finding leaves the report and the score, stays out of later scans, and shows in Sentinel as dismissed by agent until a person restores it. Changes no file; at most 10 dismissals per session.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1,"maxLength":300}}`, []string{"appId", "itemId", "reason"}),
+			Call:        e.toolDismissFinding,
+		},
 	}
 }
 
@@ -403,8 +411,9 @@ func branchInHead(ctx context.Context, root, branch string) (contained, ok bool)
 
 // verifyDragnet re-scans the folder and asks whether the finding is still there.
 // An item that was never in a scan and never applied is refused: a missing
-// finding is only "closed" when there was one to close. A logic finding is not
-// re-scanned: its module is checked by reachability and the built bundle.
+// finding is only "closed" when there was one to close. A logic finding's verdict
+// is its module's reachability and built bundle; the folder is still re-scanned,
+// so the stored report follows the fix.
 func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string) (string, string, error) {
 	known := false
 	logicFile := ""
@@ -426,18 +435,32 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 			return "", "", err
 		}
 		known = len(rows) > 0
+		// A dismissed finding has left the stored report but was still a finding: a
+		// fresh scan drops it again, so it verifies as closed.
+		if !known && strings.HasPrefix(itemID, "D-") {
+			dismissed, err := e.st.DismissedSet(ctx, app.ID)
+			if err != nil {
+				return "", "", err
+			}
+			known = dismissed[strings.TrimPrefix(itemID, "D-")]
+		}
 	}
 	if !known {
 		return "", "", &mcp.ToolError{Code: "not_found", Message: "no finding or applied fix has that item id on this app"}
 	}
 	if logicFile != "" {
-		return verifyLogic(app.Root, logicFile)
+		verdict, detail, err := verifyLogic(app.Root, logicFile)
+		if err != nil {
+			return "", "", err
+		}
+		if _, rerr := e.rescan(ctx, app); rerr != nil {
+			detail += "; the stored report was not refreshed: " + rerr.Error()
+		}
+		return verdict, detail, nil
 	}
 
-	var rep dragnet.Report
-	if err := e.call(ctx, http.MethodPost, "/api/dragnet/scan", map[string]any{
-		"appId": app.ID, "ai": false, "consent": false,
-	}, &rep); err != nil {
+	rep, err := e.rescan(ctx, app)
+	if err != nil {
 		return "", "", err
 	}
 	for _, f := range rep.Findings {
@@ -446,6 +469,15 @@ func (e *mcpEnv) verifyDragnet(ctx context.Context, app store.App, itemID string
 		}
 	}
 	return "closed", "a fresh scan no longer finds it", nil
+}
+
+// rescan runs a fresh Dragnet scan of the app; the scan route stores its report.
+func (e *mcpEnv) rescan(ctx context.Context, app store.App) (dragnet.Report, error) {
+	var rep dragnet.Report
+	err := e.call(ctx, http.MethodPost, "/api/dragnet/scan", map[string]any{
+		"appId": app.ID, "ai": false, "consent": false,
+	}, &rep)
+	return rep, err
 }
 
 // verifyLogic asks the code whether a client module is still shipped: reached
@@ -459,17 +491,23 @@ func verifyLogic(root, rel string) (string, string, error) {
 	if lc.Entries == 0 {
 		return "cannot_verify", "no client entry (index.html with a module script) was found, so reachability cannot be proven; Sentinel will not call this closed", nil
 	}
+	if lc.Reachable {
+		chain := strings.Join(lc.Chain, " → ")
+		present, err := dragnet.LogicStillPresent(root, rel)
+		if err != nil {
+			return "", "", err
+		}
+		if present {
+			return "still_open", "reachable: " + chain, nil
+		}
+		return "closed", fmt.Sprintf("still imported (%s) but the file no longer carries the logic signal", chain), nil
+	}
 	verdict := "still_open"
 	if lc.Closed {
 		verdict = "closed"
 	}
-	var detail string
-	switch {
-	case lc.Reachable:
-		detail = "reachable: " + strings.Join(lc.Chain, " → ")
-	case !lc.DistChecked:
-		detail = "not reachable from the client entry; no dist/ to check"
-	default:
+	detail := "not reachable from the client entry; no dist/ to check"
+	if lc.DistChecked {
 		detail = fmt.Sprintf("not reachable from the client entry; %d/%d constants in dist", lc.InDist, lc.Constants)
 	}
 	return verdict, detail, nil

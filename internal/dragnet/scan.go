@@ -2,6 +2,7 @@ package dragnet
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,19 +114,14 @@ func ScanURLWith(ctx context.Context, target string, opts Options) (Report, erro
 		})...)
 
 		if mapURL := findSourcemapURL(body, u); mapURL != "" && !hasSourcemapFor(rep.Findings, u) {
-			if _, err := fetch(ctx, opts, mapURL, maxAssetBytes); err == nil {
-				rep.Findings = append(rep.Findings, Finding{
-					Severity: High,
-					Category: CatSourcemap,
-					Location: Location{URL: mapURL},
-					Evidence: redactEvidence(mapURL),
-					Why:      "The source map is downloadable, so your original source is public.",
-					Fix:      "Build without sourcemaps, or keep them off the public host.",
-					Autofix:  true,
-				})
+			if mapBody, err := fetch(ctx, opts, mapURL, maxAssetBytes); err == nil {
+				rep.Findings = append(rep.Findings, urlSourcemapFindings(mapURL, mapBody)...)
 			}
 		}
 	}
+	// Probes are origin paths an app should never serve. Each one is a request, so
+	// they run once per scan, after the assets the page itself links.
+	rep.Findings = append(rep.Findings, probeFindings(ctx, in.base, probeGet(opts))...)
 
 	// Stylesheets map a product's routes the way scripts do: url(/api/…) in a
 	// rule is a surface worth reporting.
@@ -248,6 +244,61 @@ func hasSourcemapFor(fs []Finding, asset string) bool {
 		}
 	}
 	return false
+}
+
+// mapSourceFindings scans the original sources a source map carries for named
+// secrets. The map itself may be fine to show; its sources are the code.
+func mapSourceFindings(body []byte, loc Location) []Finding {
+	var m struct {
+		SourcesContent []*string `json:"sourcesContent"`
+	}
+	if json.Unmarshal(body, &m) != nil {
+		return nil
+	}
+	at := func(int) Location { return loc }
+	var out []Finding
+	for _, src := range m.SourcesContent {
+		if src != nil {
+			out = append(out, namedSecretLines(*src, at)...)
+		}
+	}
+	return out
+}
+
+// urlSourcemapFindings reports a source map the page serves. It counts only when
+// the body is a real map, since a 200 on a guessed path is not a leak. The
+// sources it carries are scanned for named secrets.
+func urlSourcemapFindings(mapURL string, body []byte) []Finding {
+	ok, hasSource, n := validSourceMapBody(body)
+	if !ok {
+		return nil
+	}
+	why := fmt.Sprintf("The source map is downloadable and lists %d source files, so your code's structure is public.", n)
+	if hasSource {
+		why = fmt.Sprintf("The source map is downloadable and includes the original source of %d files, so your code is public.", n)
+	}
+	out := []Finding{{
+		Severity: High,
+		Category: CatSourcemap,
+		Location: Location{URL: mapURL},
+		Evidence: redactEvidence(mapURL),
+		Why:      why,
+		Fix:      "Build without sourcemaps, or keep them off the public host.",
+		Autofix:  true,
+	}}
+	return append(out, mapSourceFindings(body, Location{URL: mapURL})...)
+}
+
+// probeGet fetches one probe path through the scan's own transport. A non-200
+// answer is an error, so probeFindings reads it as absent.
+func probeGet(opts Options) func(ctx context.Context, u string) (int, []byte, error) {
+	return func(ctx context.Context, u string) (int, []byte, error) {
+		body, err := fetch(ctx, opts, u, maxAssetBytes)
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, body, nil
+	}
 }
 
 func resolve(base *url.URL, ref string) string {
@@ -512,8 +563,6 @@ func Configured(p ai.Provider) bool {
 
 // isMinified is a proxy for "a bundler wrote this": real source keeps lines
 // short, bundles do not.
-// isMinified is a proxy for "a bundler wrote this": real source keeps lines
-// short, bundles do not.
 func isMinified(text string) bool {
 	lines := strings.Split(text, "\n")
 	if len(lines) < 3 {
@@ -522,30 +571,46 @@ func isMinified(text string) bool {
 	return len(text)/len(lines) > 1200
 }
 
-var configSourcemapRe = regexp.MustCompile(`(?m)^\s*sourcemap:\s*true\b`)
+// configSourcemapRe matches a bundler setting that publishes source maps: Vite's
+// build.sourcemap, webpack's devtool, and Next's productionBrowserSourceMaps.
+var configSourcemapRe = regexp.MustCompile(`\bsourcemap:\s*(?:true\b|['"]inline['"])|\bproductionBrowserSourceMaps:\s*true\b|\bdevtool:\s*['"](?:source-map|inline-source-map|eval-source-map|cheap-module-source-map)['"]`)
 
-// configFindings looks at the bundler configuration itself. A committed
-// `sourcemap: true` is the cause of the shipped `.map` file, so it is where the
-// fix belongs — the built output is regenerated on the next build.
+// configHiddenMapRe matches the settings that write maps without a pointer in
+// the bundle. They are still shipped if the output folder is deployed.
+var configHiddenMapRe = regexp.MustCompile(`\bsourcemap:\s*['"]hidden['"]|\bdevtool:\s*['"]hidden-source-map['"]`)
+
+// configFindings looks at the bundler configuration itself. A committed source
+// map setting is the cause of the shipped .map file, so the fix belongs there:
+// built output is regenerated on the next build.
 func configFindings(rel, body string, loc func(line int) Location) []Finding {
 	base := filepath.Base(rel)
 	if !strings.Contains(base, "vite.config") && !strings.Contains(base, "webpack.config") &&
 		!strings.Contains(base, "rollup.config") && !strings.Contains(base, "next.config") {
 		return nil
 	}
-	m := configSourcemapRe.FindString(body)
-	if m == "" {
-		return nil
+	if m := configSourcemapRe.FindString(body); m != "" {
+		return []Finding{{
+			Severity: High,
+			Category: CatSourcemap,
+			Location: loc(lineOf(body, m)),
+			Evidence: redactEvidence(strings.TrimSpace(m)),
+			Why:      "The build is configured to publish source maps, so your original source ships with the app.",
+			Fix:      "Turn production source maps off, or upload them to your error tracker only.",
+			// Only the exact `sourcemap: true` line has a deterministic fix.
+			Autofix: strings.HasPrefix(strings.TrimSpace(m), "sourcemap") && strings.HasSuffix(strings.TrimSpace(m), "true"),
+		}}
 	}
-	return []Finding{{
-		Severity: High,
-		Category: CatSourcemap,
-		Location: loc(lineOf(body, m)),
-		Evidence: redactEvidence(strings.TrimSpace(m)),
-		Why:      "The build is configured to publish source maps, so your original source ships with the app.",
-		Fix:      "Turn production source maps off, or upload them to your error tracker only.",
-		Autofix:  true,
-	}}
+	if m := configHiddenMapRe.FindString(body); m != "" {
+		return []Finding{{
+			Severity: Low,
+			Category: CatSourcemap,
+			Location: loc(lineOf(body, m)),
+			Evidence: redactEvidence(strings.TrimSpace(m)),
+			Why:      "Hidden source maps leave no pointer in the bundle, but they are still written to the output, and anyone who finds the .map file reads your source.",
+			Fix:      "Upload the maps to your error tracker and delete them from the deployed output.",
+		}}
+	}
+	return nil
 }
 
 // isBuildOutput reports whether a path is generated rather than authored.

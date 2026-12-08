@@ -533,7 +533,8 @@ func formatTime(t time.Time) string {
 // The findings table holds one row per leak; the report's own numbers (target,
 // kind, file count, bytes, duration, notes) have no other home, so they live in
 // reports, one row per app. Score is not stored: dragnet.Score derives it from
-// the findings, so recomputing it cannot drift from what the UI is shown.
+// the findings, so recomputing it cannot drift from what the UI is shown. The
+// report's point on the score trend is written in the same transaction.
 func (s *Store) SaveReport(ctx context.Context, appID int64, rep dragnet.Report) error {
 	notes, err := json.Marshal(rep.Notes)
 	if err != nil {
@@ -571,6 +572,9 @@ func (s *Store) SaveReport(ctx context.Context, appID int64, rep dragnet.Report)
 			f.Autofix, created); err != nil {
 			return fmt.Errorf("store: save finding %s: %w", f.ID, err)
 		}
+	}
+	if err := appendScan(ctx, tx, appID, scanPointOf(rep)); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: save report: %w", err)

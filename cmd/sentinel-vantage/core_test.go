@@ -32,7 +32,8 @@ func TestAllowOrigin(t *testing.T) {
 		{"http://wails.localhost:34115", true},
 		{"wails://wails", true},
 		{"http://localhost:34115", true},
-		{"http://127.0.0.1:34115", true}, // WKWebView's dev window origin
+		{"http://127.0.0.1:34115", true},        // WKWebView's dev window origin
+		{"wails://wails.localhost:34115", true}, // WebKitGTK's dev window origin on Linux
 		{"http://localhost:5173", true},
 		{"http://127.0.0.1:5173", true},
 		{"http://127.0.0.1:7710", true},
@@ -226,7 +227,7 @@ func TestAppsRoutes(t *testing.T) {
 
 	// A rename plus a kind change in one PATCH keeps everything else.
 	res, payload = call(t, srv, http.MethodPatch, "/api/apps/"+strconv.FormatInt(created.ID, 10),
-		map[string]string{"name": "StudyForge", "kind": "desktop"})
+		map[string]string{"name": "StudyForge", "kind": "desktop", "root": t.TempDir()})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("patch status = %d, want 200 (%s)", res.StatusCode, payload)
 	}

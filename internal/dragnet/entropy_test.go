@@ -51,7 +51,7 @@ func TestEntropySecretDetection(t *testing.T) {
 		// works on its own.
 		{
 			name:        "assigned token",
-			code:        `const clientSecret = "Xk9f2Lm4Qp7Rt1Vw3Yz6Ba8Cd0Ef5Gh2"`,
+			code:        `const sessionToken = "Xk9f2Lm4Qp7Rt1Vw3Yz6Ba8Cd0Ef5Gh2"`,
 			wantSecret:  1,
 			wantEntropy: true,
 			value:       "Xk9f2Lm4Qp7Rt1Vw3Yz6Ba8Cd0Ef5Gh2",

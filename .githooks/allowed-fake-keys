@@ -31,3 +31,7 @@ sk-proj-demo-fixture-not-a-real-key
 sk-test-1234567890abcdefghij
 # internal/vouch test fixture: a truncated PEM the parser must reject.
 -----BEGIN PRIVATE KEY-----\nAAAA\n
+# Dragnet dismissal/scope fixtures: invented keys the scanner must find (cmd/sentinel-vantage/dragnet_dismiss_test.go, internal/dragnet/server_scope_test.go).
+sk-proj-AbCdEf1234GhIjKl5678MnOp
+sk-proj-0123456789abcdefghij
+AKIAQ3ZT7MVRWPLNXK4B

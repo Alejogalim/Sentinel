@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"app/quote-form.tsx","category":"prompt_leak"}],"mustNotFind":[{"file":"app/api/quote/route.ts","category":"prompt_leak"}]}

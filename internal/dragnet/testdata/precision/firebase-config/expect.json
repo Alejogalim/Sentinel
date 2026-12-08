@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/firebase.ts","category":"debug_artifact"}],"mustNotFind":[{"file":"src/firebase.ts","category":"secret","severity":"high"}]}

@@ -1,0 +1,433 @@
+// API pass of the Apps and Dragnet end-to-end suite.
+// Drives the real core over HTTP and the real `sentinel-vantage mcp` over stdio,
+// on the fixtures and state run.sh built for this pass. Nothing touches user data.
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { ctx, api, check, eq, section, waitFor, done, readFile } from './lib.mjs'
+import { McpClient } from './agent-sim.mjs'
+
+const S = ctx.fixtures.studyforge
+const T = ctx.fixtures.tradequote
+const N = ctx.fixtures.noise
+const cacheHome = ctx.env.XDG_CACHE_HOME || path.join(ctx.env.HOME ?? '', '.cache')
+const handoffRoot = path.join(cacheHome, 'sentinel', 'handoff')
+const emptyFolder = path.join(ctx.artifacts, 'api-empty-folder')
+const scratchFolder = path.join(ctx.artifacts, 'api-scratch-folder')
+const mcpAddedFolder = path.join(ctx.artifacts, 'api-mcp-added')
+const missingFolder = path.join(ctx.artifacts, 'api-no-such-folder')
+
+const snip = (s) => String(s ?? '').replace(/\s+/g, ' ').slice(0, 160)
+const mode = (p) => (fs.statSync(p).mode & 0o777).toString(8)
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim()
+const inFile = (f, p) => !!f.location?.file && (f.location.file === p || f.location.file.endsWith('/' + p))
+const hasFinding = (rep, p, cat) => rep.findings.some((f) => f.category === cat && inFile(f, p))
+const fileSummary = (rep, p) =>
+  rep.findings
+    .filter((f) => inFile(f, p))
+    .map((f) => `${f.category}/${f.severity}${f.autofix ? '/autofix' : ''}`)
+    .join(', ') || 'none'
+const countBy = (xs, key) => {
+  const out = {}
+  for (const x of xs) out[x[key]] = (out[x[key]] ?? 0) + 1
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)))
+}
+const scan = (appId) => api('POST', '/api/dragnet/scan', { appId, ai: false, consent: false })
+const report = (appId) => api('GET', `/api/dragnet/report?appId=${appId}`)
+const launch = (body) => api('POST', '/api/dragnet/agent/launch', body)
+const rawPost = async (p, text) => {
+  const res = await fetch(ctx.core + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text })
+  return { status: res.status, text: await res.text() }
+}
+
+// One failing step never stops the rest of the suite.
+async function step(name, fn) {
+  try {
+    await fn()
+  } catch (e) {
+    check(`${name}: ran without exception`, false, snip(e?.stack ?? e))
+  }
+}
+
+async function main() {
+  const A = {} // app ids by role
+  let sfRep = null // studyforge scan report
+  let dismissal = null // HTTP dismissal of a debug finding
+  let agentFp = null // fingerprint of the MCP (agent) dismissal
+  let dragnetRows = [] // latest list_findings rows (dragnet)
+  let verifiedKey = null // item MCP verify_fix recorded a verdict for; the ledger keeps it known
+  let remainingAfterApply = null // findings in the stored report right after apply-all
+
+  fs.mkdirSync(emptyFolder, { recursive: true })
+  fs.mkdirSync(scratchFolder, { recursive: true })
+  fs.mkdirSync(mcpAddedFolder, { recursive: true })
+
+  // ---------------------------------------------------------------- apps CRUD
+  section('Apps: create, validate, list, rename, delete')
+  await step('apps CRUD', async () => {
+    const mk = (body, want = 201) => api('POST', '/api/apps', body).then((r) => (eq(`create ${body.name.trim() || '(blank)'} -> ${want}`, want, r.status), r))
+
+    const s = await mk({ name: 'Studyforge', kind: 'desktop', root: S })
+    A.s = s.json?.id
+    check('studyforge app keeps kind desktop and its root', s.json?.kind === 'desktop' && s.json?.root === S, snip(s.text))
+    A.t = (await mk({ name: 'Tradequote', kind: 'desktop', root: T })).json?.id
+    A.n = (await mk({ name: 'Noise', kind: 'desktop', root: N })).json?.id
+    A.empty = (await mk({ name: 'Empty folder', kind: 'desktop', root: emptyFolder })).json?.id
+    A.scratch = (await mk({ name: 'Scratch', kind: 'desktop', root: scratchFolder })).json?.id
+    A.leaky = (await mk({ name: 'Leaky site', kind: 'web', url: ctx.sites.leaky })).json?.id
+    A.spa = (await mk({ name: 'SPA site', kind: 'web', url: ctx.sites.spa })).json?.id
+    const env = await mk({ name: 'Env leak site', kind: 'web', url: ctx.sites.envleak })
+    A.env = env.json?.id
+    await mk({ name: 'No kind', url: ctx.sites.envleak }, 400)
+
+    await mk({ name: '   ', kind: 'desktop', root: S }, 400)
+    await mk({ name: 'Mobile', kind: 'mobile', root: S }, 400)
+    await mk({ name: 'Ghost', kind: 'desktop', root: missingFolder }, 400)
+    await mk({ name: 'Bad url', kind: 'web', url: 'not a url' }, 400)
+    eq('create with malformed JSON -> 400', 400, (await rawPost('/api/apps', '{')).status)
+
+    const list = await api('GET', '/api/apps')
+    const names = (list.json ?? []).map((a) => a.name)
+    const want = ['Studyforge', 'Tradequote', 'Noise', 'Empty folder', 'Scratch', 'Leaky site', 'SPA site', 'Env leak site']
+    check('GET /api/apps lists the created apps', want.every((n) => names.includes(n)), `got ${names.join(', ')}`)
+
+    const ren = await api('PATCH', `/api/apps/${A.scratch}`, { name: 'Scratch renamed' })
+    eq('rename -> 200', 200, ren.status)
+    eq('renamed app reports its new name', 'Scratch renamed', ren.json?.name)
+    eq('PATCH unknown id -> 404', 404, (await api('PATCH', '/api/apps/999999', { name: 'x' })).status)
+    eq('PATCH non-numeric id -> 404', 404, (await api('PATCH', '/api/apps/abc', { name: 'x' })).status)
+    eq('delete -> 204', 204, (await api('DELETE', `/api/apps/${A.scratch}`)).status)
+    eq('delete again -> 404', 404, (await api('DELETE', `/api/apps/${A.scratch}`)).status)
+    const after = await api('GET', '/api/apps')
+    check('deleted app is gone from the list', !(after.json ?? []).some((a) => a.id === A.scratch), `ids ${(after.json ?? []).map((a) => a.id).join(',')}`)
+  })
+
+  // ---------------------------------------------------------------- scans
+  section('Dragnet folder scans: studyforge, tradequote, noise')
+  await step('studyforge scan', async () => {
+    const r = await scan(A.s)
+    eq('scan studyforge -> 200', 200, r.status)
+    sfRep = r.json
+    eq('studyforge: 7 findings', 7, sfRep?.findings?.length)
+    eq('studyforge: score 17', 17, sfRep?.score)
+    eq('studyforge: 5 automatic', 5, sfRep?.findings?.filter((f) => f.autofix).length)
+    eq('studyforge: category counts', { debug_artifact: 3, logic_in_client: 1, prompt_leak: 1, secret: 1, sourcemap: 1 }, countBy(sfRep.findings, 'category'))
+    check('studyforge: secret in src/config.ts', hasFinding(sfRep, 'src/config.ts', 'secret'), fileSummary(sfRep, 'src/config.ts'))
+    check('studyforge: logic_in_client in src/lib/db.ts', hasFinding(sfRep, 'src/lib/db.ts', 'logic_in_client'), fileSummary(sfRep, 'src/lib/db.ts'))
+    check('studyforge: prompt_leak in src/lib/prompts.ts', hasFinding(sfRep, 'src/lib/prompts.ts', 'prompt_leak'), fileSummary(sfRep, 'src/lib/prompts.ts'))
+    check('studyforge: sourcemap in vite.config.ts', hasFinding(sfRep, 'vite.config.ts', 'sourcemap'), fileSummary(sfRep, 'vite.config.ts'))
+    const stored = await report(A.s)
+    eq('stored report matches the scan', sfRep.findings.length, stored.json?.findings?.length)
+  })
+
+  await step('tradequote scan', async () => {
+    const r = await scan(A.t)
+    eq('scan tradequote -> 200', 200, r.status)
+    check('tradequote: logic_in_client in web/src/lib/pricing.ts', hasFinding(r.json, 'web/src/lib/pricing.ts', 'logic_in_client'), fileSummary(r.json, 'web/src/lib/pricing.ts'))
+  })
+
+  await step('noise scan', async () => {
+    const r = await scan(A.n)
+    eq('scan noise -> 200', 200, r.status)
+    const rep = r.json
+    const mustFind = [
+      ['src/config.ts', 'secret', 'critical'],
+      ['src/ai.ts', 'secret', null],
+      ['src/lib/prompts.ts', 'prompt_leak', null],
+      ['vite.config.ts', 'sourcemap', null],
+      ['prod.env', 'secret', null],
+      ['public/backup.sql', 'secret', 'critical'],
+      ['src/App.tsx', 'secret', null],
+    ]
+    for (const [p, cat, sev] of mustFind) {
+      const hit = rep.findings.find((f) => f.category === cat && inFile(f, p))
+      const sevOk = sev === null || hit?.severity === sev
+      check(`noise must-find: ${cat} in ${p}${sev ? ` at ${sev}` : ''}`, !!hit && sevOk, fileSummary(rep, p))
+    }
+    check('noise must-find: vite.config.ts sourcemap is automatic', !!rep.findings.find((f) => f.category === 'sourcemap' && inFile(f, 'vite.config.ts') && f.autofix), fileSummary(rep, 'vite.config.ts'))
+
+    const quiet = [
+      'connectors/package.json', 'connectors/src/cli.ts', 'src/lib/types.ts', 'src/screens/Clock.tsx',
+      'src/locales/en.json', 'db/migrations/0001_init.sql', 'vendor/jquery.min.js',
+      'site.env', 'ignored/leak.ts', 'src/tool.ts', 'package-lock.json',
+    ]
+    for (const p of quiet) check(`noise must-not-find: no finding in ${p}`, !rep.findings.some((f) => inFile(f, p)), fileSummary(rep, p))
+    check('noise must-not-find: auth.test.ts holds no critical or high secret', !rep.findings.some((f) => inFile(f, 'src/__tests__/auth.test.ts') && ['critical', 'high'].includes(f.severity)), fileSummary(rep, 'src/__tests__/auth.test.ts'))
+    check('noise must-not-find: src/api/client.ts has no logic, prompt or secret finding', !rep.findings.some((f) => inFile(f, 'src/api/client.ts') && ['logic_in_client', 'prompt_leak', 'secret'].includes(f.category)), fileSummary(rep, 'src/api/client.ts'))
+    check('noise must-not-find: firebase.ts is never critical or high', !rep.findings.some((f) => inFile(f, 'src/firebase.ts') && ['critical', 'high'].includes(f.severity)), fileSummary(rep, 'src/firebase.ts'))
+  })
+
+  // ---------------------------------------------------------------- URL scans
+  section('Dragnet URL scans: leaky, spa, envleak')
+  await step('leaky site scan', async () => {
+    const r = await scan(A.leaky)
+    eq('scan leaky -> 200', 200, r.status)
+    const cats = r.json?.findings?.map((f) => f.category) ?? []
+    check('leaky: a secret finding (Stripe-live key in app.js)', cats.includes('secret'), cats.join(','))
+    check('leaky: a prompt_leak finding', cats.includes('prompt_leak'), cats.join(','))
+    check('leaky: a sourcemap finding (valid app.js.map)', cats.includes('sourcemap'), cats.join(','))
+  })
+  await step('spa site scan', async () => {
+    const r = await scan(A.spa)
+    eq('scan spa -> 200', 200, r.status)
+    const cats = r.json?.findings?.map((f) => f.category) ?? []
+    check('spa: no secret, sourcemap or endpoint_map from the catch-all', !cats.some((c) => ['secret', 'sourcemap', 'endpoint_map'].includes(c)), cats.join(',') || 'none')
+  })
+  await step('envleak site scan', async () => {
+    const r = await scan(A.env)
+    eq('scan envleak -> 200', 200, r.status)
+    const cats = r.json?.findings?.map((f) => f.category) ?? []
+    check('envleak: a secret finding from /.env (OpenAI-shaped key)', cats.includes('secret'), cats.join(','))
+    check('envleak: an endpoint_map finding from /openapi.json', cats.includes('endpoint_map'), cats.join(','))
+  })
+
+  // ---------------------------------------------------------------- dismiss / restore (HTTP)
+  section('Dragnet dismiss and restore (HTTP)')
+  await step('dismiss and restore', async () => {
+    const dbg = sfRep.findings.find((f) => f.category === 'debug_artifact')
+    const REASON = 'Developer tool output, not shipped to users'
+    const dis = await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, reason: REASON })
+    eq('dismiss a debug finding -> 200', 200, dis.status)
+    dismissal = dis.json
+    check('dismiss response carries fingerprint and dismissed count 1', !!dis.json?.fingerprint && dis.json?.dismissed === 1, snip(dis.text))
+    check('dismissing a finding raises the score above 17', dis.json?.score > 17, `score ${dis.json?.score}`)
+
+    const dl = await api('GET', `/api/dragnet/dismissed?appId=${A.s}`)
+    check('dismissed list records it as a user dismissal', (dl.json ?? []).some((d) => d.fingerprint === dis.json?.fingerprint && d.source === 'user' && d.reason === REASON), snip(dl.text))
+    const rep1 = await report(A.s)
+    eq('stored report drops the dismissed finding', 6, rep1.json?.findings?.length)
+    const rescan = await scan(A.s)
+    eq('rescan keeps the dismissal: 6 findings', 6, rescan.json?.findings?.length)
+
+    eq('dismiss with a reason over 300 characters -> 400', 400, (await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, reason: 'x'.repeat(301) })).status)
+    eq('dismiss with an unknown source -> 400', 400, (await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: dbg.id, reason: 'valid reason', source: 'robot' })).status)
+    eq('dismiss an unknown finding -> 404', 404, (await api('POST', '/api/dragnet/dismiss', { appId: A.s, findingId: 'F-does-not-exist', reason: 'valid reason' })).status)
+    eq('dismiss for an unknown app -> 404', 404, (await api('POST', '/api/dragnet/dismiss', { appId: 999999, findingId: dbg.id, reason: 'valid reason' })).status)
+
+    eq('restore an unknown fingerprint -> 404', 404, (await api('POST', '/api/dragnet/restore', { appId: A.s, fingerprint: 'deadbeef' })).status)
+    const rs = await api('POST', '/api/dragnet/restore', { appId: A.s, fingerprint: dis.json?.fingerprint })
+    eq('restore -> 200', 200, rs.status)
+    check('restore answers restored:true', rs.json?.restored === true, snip(rs.text))
+    const back = await scan(A.s)
+    eq('after restore and rescan: 7 findings again', 7, back.json?.findings?.length)
+  })
+
+  // ---------------------------------------------------------------- MCP over stdio
+  section('MCP over stdio: reads, add_app, dismiss, verify')
+  const mcp = new McpClient({ command: ctx.sv, args: ['mcp', '--write', S], env: ctx.env, cwd: S })
+  const call = async (name, args) => {
+    const r = await mcp.call(name, args)
+    if (!r.isError) return { ok: true, value: r.structured }
+    return { ok: false, code: r.structured?.error, message: r.structured?.message ?? r.text }
+  }
+  try {
+    await step('mcp init and reads', async () => {
+      await mcp.initialize()
+      const st = await call('status', { appId: A.s })
+      check('status(appId) answers for studyforge', st.ok && JSON.stringify(st.value).includes('Studyforge'), st.ok ? snip(JSON.stringify(st.value)) : st.code)
+      eq('status for an unknown app -> not_found', 'not_found', (await call('status', { appId: 999999 })).code)
+
+      const ls = await call('list_findings', { appId: A.s, source: 'dragnet' })
+      dragnetRows = ls.value?.findings ?? []
+      eq('list_findings: 7 open Dragnet rows', 7, dragnetRows.length)
+      check('list_findings rows carry D- keys', dragnetRows.every((r) => r.key?.startsWith('D-')), dragnetRows.map((r) => r.key).slice(0, 2).join(','))
+      const crit = await call('list_findings', { appId: A.s, source: 'dragnet', minSeverity: 'critical' })
+      check('minSeverity=critical keeps only critical rows', crit.ok && crit.value.findings.length >= 1 && crit.value.findings.every((r) => r.severity === 'critical'), crit.ok ? `rows ${crit.value.findings.length}` : crit.code)
+
+      const plan = await call('get_fix_plan', { appId: A.s, maxItems: 25 })
+      eq('get_fix_plan schema', 'sentinel.fixplan/v1', plan.value?.schema)
+      eq('get_fix_plan: one item per finding', 7, plan.value?.items?.length)
+
+      const m = await call('measure', { appId: A.s })
+      check('measure reports the stored Dragnet score 17', m.ok && m.value?.numbers?.find((n) => n.name === 'dragnet.score')?.value === 17, m.ok ? snip(JSON.stringify(m.value)) : m.code)
+    })
+
+    await step('mcp add_app', async () => {
+      const again = await call('add_app', { name: 'Studyforge again', root: S })
+      eq('add_app with an existing root returns it (created false)', false, again.value?.created)
+      eq('add_app with an existing root answers the same app id', A.s, again.value?.app?.id)
+      eq('add_app with a missing folder -> bad_request', 'bad_request', (await call('add_app', { name: 'Ghost', root: missingFolder })).code)
+      const fresh = await call('add_app', { name: 'MCP added', root: mcpAddedFolder })
+      eq('add_app with a new folder creates it (created true)', true, fresh.value?.created)
+    })
+
+    await step('mcp dismiss_finding', async () => {
+      const dbgRow = dragnetRows.find((r) => r.category === 'debug_artifact')
+      const REASON = 'Searched the repo: this console line is dev tool output that never ships'
+      eq('dismiss_finding: reason under 20 characters -> invalid_input', 'invalid_input', (await call('dismiss_finding', { appId: A.s, itemId: dbgRow.key, reason: 'too short' })).code)
+      eq('dismiss_finding: unknown item -> not_found', 'not_found', (await call('dismiss_finding', { appId: A.s, itemId: 'D-missing-0000', reason: 'Searched the whole folder and found no such finding anywhere' })).code)
+      const dis = await call('dismiss_finding', { appId: A.s, itemId: dbgRow.key, reason: REASON })
+      eq('dismiss_finding: dismissed true', true, dis.value?.dismissed)
+      agentFp = dis.value?.fingerprint ?? null
+      const dl = await api('GET', `/api/dragnet/dismissed?appId=${A.s}`)
+      check('the MCP dismissal is recorded with source agent', (dl.json ?? []).some((d) => d.fingerprint === agentFp && d.source === 'agent' && d.reason === REASON), snip(dl.text))
+      const after = await call('list_findings', { appId: A.s, source: 'dragnet' })
+      eq('list_findings drops the dismissed row: 6 left', 6, after.value?.findings?.length)
+    })
+
+    await step('mcp verify_fix on a present finding', async () => {
+      const secretRow = dragnetRows.find((r) => r.category === 'secret')
+      verifiedKey = secretRow.key
+      const v = await call('verify_fix', { appId: A.s, itemId: secretRow.key })
+      eq('verify_fix on a still-present secret -> still_open', 'still_open', v.value?.verdict)
+      check('verify_fix answers a detail', !!v.value?.detail, snip(v.value?.detail ?? v.code))
+      eq('verify_fix on a non-item id -> not_found', 'not_found', (await call('verify_fix', { appId: A.s, itemId: 'X-nope' })).code)
+    })
+
+    // Put the agent's dismissal back, then rescan so the stored report is whole again.
+    const rs = await api('POST', '/api/dragnet/restore', { appId: A.s, fingerprint: agentFp })
+    eq('restore the agent dismissal -> 200', 200, rs.status)
+    await scan(A.s)
+    const refreshed = await call('list_findings', { appId: A.s, source: 'dragnet' })
+    dragnetRows = refreshed.value?.findings ?? []
+    eq('after restore: 7 open rows again', 7, dragnetRows.length)
+
+    // ------------------------------------------------------------ agent hand-off
+    section('Fix with agent: validation, dry run, real hand-off')
+    await step('agents list', async () => {
+      const ag = await api('GET', '/api/agents')
+      eq('agents lists claude, codex, opencode', ['claude', 'codex', 'opencode'], ag.json?.agents?.map((a) => a.id))
+      check('claude is installed (shim on PATH)', ag.json?.agents?.find((a) => a.id === 'claude')?.installed === true, snip(ag.text))
+      check('a terminal is found (SENTINEL_TERMINAL)', ag.json?.terminal?.found === true, snip(JSON.stringify(ag.json?.terminal)))
+    })
+
+    const cur = (await report(A.s)).json?.findings ?? []
+    const id0 = cur[0]?.id
+    const id1 = cur[1]?.id
+    await step('launch validation', async () => {
+      eq('launch with no scope -> 400', 400, (await launch({ appId: A.s, agent: 'claude', dryRun: true })).status)
+      eq('launch with two scopes -> 400', 400, (await launch({ appId: A.s, agent: 'claude', findingId: id0, all: true, dryRun: true })).status)
+      eq('launch with an unknown agent -> 400', 400, (await launch({ appId: A.s, agent: 'cursor', all: true, dryRun: true })).status)
+      eq('launch with a model that is not a name -> 400', 400, (await launch({ appId: A.s, agent: 'claude', model: '-rm -rf', all: true, dryRun: true })).status)
+      eq('launch for an unknown app -> 404', 404, (await launch({ appId: 999999, agent: 'claude', all: true, dryRun: true })).status)
+      eq('launch for a URL-only app (no folder) -> 409', 409, (await launch({ appId: A.leaky, agent: 'claude', all: true, dryRun: true })).status)
+      eq('launch on a folder with no findings -> 409', 409, (await launch({ appId: A.empty, agent: 'claude', all: true, dryRun: true })).status)
+      eq('launch with an unknown finding id -> 404', 404, (await launch({ appId: A.s, agent: 'claude', findingId: 'F-nope', dryRun: true })).status)
+      eq('launch with an unknown id in findingIds -> 404', 404, (await launch({ appId: A.s, agent: 'claude', findingIds: [id0, 'F-nope'], dryRun: true })).status)
+    })
+
+    await step('launch dry runs', async () => {
+      const one = await launch({ appId: A.s, agent: 'claude', model: 'haiku', findingId: id0, dryRun: true })
+      eq('dry run one finding -> 200', 200, one.status)
+      check('dry run one finding: launched false, count 1', one.json?.launched === false && one.json?.count === 1, snip(one.text))
+      check('dry run one finding: prompt is the single-finding brief', /^# Fix a Sentinel finding: /m.test(one.json?.prompt ?? ''), snip(one.json?.prompt))
+      check('dry run prompt tells the agent to call verify_fix and dismiss_finding', (one.json?.prompt ?? '').includes('verify_fix') && (one.json?.prompt ?? '').includes('dismiss_finding'), 'prompt checked')
+
+      const two = await launch({ appId: A.s, agent: 'codex', findingIds: [id0, id1], dryRun: true })
+      check('dry run two findings (codex): count 2 and batch prompt', two.status === 200 && two.json?.count === 2 && (two.json?.prompt ?? '').startsWith('# Fix 2 Sentinel findings'), snip(two.text))
+
+      const all = await launch({ appId: A.s, agent: 'opencode', all: true, dryRun: true })
+      eq('dry run all (opencode): count equals open findings', cur.length, all.json?.count)
+      check(`dry run all: batch prompt names ${cur.length} findings`, (all.json?.prompt ?? '').startsWith(`# Fix ${cur.length} Sentinel findings`), snip(all.json?.prompt))
+
+      check('dry runs write nothing to the hand-off folder', !fs.existsSync(handoffRoot) || fs.readdirSync(handoffRoot).length === 0, fs.existsSync(handoffRoot) ? fs.readdirSync(handoffRoot).join(',') : 'absent')
+    })
+
+    await step('real hand-off to claude', async () => {
+      const real = await launch({ appId: A.s, agent: 'claude', model: 'haiku', findingId: id0 })
+      eq('launch claude on one finding -> 200', 200, real.status)
+      check('launch answers launched:true, agent claude, model haiku, count 1', real.json?.launched === true && real.json?.agent === 'claude' && real.json?.model === 'haiku' && real.json?.count === 1, snip(real.text))
+
+      const termSeen = await waitFor(() => fs.existsSync(ctx.termLog) && readFile(ctx.termLog).includes('run.sh'), 15000)
+      check('fake terminal ran the launch script', !!termSeen, termSeen ? snip(readFile(ctx.termLog)) : `termLog ${ctx.termLog} has no run.sh`)
+
+      const argvSeen = await waitFor(() => fs.existsSync(ctx.agentArgv) && /^# Fix a Sentinel finding: /m.test(readFile(ctx.agentArgv)), 15000)
+      check('fake claude received the single-finding prompt as argv', !!argvSeen, fs.existsSync(ctx.agentArgv) ? snip(readFile(ctx.agentArgv)) : 'no argv file')
+      const argvLines = fs.existsSync(ctx.agentArgv) ? readFile(ctx.agentArgv).split('\n') : []
+      check('claude argv has --model haiku and --mcp-config', argvLines.includes('--model') && argvLines.includes('haiku') && argvLines.includes('--mcp-config'), snip(argvLines.slice(0, 6).join(' | ')))
+
+      const dirs = fs.existsSync(handoffRoot) ? fs.readdirSync(handoffRoot) : []
+      eq('one hand-off directory was written', 1, dirs.length)
+      const hd = path.join(handoffRoot, dirs[0] ?? '')
+      eq('hand-off directory mode 700', '700', mode(hd))
+      eq('run.sh mode 700', '700', mode(path.join(hd, 'run.sh')))
+      eq('prompt.md mode 600', '600', mode(path.join(hd, 'prompt.md')))
+      eq('mcp.json mode 600', '600', mode(path.join(hd, 'mcp.json')))
+      const prompt = readFile(path.join(hd, 'prompt.md'))
+      check('prompt.md holds the finding brief', /^# Fix a Sentinel finding: /m.test(prompt) && !!cur[0].location?.file && prompt.includes(cur[0].location.file), snip(prompt))
+      const mcpCfg = JSON.parse(readFile(path.join(hd, 'mcp.json')))
+      const server = mcpCfg.mcpServers?.sentinel
+      eq('mcp.json runs this core binary with --write on the folder', { command: ctx.sv, args: ['mcp', '--write', S] }, { command: server?.command, args: server?.args })
+    })
+
+    // ------------------------------------------------------------ apply-all
+    section('Apply all fixes and verify_fix')
+    await step('apply-all on studyforge', async () => {
+      const pre = await call('list_findings', { appId: A.s, source: 'dragnet' })
+      const rows = pre.value?.findings ?? []
+      const auto = rows.filter((r) => r.autofix)
+      eq('before apply-all: 5 automatic rows', 5, auto.length)
+
+      const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s })
+      eq('apply-all -> 200', 200, r.status)
+      eq('apply-all applied the 5 automatic fixes', 5, r.json?.applied?.length)
+      check('apply-all raises the score above 17', r.json?.score > 17, `score ${r.json?.score}`)
+      check('apply-all without branch reports no branch', r.json?.branch === undefined, `branch ${r.json?.branch}`)
+      check('apply-all edited vite.config.ts (sourcemap no longer true)', !readFile(path.join(S, 'vite.config.ts')).includes('sourcemap: true'), snip(readFile(path.join(S, 'vite.config.ts'))))
+      check('apply-all left changes in the studyforge working tree', git(S, 'status', '--porcelain').length > 0, git(S, 'status', '--porcelain').split('\n').slice(0, 3).join(' | '))
+
+      const again = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.s })
+      const rep = (await report(A.s)).json?.findings ?? []
+      remainingAfterApply = rep.length
+      eq('apply-all remaining is the number of findings in the stored report', rep.length, r.json?.remaining)
+      const post = await call('list_findings', { appId: A.s, source: 'dragnet' })
+      const postKeys = new Set((post.value?.findings ?? []).map((x) => x.key))
+      check('apply-all: every automatic finding is gone', auto.every((x) => !postKeys.has(x.key)), auto.filter((x) => postKeys.has(x.key)).map((x) => x.category).join(',') || 'none left')
+      check('apply-all: the server proxy it wrote is not flagged as a client secret', !rep.some((f) => f.category === 'secret' && inFile(f, 'server/sentinel-proxy-openai.mjs')), fileSummary({ findings: rep }, 'server/sentinel-proxy-openai.mjs'))
+      check('a second apply-all applies nothing', again.status === 200 && again.json?.applied?.length === 0, snip(again.text))
+
+      for (const row of auto) {
+        const v = await call('verify_fix', { appId: A.s, itemId: row.key })
+        const want = row.key === verifiedKey ? 'closed' : 'not_found'
+        eq(`verify_fix ${row.category} after apply-all -> ${want}`, want, v.ok ? v.value?.verdict : v.code)
+      }
+      for (const row of rows.filter((x) => !x.autofix)) {
+        const v = await call('verify_fix', { appId: A.s, itemId: row.key })
+        eq(`verify_fix ${row.category} (not automatic) -> still_open`, 'still_open', v.ok ? v.value?.verdict : v.code)
+      }
+    })
+
+    await step('apply-all on a branch (noise)', async () => {
+      const r = await api('POST', '/api/dragnet/fix/apply-all', { appId: A.n, branch: true })
+      eq('apply-all with branch -> 200', 200, r.status)
+      check('branch name is sentinel/fix-all-<date>-<time>', /^sentinel\/fix-all-\d{8}-\d{6}$/.test(r.json?.branch ?? ''), `branch ${r.json?.branch}`)
+      check('from names the branch the fixes started on', typeof r.json?.from === 'string' && r.json.from.length > 0, `from ${r.json?.from}`)
+      check('at least one automatic fix applied on the branch', (r.json?.applied?.length ?? 0) >= 1, `applied ${r.json?.applied?.length}`)
+      eq('the folder is checked out on the new branch', r.json?.branch, git(N, 'rev-parse', '--abbrev-ref', 'HEAD'))
+    })
+
+    await step('apply-all refusals', async () => {
+      eq('apply-all on a URL-only app -> 409', 409, (await api('POST', '/api/dragnet/fix/apply-all', { appId: A.leaky })).status)
+      eq('apply-all for an unknown app -> 404', 404, (await api('POST', '/api/dragnet/fix/apply-all', { appId: 999999 })).status)
+    })
+  } finally {
+    await mcp.close()
+  }
+
+  // ---------------------------------------------------------------- history
+  section('Scan history')
+  await step('history', async () => {
+    const h = await api('GET', `/api/dragnet/history?appId=${A.s}`)
+    check('history is a list of scan points', Array.isArray(h.json) && h.json.length >= 3, `rows ${h.json?.length}`)
+    const points = h.json ?? []
+    check('history is oldest first', points.every((p, i, a) => i === 0 || a[i - 1].scannedAt <= p.scannedAt), points.map((p) => p.scannedAt).join(' '))
+    const keys = ['scannedAt', 'score', 'findings', 'critical', 'high', 'medium', 'low']
+    check('each point carries score, findings and the four severity counts', points.every((p) => keys.every((k) => k in p)), snip(h.text))
+    const one = await api('GET', `/api/dragnet/history?appId=${A.s}&limit=1`)
+    eq('limit=1 returns the newest point only', 1, one.json?.length)
+    eq('newest point matches the findings left after apply-all', remainingAfterApply, points.at(-1)?.findings)
+  })
+
+  section('MCP audit trail')
+  const audit = ctx.env.SENTINEL_MCP_AUDIT
+  const auditText = audit && fs.existsSync(audit) ? readFile(audit) : ''
+  check('audit file records dismiss_finding and verify_fix', auditText.includes('dismiss_finding') && auditText.includes('verify_fix'), audit ? (auditText ? `${auditText.length} bytes` : 'file missing or empty') : 'no SENTINEL_MCP_AUDIT in env')
+  void T
+}
+
+try {
+  await main()
+} catch (e) {
+  check('suite ran to the end', false, snip(e?.stack ?? e))
+}
+done()

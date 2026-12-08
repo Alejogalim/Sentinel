@@ -111,7 +111,7 @@ func TestDecisionTableSkipsServerAndBuildOutput(t *testing.T) {
 
 func TestDecisionTableDoesNotDoubleFlagKeywordLogic(t *testing.T) {
 	// The keyword pricing rule already names this file, so the table stays quiet.
-	text := "// discount and freight tax rules\n" + rulesModule
+	text := "const total = subtotal - discount * subtotal + freight + tax * subtotal\n" + rulesModule
 	root := writeTree(t, map[string]string{"src/pricing.ts": text})
 	rep, err := ScanFolder(context.Background(), root)
 	if err != nil {

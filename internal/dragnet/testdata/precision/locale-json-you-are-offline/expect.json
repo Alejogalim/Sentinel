@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/components/Banner.tsx","category":"debug_artifact"}],"mustNotFind":[{"file":"src/locales/en.json","category":"prompt_leak"},{"file":"src/components/Banner.tsx","category":"prompt_leak"}]}

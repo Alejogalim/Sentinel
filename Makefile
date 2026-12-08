@@ -7,9 +7,18 @@ endif
 WAILS_FLAGS := $(if $(WAILS_TAGS),-tags $(WAILS_TAGS))
 -include .env   # local secrets (gitignored); exported to every target
 export
-.PHONY: dev build test demo tradequote studyforge vantage-lab clean hooks release-carbon
+.PHONY: dev build test demo tradequote studyforge vantage-lab clean hooks release-carbon stop
+
+# Ports `make dev` owns. A second `make dev` over a live one fails half-way
+# (the new core loses :7710 and the window says "core is not running").
+DEV_PORTS := 7700 7701 7710 8000 8080 5173 5174 34115
 
 comma := ,
+
+
+stop:       # kill whatever a previous make dev left behind
+	-@pkill -f '[w]ails dev' 2>/dev/null; pkill -f '[m]ake dev' 2>/dev/null; true
+	-@for p in $(DEV_PORTS); do pids=$$(lsof -t -iTCP:$$p -sTCP:LISTEN 2>/dev/null); [ -n "$$pids" ] && kill $$pids 2>/dev/null; done; true
 
 test:       # live AI test runs only when SENTINEL_AI_KEY is set in .env
 	go test ./...
@@ -18,6 +27,8 @@ hooks:      # secret guard; dev and build enable it automatically
 	@git config core.hooksPath .githooks
 
 dev: hooks  # run all services together; Ctrl+C stops all
+	@busy=""; for p in $(DEV_PORTS); do lsof -t -iTCP:$$p -sTCP:LISTEN >/dev/null 2>&1 && busy="$$busy $$p"; done; \
+	if [ -n "$$busy" ]; then echo "make dev: ports in use:$$busy. A previous run is still alive: run 'make stop' first."; exit 1; fi
 	@trap 'trap - EXIT INT TERM; kill 0' EXIT INT TERM; \
 	$(MAKE) --no-print-directory tradequote & \
 	$(MAKE) --no-print-directory studyforge & \

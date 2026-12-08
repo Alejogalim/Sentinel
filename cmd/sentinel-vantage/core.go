@@ -21,8 +21,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/carbon"
@@ -54,15 +56,16 @@ const defaultPerimeterAdmin = "http://127.0.0.1:7701"
 // Chromium disagree about whether the window's origin is "localhost" or
 // "127.0.0.1" on the same port.
 var allowedOrigins = map[string]bool{
-	"wails://wails":                true,
-	"http://wails.localhost":       true,
-	"http://wails.localhost:34115": true,
-	"http://localhost:34115":       true,
-	"http://127.0.0.1:34115":       true,
-	"http://localhost:5173":        true,
-	"http://127.0.0.1:5173":        true,
-	"http://127.0.0.1:7710":        true,
-	"http://localhost:7710":        true,
+	"wails://wails":                 true,
+	"http://wails.localhost":        true,
+	"http://wails.localhost:34115":  true,
+	"wails://wails.localhost:34115": true, // WebKitGTK's dev window origin (wails dev, Linux)
+	"http://localhost:34115":        true,
+	"http://127.0.0.1:34115":        true,
+	"http://localhost:5173":         true,
+	"http://127.0.0.1:5173":         true,
+	"http://127.0.0.1:7710":         true,
+	"http://localhost:7710":         true,
 }
 
 // perimeterProxy reversely proxies /api/perimeter/ to the Perimeter admin API, $SENTINEL_PERIMETER_ADMIN (default "http://127.0.0.1:7701"), stripping the prefix.
@@ -155,12 +158,17 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
-		app, err := st.CreateApp(r.Context(), store.App{
+		draft := store.App{
 			Name: body.Name,
 			Kind: body.Kind,
 			Root: body.Root,
 			URL:  body.URL,
-		})
+		}
+		if err := validateApp(draft); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		app, err := st.CreateApp(r.Context(), draft)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -185,6 +193,28 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var patch store.AppPatch
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		current, err := st.GetApp(r.Context(), id)
+		if err != nil {
+			writeError(w, appErrorStatus(err), err)
+			return
+		}
+		merged := current
+		if patch.Name != nil {
+			merged.Name = *patch.Name
+		}
+		if patch.Kind != nil {
+			merged.Kind = *patch.Kind
+		}
+		if patch.Root != nil {
+			merged.Root = *patch.Root
+		}
+		if patch.URL != nil {
+			merged.URL = *patch.URL
+		}
+		if err := validateApp(merged); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
@@ -530,6 +560,15 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			return
 		}
 
+		// A dismissed finding stays out: drop it before the report is stored, so the
+		// stored report, its score and every later read agree.
+		dismissed, err := st.DismissedSet(r.Context(), target.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		rep = dragnet.ApplyDismissals(rep, dismissed)
+
 		// Persist before answering: the report the UI renders is the one the
 		// next request reads back, and it survives a restart.
 		if err := st.SaveReport(r.Context(), target.ID, rep); err != nil {
@@ -797,6 +836,10 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		}
 		writeError(w, http.StatusNotFound, errors.New("no patch available for this finding"))
 	})
+	registerAgentRoutes(mux, st)
+	registerDismissRoutes(mux, st)
+	registerApplyAllRoute(mux, st)
+	registerHistoryRoutes(mux, st)
 	mux.HandleFunc("POST /api/witness/snapshot", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AppID int64 `json:"appId"`
@@ -2581,6 +2624,65 @@ func appErrorStatus(err error) int {
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+// maxAppNameRunes is the longest app name the core keeps.
+const maxAppNameRunes = 80
+
+// validateApp checks an app the way the core stores it: a name, a kind, and the
+// address or folder that kind needs. Each message is a plain sentence, because
+// the add dialog shows it as it is.
+func validateApp(a store.App) error {
+	name := strings.TrimSpace(a.Name)
+	if name == "" {
+		return store.InvalidError("give the app a name")
+	}
+	if utf8.RuneCountInString(name) > maxAppNameRunes {
+		return store.InvalidError(fmt.Sprintf("the name is longer than %d characters", maxAppNameRunes))
+	}
+	if a.Kind != "web" && a.Kind != "desktop" {
+		return store.InvalidError("kind must be web or desktop")
+	}
+	root := strings.TrimSpace(a.Root)
+	if root != "" {
+		if err := checkAppFolder(root); err != nil {
+			return err
+		}
+	}
+	address := strings.TrimSpace(a.URL)
+	if address != "" && !isWebAddress(address) {
+		return store.InvalidError("that is not a web address (use http:// or https://)")
+	}
+	if a.Kind == "web" && address == "" {
+		return store.InvalidError("a web app needs a web address")
+	}
+	if a.Kind == "desktop" && root == "" {
+		return store.InvalidError("a desktop app needs a folder")
+	}
+	return nil
+}
+
+// checkAppFolder accepts an absolute path to an existing folder.
+func checkAppFolder(root string) error {
+	if !filepath.IsAbs(root) {
+		return store.InvalidError("the folder must be an absolute path: " + root)
+	}
+	info, err := os.Stat(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return store.InvalidError("that folder does not exist: " + root)
+	case err != nil:
+		return store.InvalidError("that folder cannot be read: " + root)
+	case !info.IsDir():
+		return store.InvalidError("that is a file, not a folder: " + root)
+	}
+	return nil
+}
+
+// isWebAddress reports whether raw is an http or https URL with a host name.
+func isWebAddress(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
 
 // badRequest marks an error the fix routes refuse on their own terms: a URL

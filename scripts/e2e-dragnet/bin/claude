@@ -1,0 +1,17 @@
+#!/usr/bin/env node
+// Fake `claude` for the e2e suite. run.sh copies this to $TMP/bin/claude and replaces @AGENT_SIM@
+// with the absolute path of agent-sim.mjs. It records its argv to $E2E_AGENT_ARGV (one argument per
+// line, verbatim, a line `--end--` closing each invocation), then, unless E2E_AGENT_MODE=none, runs the
+// simulated agent against the real MCP server (see agent-sim.mjs).
+const fs = require('node:fs')
+const { pathToFileURL } = require('node:url')
+
+const argv = process.argv.slice(2)
+if (process.env.E2E_AGENT_ARGV) {
+  fs.appendFileSync(process.env.E2E_AGENT_ARGV, argv.map((a) => a + '\n').join('') + '--end--\n')
+}
+if (process.env.E2E_AGENT_MODE === 'none') process.exit(0)
+
+import(pathToFileURL('@AGENT_SIM@').href).then(async ({ runAgent }) => {
+  process.exitCode = await runAgent({ argv, cwd: process.cwd(), env: process.env, svBin: process.env.E2E_SV })
+})

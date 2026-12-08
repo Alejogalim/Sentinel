@@ -24,6 +24,11 @@ func runCore() int {
 	defer st.Close()
 
 	ui, err := fs.Sub(assets, "frontend/dist")
+	if dir := os.Getenv("SENTINEL_UI_DIR"); dir != "" {
+		// A test aid for scripts/e2e-dragnet: serve a UI build from disk, for
+		// example one built with the same-origin API base, instead of the embedded one.
+		ui, err = os.DirFS(dir), nil
+	}
 	if err != nil {
 		log.Printf("vantage: ui assets: %v", err)
 		return 1

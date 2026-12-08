@@ -19,7 +19,7 @@ type redactRule struct {
 var redactRules = []redactRule{
 	{"PRIVATE_KEY", regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), 0},
 	{"JWT", regexp.MustCompile(`eyJ[\w-]+\.[\w-]+\.[\w-]+`), 0},
-	{"API_KEY", regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|(?:pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|AIza[0-9A-Za-z_-]{35}|xox[abpr]-[A-Za-z0-9-]{10,})`), 0},
+	{"API_KEY", regexp.MustCompile(`(?:sk-[A-Za-z0-9_-]{20,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|(?:pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|(?:ASIA|ABIA|ACCA)[A-Z2-7]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[abpre]-[A-Za-z0-9-]{10,}|xapp-[0-9A-Za-z-]{10,}|gsk_[A-Za-z0-9]{40,}|pplx-[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{60,}|r8_[A-Za-z0-9_-]{30,}|hf_[A-Za-z]{34,}|sb_secret_[A-Za-z0-9_-]{20,}|sbp_[0-9a-f]{40}|npm_[A-Za-z0-9]{36}|whsec_[A-Za-z0-9]{32,}|sntry[su]_[A-Za-z0-9_+/=-]{40,}|SG\.[A-Za-z0-9_=.-]{60,80}|GOCSPX-[A-Za-z0-9_-]{28}|dop_v1_[a-f0-9]{64}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|AGE-SECRET-KEY-1[A-Z0-9]{58})`), 0},
 	// The \b in the older rule stopped at an identifier prefix, so the shapes
 	// that actually occur in source — DB_PASSWORD=, OPENAI_API_KEY=, dbPassword =,
 	// clientSecret: — were not redacted at all. Match the whole identifier.

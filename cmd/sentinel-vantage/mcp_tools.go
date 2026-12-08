@@ -30,6 +30,7 @@ type mcpEnv struct {
 	st         *store.Store
 	h          http.Handler
 	writeRoots []string
+	dismissed  int // findings this session has dismissed as false positives, for dismiss_finding's budget
 }
 
 // mcpHost is the Host header the in-process calls carry. The core's guard

@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/components/Price.tsx","category":"debug_artifact"}],"mustNotFind":[{"file":"src/components/Price.stories.tsx","category":"prompt_leak"},{"file":"src/components/Price.stories.tsx","category":"logic_in_client"},{"file":"src/__mocks__/pricing.ts","category":"logic_in_client"}]}

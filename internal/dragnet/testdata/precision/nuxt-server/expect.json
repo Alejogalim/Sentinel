@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"pages/index.vue","category":"debug_artifact"}],"mustNotFind":[{"file":"server/api/quote.ts","category":"logic_in_client"},{"file":"server/utils/prompt.ts","category":"prompt_leak"}]}

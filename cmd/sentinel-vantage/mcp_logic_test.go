@@ -52,7 +52,12 @@ func copyTradequoteWeb(t *testing.T) string {
 // may write, and an MCP server with every tool.
 func newLogicFixture(t *testing.T) writeFixture {
 	t.Helper()
-	root := copyTradequoteWeb(t)
+	return newLogicFixtureAt(t, copyTradequoteWeb(t))
+}
+
+// newLogicFixtureAt serves root as the desktop app, so a test can shape its own client.
+func newLogicFixtureAt(t *testing.T, root string) writeFixture {
+	t.Helper()
 	audit := filepath.Join(t.TempDir(), "audit.jsonl")
 	t.Setenv("SENTINEL_MCP_AUDIT", audit)
 
@@ -222,5 +227,63 @@ func TestMCPMoveLogicCannotVerifyWithoutEntry(t *testing.T) {
 	}
 	if n, ok := v.structured["verifyCount"].(float64); !ok || n != 0 {
 		t.Fatalf("verifyCount = %v, want 0: nothing was recorded", v.structured["verifyCount"])
+	}
+}
+
+// synthPricing computes a quote: the discount and the tax-inclusive total.
+const synthPricing = "export function quote(subtotal: number, freight: number, rate: number) {\n  const discount = subtotal * rate\n  const total = (subtotal + freight) * 1.0825\n  return { discount, total }\n}\n"
+
+// newSyntheticLogicFixture serves a small client whose entry imports the pricing
+// module, so the move's reachability and logic checks run without the demo.
+func newSyntheticLogicFixture(t *testing.T) writeFixture {
+	t.Helper()
+	root := t.TempDir()
+	files := map[string]string{
+		"index.html":         "<script type=\"module\" src=\"/src/main.tsx\"></script>\n",
+		"src/main.tsx":       "import { App } from './App'\n",
+		"src/App.tsx":        "import { quote } from './lib/pricing'\nexport function App() { return quote(1, 2, 0.1) }\n",
+		"src/lib/pricing.ts": synthPricing,
+	}
+	for rel, body := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return newLogicFixtureAt(t, root)
+}
+
+// A reachable module that still computes the rules is not done: the check stays open.
+func TestMCPVerifyLogicReachableWithRulesStaysOpen(t *testing.T) {
+	f := newSyntheticLogicFixture(t)
+	item := logicItemFor(t, f, logicModule)
+	v := f.callTool(t, "verify_fix", f.fixArgsFor(item))
+	if v.isError || v.structured["verdict"] != "still_open" {
+		t.Fatalf("verify = %s, want still_open", v.raw)
+	}
+	if detail, _ := v.structured["detail"].(string); !strings.HasPrefix(detail, "reachable: src/main.tsx") {
+		t.Fatalf("detail = %q, want the import chain", detail)
+	}
+}
+
+// A module the app still imports but that no longer carries the rules is closed:
+// the agent removed the logic, so verify must not trap it in still_open.
+func TestMCPVerifyLogicReachableWithoutRulesCloses(t *testing.T) {
+	f := newSyntheticLogicFixture(t)
+	item := logicItemFor(t, f, logicModule)
+	types := "export type Row = { id: string; label: string }\n"
+	if err := os.WriteFile(filepath.Join(f.repo, "src", "lib", "pricing.ts"), []byte(types), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v := f.callTool(t, "verify_fix", f.fixArgsFor(item))
+	if v.isError || v.structured["verdict"] != "closed" {
+		t.Fatalf("verify = %s, want closed", v.raw)
+	}
+	want := "still imported (src/main.tsx → src/App.tsx → src/lib/pricing.ts) but the file no longer carries the logic signal"
+	if detail, _ := v.structured["detail"].(string); detail != want {
+		t.Fatalf("detail = %q, want %q", detail, want)
 	}
 }

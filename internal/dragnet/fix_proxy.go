@@ -17,21 +17,24 @@ const KindSecretProxy = "secret_proxy"
 // never reaches a browser, so secret_env is the right fix and no proxy is needed.
 var serverSegments = []string{"server", "api", "backend", "functions", "cmd", "internal", "scripts"}
 
-// isClientPath reports whether rel is JS-family source that can end up in a
-// browser bundle: a JS extension and no folder on the way marks it as server code.
-func isClientPath(rel string) bool {
-	lang, ok := langOf(rel)
-	if !ok || lang != langJS {
-		return false
-	}
+// isServerPath reports whether rel sits under a server segment: a folder on the
+// way is one of serverSegments, so the code runs on a server, not in a browser.
+func isServerPath(rel string) bool {
 	for _, seg := range strings.Split(rel, "/") {
 		for _, s := range serverSegments {
 			if seg == s {
-				return false
+				return true
 			}
 		}
 	}
-	return true
+	return false
+}
+
+// isClientPath reports whether rel is JS-family source that can end up in a
+// browser bundle: a JS extension and no server segment on the way.
+func isClientPath(rel string) bool {
+	lang, ok := langOf(rel)
+	return ok && lang == langJS && !isServerPath(rel)
 }
 
 // proxyProvider is a provider whose key a generated proxy can hold: the
@@ -48,10 +51,17 @@ func proxyProviderFor(value string) (proxyProvider, bool) {
 	switch {
 	case strings.HasPrefix(value, "sk_live_"), strings.HasPrefix(value, "sk_test_"):
 		return proxyProvider{name: "stripe", upstream: "https://api.stripe.com", env: "STRIPE_SECRET_KEY"}, true
-	case strings.HasPrefix(value, "sk-"):
+	case strings.HasPrefix(value, "sk-proj-"), strings.HasPrefix(value, "sk-svcacct-"), strings.HasPrefix(value, "sk-admin-"), legacyOpenAIKey(value):
 		return proxyProvider{name: "openai", upstream: "https://api.openai.com", env: "OPENAI_API_KEY"}, true
 	}
 	return proxyProvider{}, false
+}
+
+// legacyOpenAIKey is the hyphen-free sk- shape OpenAI issued before project keys.
+// Anthropic (sk-ant-) and OpenRouter (sk-or-) keys contain a hyphen and never match.
+func legacyOpenAIKey(v string) bool {
+	rest, ok := strings.CutPrefix(v, "sk-")
+	return ok && len(rest) >= 32 && !strings.Contains(rest, "-")
 }
 
 // proxyTemplate is the server half of a secret_proxy fix. It is written verbatim

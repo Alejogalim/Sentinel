@@ -3,72 +3,24 @@ package dragnet
 import (
 	"encoding/base64"
 	"math"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/Alejogalim/sentinel/internal/ai"
+	"unicode"
 )
 
-// secretRule is a named credential pattern. Kept deliberately close to the
-// shapes real providers ship, so the scan finds what an attacker would.
-type secretRule struct {
-	name     string
-	re       *regexp.Regexp
-	severity Severity
-	why      string
-	fix      string
-}
+// promptRe matches a role instruction embedded in shipped code: "You are" or
+// "You act as", then an article or a Name's, then the rest of the sentence. It
+// does not require quotes: prompts routinely contain apostrophes ("StudyForge's").
+var promptRe = regexp.MustCompile(`\b(?i:you (?:are|act as)) (?:(?i:an?|the) |[A-Z][\w-]*'s )[^"\n]{15,300}`)
 
-var secretRules = []secretRule{
-	{
-		name: "OpenAI-style API key", severity: Critical,
-		re:  regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b`),
-		why: "Anyone who opens devtools can read this key and spend your account.",
-		fix: "Move the call behind your server and keep the key in the environment there.",
-	},
-	{
-		name: "AWS access key", severity: Critical,
-		re:  regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-		why: "A leaked AWS key is a billing incident waiting to happen.",
-		fix: "Rotate the key, remove it from the client, and put signing on the server.",
-	},
-	{
-		name: "GitHub token", severity: Critical,
-		re:  regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`),
-		why: "This token can read or write your repositories.",
-		fix: "Revoke it, then issue a scoped token to a backend service only.",
-	},
-	{
-		name: "Google API key", severity: High,
-		re:  regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}\b`),
-		why: "Quota theft: anyone can bill your project until the key is capped or removed.",
-		fix: "Restrict the key by referrer/API and move privileged calls to the server.",
-	},
-	{
-		name: "Stripe secret key", severity: Critical,
-		re:  regexp.MustCompile(`\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b`),
-		why: "A secret key in the bundle can move money.",
-		fix: "Use a publishable key in the client and keep the secret key server-side.",
-	},
-	{
-		name: "Private key", severity: Critical,
-		re:  regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-		why: "A private key in a shipped file compromises everything it signs.",
-		fix: "Remove the key from the repo, rotate it, and load it from a secret store.",
-	},
-	{
-		name: "Credential assignment", severity: High,
-		re:  regexp.MustCompile(`(?i)\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token)\b["']?\s*[:=]\s*["'][^"']{12,}["']`),
-		why: "A credential literal in client code is readable by every visitor.",
-		fix: "Read it from the environment on the server; never ship it to the browser.",
-	},
-}
+// promptUIRe matches interface copy that opens like a role but states a status.
+var promptUIRe = regexp.MustCompile(`(?i)^you (?:are|act as) (?:(?:an?|the) )?(?:not|now|currently|about|offline|signed|logged|all set|already|viewing|using|being)\b`)
 
-// promptRe matches a behavioural instruction embedded in shipped code. It does
-// not require quotes: prompts routinely contain apostrophes ("StudyForge's"),
-// which breaks quote-delimited matching.
-var promptRe = regexp.MustCompile(`(?i)\byou (?:are|act as)\b[^"\n]{15,300}`)
+// promptCueRe is what makes a role line an instruction to the model: a directive
+// word, a prompt identifier, or a system message role.
+var promptCueRe = regexp.MustCompile(`(?i:\b(?:never|always|must|do not|respond\w*|answer\w*|only)\b)|SYSTEM|PROMPT|[a-z]+(?:Prompt|System)|_(?:prompt|system)|role\s*:\s*['"]system['"]`)
 
 // sourcemapRe finds the production sourcemap pointer.
 var sourcemapRe = regexp.MustCompile(`(?m)//[#@]\s*sourceMappingURL=(\S+)`)
@@ -84,31 +36,53 @@ var (
 	}
 )
 
+// logicGroup is one clause of a logic signal: at least min distinct words from
+// words must appear in the file. A zero min means one.
+type logicGroup struct {
+	words []string
+	min   int
+}
+
+func (g logicGroup) need() int {
+	if g.min < 1 {
+		return 1
+	}
+	return g.min
+}
+
 // logicSignals are the "this belongs on the server" signals we can see without
-// a model: a decision table or pricing maths living in client code.
+// a model: a decision table or pricing maths living in client code. Words are
+// matched whole (see wordIndex), never as substrings of other identifiers.
+// A needsMath signal also needs one of its words on a line that computes with
+// it (see computesWith): a type or enum that names the words declares them and
+// is not a rule.
 var logicSignals = []struct {
-	name string
-	any  [][]string // every group must appear at least once
-	why  string
-	fix  string
+	name      string
+	all       []logicGroup // every group must reach its minimum
+	needsMath bool
+	why       string
+	fix       string
 }{
 	{
 		name: "spaced-repetition scheduling",
-		any: [][]string{
-			{`again`, `hard`, `good`, `easy`},
-			{`interval`, `ease`},
+		all: []logicGroup{
+			{words: []string{`again`, `hard`, `good`, `easy`}, min: 3},
+			{words: []string{`ease`, `easiness`, `ef`}},
+			{words: []string{`interval`, `intervals`}},
 		},
-		why: "The scheduling rules are your product's core; a copier can lift them and skip the work.",
-		fix: "Move scheduling behind an API that returns the next due date.",
+		needsMath: true,
+		why:       "The scheduling rules are your product's core; a copier can lift them and skip the work.",
+		fix:       "Move scheduling behind an API that returns the next due date.",
 	},
 	{
 		name: "pricing engine",
-		any: [][]string{
-			{`discount`},
-			{`freight`, `tax`},
+		all: []logicGroup{
+			{words: []string{`discount`}},
+			{words: []string{`freight`, `tax`}},
 		},
-		why: "Pricing rules in the bundle let a competitor read your margins and copy your quoting.",
-		fix: "Compute prices on the server and send only the totals to the client.",
+		needsMath: true,
+		why:       "Pricing rules in the bundle let a competitor read your margins and copy your quoting.",
+		fix:       "Compute prices on the server and send only the totals to the client.",
 	},
 }
 
@@ -123,46 +97,50 @@ const (
 	KindDoc
 )
 
-// analyzeText runs the text rules that make sense for one file or asset.
+// analyzeText runs the text rules for a file or asset whose path is unknown.
 // loc builds a Location for a given 1-based line.
 func analyzeText(text string, kind ContentKind, loc func(line int) Location) []Finding {
+	return analyzeFile("", text, kind, loc)
+}
+
+// analyzeFile runs every text rule over one file. rel is the slash path
+// relative to the scanned root, or "" for a bundle fetched from a URL.
+func analyzeFile(rel, text string, kind ContentKind, loc func(line int) Location) []Finding {
 	var out []Finding
 	lines := strings.Split(text, "\n")
-
-	// litBuf is reused across lines so a scan of a minified bundle does not
-	// allocate one slice per literal.
-	var litBuf []literal
+	doc := kind == KindDoc
+	checkSecrets := !isLockfile(rel)
+	checkPrompts := promptRulesApply(rel)
+	secretAt := map[Location]bool{}
 
 	for i, line := range lines {
-		claimed := false
-		for _, r := range secretRules {
-			if m := r.re.FindString(line); m != "" {
-				claimed = true
-				out = append(out, Finding{
-					Severity: r.severity,
-					Category: CatSecret,
-					Location: loc(i + 1),
-					Evidence: redactEvidence(snippetAt(line, m, 30)),
-					Why:      r.why,
-					Fix:      r.fix,
-					Autofix:  true,
-				})
-			}
+		prev, next := "", ""
+		if i > 0 {
+			prev = lines[i-1]
 		}
-		if kind == KindDoc {
+		if i+1 < len(lines) {
+			next = lines[i+1]
+		}
+		if checkSecrets {
+			var fs []Finding
+			if doc {
+				fs, _ = scanNamedSecrets(line, prev, loc(i+1))
+			} else {
+				fs, _ = scanSecrets(line, prev, loc(i+1))
+			}
+			for _, f := range fs {
+				secretAt[f.Location] = true
+			}
+			out = append(out, fs...)
+		}
+		if doc {
 			continue
 		}
-		// Entropy only for lines no named rule already claimed, so one
-		// credential is never reported twice: the prefix rule is the loud one.
-		if !claimed {
-			prev := ""
-			if i > 0 {
-				prev = lines[i-1]
-			}
-			litBuf = literalsOn(line, litBuf[:0])
-			out = append(out, entropySecretFindings(line, prev, litBuf, loc(i+1))...)
+		m := ""
+		if checkPrompts {
+			m = promptAt(prev, line, next)
 		}
-		if m := promptRe.FindString(line); m != "" {
+		if m != "" {
 			out = append(out, Finding{
 				Severity: High,
 				Category: CatPrompt,
@@ -174,23 +152,82 @@ func analyzeText(text string, kind ContentKind, loc func(line int) Location) []F
 			})
 		}
 		for _, d := range debugRes {
-			if m := d.re.FindString(line); m != "" {
+			for _, ix := range d.re.FindAllStringIndex(line, -1) {
 				out = append(out, Finding{
 					Severity: Low,
 					Category: CatDebug,
 					Location: loc(i + 1),
-					Evidence: redactEvidence(snippetAt(line, m, 40)),
+					Evidence: redactEvidence(snippetAt(line, line[ix[0]:ix[1]], 40)),
 					Why:      "Debug output leaks internals and slows the bundle down.",
 					Fix:      "Strip debug statements for production builds.",
 					Autofix:  true,
 				})
-				break
 			}
 		}
 	}
 
-	if m := sourcemapRe.FindStringSubmatch(text); m != nil {
-		out = append(out, Finding{
+	if !doc {
+		out = append(out, sourcemapFindings(text, loc)...)
+		// Browser-exposure rules (public env vars, browser LLM clients, desktop shell flags)
+		// only mean something in code that reaches a browser or webview: a server proxy
+		// that calls a provider with its key is the FIX, not the leak. rel "" is a URL bundle.
+		if rel == "" || classifyPath(rel) == ClassClient {
+			for _, f := range exposureFindings(rel, text, kind, loc) {
+				if f.Category == CatSecret && secretAt[f.Location] {
+					continue
+				}
+				out = append(out, f)
+			}
+		}
+		out = append(out, endpointFinding(text, loc)...)
+		if logicApplies(rel) {
+			out = append(out, logicFindings(text, loc)...)
+		}
+	}
+	out = scopeSecrets(out, rel)
+	return suppressFindings(out, text, lines, loc)
+}
+
+// promptAt returns the instruction evidence on line, or "" when the line is not
+// one. UI copy such as "You are offline" never counts; an instruction needs a
+// cue on this line or a neighbouring one.
+func promptAt(prev, line, next string) string {
+	m := promptRe.FindString(line)
+	if m == "" || promptUIRe.MatchString(m) {
+		return ""
+	}
+	if promptCueRe.MatchString(line) || promptCueRe.MatchString(prev) || promptCueRe.MatchString(next) {
+		return m
+	}
+	return ""
+}
+
+// promptSkipExts are data and translation formats: their strings are copy, not
+// instructions to a model.
+var promptSkipExts = map[string]bool{".json": true, ".yaml": true, ".yml": true, ".po": true}
+
+// promptRulesApply reports whether the prompt rule may read a file.
+func promptRulesApply(rel string) bool {
+	return !promptSkipExts[strings.ToLower(path.Ext(rel))] && !expIsLocalePath(rel)
+}
+
+// logicClientExts are the files whose code ships to the browser.
+var logicClientExts = map[string]bool{".js": true, ".jsx": true, ".ts": true, ".tsx": true, ".mjs": true, ".cjs": true, ".vue": true, ".svelte": true, ".html": true}
+
+// logicApplies reports whether the business-logic rules may read a file: client
+// script or markup, or a bundle fetched from a URL (rel "").
+func logicApplies(rel string) bool {
+	return rel == "" || logicClientExts[strings.ToLower(path.Ext(rel))]
+}
+
+// sourcemapFindings reports the production sourcemap pointer. An inline data:
+// map is left to exposureFindings, which also checks what the map contains.
+func sourcemapFindings(text string, loc func(line int) Location) []Finding {
+	for _, m := range sourcemapRe.FindAllStringSubmatch(text, -1) {
+		if strings.HasPrefix(m[1], "data:") {
+			continue
+		}
+		return []Finding{{
 			Severity: High,
 			Category: CatSourcemap,
 			Location: loc(lineOf(text, m[0])),
@@ -198,15 +235,107 @@ func analyzeText(text string, kind ContentKind, loc func(line int) Location) []F
 			Why:      "With a source map, your original source is one devtools click away.",
 			Fix:      "Build production without sourcemaps, or upload them privately.",
 			Autofix:  true,
-		})
+		}}
 	}
+	return nil
+}
 
-	if kind == KindDoc {
+// testFileNote is added to a secret found in a test, fixture or example file.
+const testFileNote = "Found in a test or example file: still check it was never real."
+
+// scopeSecrets drops secrets in lockfiles, where digests look like keys, and
+// caps secrets in test and example files at Medium, where values are often
+// fake. Such a secret is never offered for an automatic move into env: a
+// fixture's key is a review item, not a leak to patch.
+func scopeSecrets(out []Finding, rel string) []Finding {
+	lock, testy := isLockfile(rel), isTestOrExamplePath(rel)
+	if !lock && !testy {
 		return out
 	}
-	out = append(out, endpointFinding(text, loc)...)
-	out = append(out, logicFindings(text, loc)...)
-	return out
+	kept := out[:0]
+	for _, f := range out {
+		if f.Category == CatSecret {
+			if lock {
+				continue
+			}
+			f.Severity = capTestSecretSeverity(f.Severity)
+			f.Autofix = false
+			f.Why += " " + testFileNote
+		}
+		kept = append(kept, f)
+	}
+	return kept
+}
+
+// capTestSecretSeverity caps a secret's severity at Medium: Critical and High
+// become Medium, while Medium and Low stay as they are.
+func capTestSecretSeverity(s Severity) Severity {
+	if s == Critical || s == High {
+		return Medium
+	}
+	return s
+}
+
+// ignoreKey starts a comment that silences findings: "sentinel:ignore <token>
+// <reason>". The token is a category or "all", and the reason is required. The
+// comment covers its own line and the line after it.
+const ignoreKey = "sentinel:ignore"
+
+var ignoreTokens = map[string]bool{"secret": true, "logic_in_client": true, "sourcemap": true, "endpoint_map": true, "prompt_leak": true, "debug_artifact": true, "all": true}
+
+// ignoreToken returns the token of the first sentinel:ignore on line that has a
+// known token and a reason, or "" when the line silences nothing.
+func ignoreToken(line string) string {
+	i := strings.Index(line, ignoreKey)
+	if i < 0 {
+		return ""
+	}
+	fields := strings.Fields(line[i+len(ignoreKey):])
+	if len(fields) < 2 || !ignoreTokens[fields[0]] {
+		return ""
+	}
+	for _, f := range fields[1:] {
+		if strings.IndexFunc(f, isAlnumRune) >= 0 {
+			return fields[0]
+		}
+	}
+	return ""
+}
+
+func isAlnumRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// suppressFindings drops the findings a sentinel:ignore comment names.
+func suppressFindings(out []Finding, text string, lines []string, loc func(line int) Location) []Finding {
+	if !strings.Contains(text, ignoreKey) {
+		return out
+	}
+	silenced := map[Location][]string{}
+	for i, line := range lines {
+		tok := ignoreToken(line)
+		if tok == "" {
+			continue
+		}
+		for n := i + 1; n <= i+2 && n <= len(lines); n++ {
+			silenced[loc(n)] = append(silenced[loc(n)], tok)
+		}
+	}
+	kept := out[:0]
+	for _, f := range out {
+		if !silencedBy(silenced[f.Location], f.Category) {
+			kept = append(kept, f)
+		}
+	}
+	return kept
+}
+
+// silencedBy reports whether one of tokens covers category c.
+func silencedBy(tokens []string, c Category) bool {
+	for _, t := range tokens {
+		if t == "all" || t == string(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // endpointFinding lists the API surface a bundle reveals, as one finding.
@@ -229,7 +358,7 @@ func endpointFinding(text string, loc func(line int) Location) []Finding {
 		ev = ev[:157] + "…"
 	}
 	return []Finding{{
-		Severity: Medium,
+		Severity: endpointSeverity(paths),
 		Category: CatEndpoints,
 		Location: loc(lineOf(text, matches[0][0])),
 		Evidence: ev,
@@ -239,21 +368,44 @@ func endpointFinding(text string, loc func(line int) Location) []Finding {
 	}}
 }
 
+// sensitiveRouteSegments mark routes a copier should not get for free. A route
+// is sensitive when one of its segments is listed here, so "/api/admin/users"
+// counts and "/api/adminpanel" does not.
+var sensitiveRouteSegments = map[string]bool{"admin": true, "internal": true, "debug": true, "export": true, "secret": true, "billing": true, "actuator": true, "swagger": true}
+
+// endpointSeverity is Medium when any revealed route has a sensitive segment,
+// Low otherwise. It reads the full route list, not the truncated evidence.
+func endpointSeverity(paths []string) Severity {
+	for _, p := range paths {
+		for _, seg := range strings.Split(strings.ToLower(p), "/") {
+			if sensitiveRouteSegments[seg] || strings.HasPrefix(seg, "__") {
+				return Medium
+			}
+		}
+	}
+	return Low
+}
+
 // logicFindings flags business rules visible in the code.
 func logicFindings(text string, loc func(line int) Location) []Finding {
-	lower := strings.ToLower(text)
+	idx := wordIndex(text)
 	var out []Finding
 	for _, s := range logicSignals {
+		first := -1 // byte offset of the earliest matched word in the first group
 		ok := true
-		for _, group := range s.any {
-			found := false
-			for _, word := range group {
-				if strings.Contains(lower, word) {
-					found = true
-					break
+		for gi, g := range s.all {
+			n := 0
+			for _, w := range g.words {
+				off, hit := idx[w]
+				if !hit {
+					continue
+				}
+				n++
+				if gi == 0 && (first < 0 || off < first) {
+					first = off
 				}
 			}
-			if !found {
+			if n < g.need() {
 				ok = false
 				break
 			}
@@ -261,10 +413,13 @@ func logicFindings(text string, loc func(line int) Location) []Finding {
 		if !ok {
 			continue
 		}
+		if s.needsMath && !computesWith(text, s.all) {
+			continue
+		}
 		out = append(out, Finding{
 			Severity: High,
 			Category: CatLogic,
-			Location: loc(lineOf(text, findAnyWord(lower, s.any[0]))),
+			Location: loc(lineAt(text, first)),
 			Evidence: s.name,
 			Why:      s.why,
 			Fix:      s.fix,
@@ -274,13 +429,298 @@ func logicFindings(text string, loc func(line int) Location) []Finding {
 	return out
 }
 
-func findAnyWord(lower string, words []string) string {
-	for _, w := range words {
-		if i := strings.Index(lower, w); i >= 0 {
-			return lower[i:]
+// computesWith reports whether a line of text that holds a word from groups
+// computes with it. Each line is read with comments and literal contents
+// removed, so prose and strings never count, and the word must sit in that
+// code. One pass over the text, run only once the groups have matched.
+func computesWith(text string, groups []logicGroup) bool {
+	var sc codeScanner
+	var code []byte
+	for start := 0; start <= len(text); {
+		end := strings.IndexByte(text[start:], '\n')
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += start
+		}
+		code = sc.strip(code[:0], text[start:end])
+		if hasGroupWord(code, groups) && computes(code) {
+			return true
+		}
+		start = end + 1
+	}
+	return false
+}
+
+// Markers of computation, matched on code with comments and literals removed.
+var (
+	// mathOpRe is *, % or ** with an operand on each side, both spaced or both
+	// unspaced. Pointer types (x *T) and dereferences (*p) have one side empty.
+	mathOpRe = regexp.MustCompile(`[\w$)\]](?:\*\*|[*%])[\w$(]|[\w$)\]] +(?:\*\*|[*%]) +[\w$(]`)
+	// divRe is a division. JSX closers (</b>) and self-closing tags (/>) have
+	// no operand before or after the slash, so they do not match.
+	divRe      = regexp.MustCompile(`[\w$)\]] *\/ *[\w$(]`)
+	mathCallRe = regexp.MustCompile(`\b[Mm]ath\.\w+\(`)
+	// decimalRe is a decimal literal such as a rate. A currency amount ($0.00)
+	// is a displayed value, not a constant the code computes with.
+	decimalRe = regexp.MustCompile(`(?:^|[^$\w.])\d+\.\d+`)
+	// importRe matches an import or re-export line, whose * is not arithmetic.
+	importRe = regexp.MustCompile(`^\s*(?:import\b|export\s*\*)`)
+)
+
+// computes reports whether code, one line with comments and literals removed,
+// does arithmetic: an operator, a division, a Math call, or a decimal literal
+// such as a rate.
+func computes(code []byte) bool {
+	if importRe.Match(code) {
+		return false
+	}
+	return mathOpRe.Match(code) || divRe.Match(code) || mathCallRe.Match(code) || decimalRe.Match(code)
+}
+
+// hasGroupWord reports whether code contains a word from any of groups, read as
+// a value. A word read off an object (line.discount, quote?.tax) is a field the
+// code fetched, not a rule written here, so it does not count; see propertyAccess.
+func hasGroupWord(code []byte, groups []logicGroup) bool {
+	found := false
+	eachWord(code, func(w []byte, off int) {
+		if found || propertyAccess(code, off) {
+			return
+		}
+		for _, g := range groups {
+			for _, x := range g.words {
+				if string(w) == x {
+					found = true
+					return
+				}
+			}
+		}
+	})
+	return found
+}
+
+// propertyAccess reports whether the identifier holding the word at off is read
+// off an object: a dot, or ?., sits before it, with optional blanks between. A
+// spread (...word) is not a read off an object.
+func propertyAccess(code []byte, off int) bool {
+	i := off
+	for i > 0 && isWordByte(code[i-1]) {
+		i--
+	}
+	for i > 0 && (code[i-1] == ' ' || code[i-1] == '\t') {
+		i--
+	}
+	if i == 0 || code[i-1] != '.' {
+		return false
+	}
+	return i < 3 || string(code[i-3:i]) != "..."
+}
+
+// codeScanner removes comments and literal contents from source one line at a
+// time. A block comment or a template literal may span lines, so its state
+// carries from one line to the next. Literal contents become a space, which
+// keeps the words on either side apart.
+type codeScanner struct {
+	block  bool    // inside /* ... */
+	frames []frame // open template literals and ${ } holes, innermost last
+}
+
+type frame struct {
+	template bool // the body of a template literal (false: a ${ } hole)
+	depth    int  // braces opened inside a hole
+}
+
+// strip appends the code in line to dst and returns it.
+func (s *codeScanner) strip(dst []byte, line string) []byte {
+	for i := 0; i < len(line); {
+		if s.block {
+			if strings.HasPrefix(line[i:], "*/") {
+				s.block = false
+				i += 2
+			} else {
+				i++
+			}
+			continue
+		}
+		if n := len(s.frames); n > 0 && s.frames[n-1].template {
+			switch line[i] {
+			case '\\':
+				i += 2
+			case '`':
+				s.frames = s.frames[:n-1]
+				i++
+			case '$':
+				if i+1 < len(line) && line[i+1] == '{' {
+					s.frames = append(s.frames, frame{})
+					i += 2
+				} else {
+					i++
+				}
+			default:
+				i++
+			}
+			continue
+		}
+		c := line[i]
+		switch {
+		case strings.HasPrefix(line[i:], "//"):
+			return dst
+		case strings.HasPrefix(line[i:], "/*"):
+			s.block = true
+			i += 2
+		case c == '"' || c == '\'':
+			for i++; i < len(line) && line[i] != c; i++ {
+				if line[i] == '\\' {
+					i++
+				}
+			}
+			i++
+			dst = append(dst, ' ')
+		case c == '/' && startsRegex(dst):
+			i = regexEnd(line, i)
+			dst = append(dst, ' ')
+		case c == '`':
+			s.frames = append(s.frames, frame{template: true})
+			i++
+		case c == '}' && len(s.frames) > 0 && s.frames[len(s.frames)-1].depth == 0:
+			s.frames = s.frames[:len(s.frames)-1]
+			dst = append(dst, ' ')
+			i++
+		default:
+			if n := len(s.frames); n > 0 {
+				switch c {
+				case '{':
+					s.frames[n-1].depth++
+				case '}':
+					s.frames[n-1].depth--
+				}
+			}
+			dst = append(dst, c)
+			i++
 		}
 	}
-	return lower
+	return dst
+}
+
+// startsRegex reports whether a "/" that follows the code dst starts a regex
+// literal rather than dividing. A division follows an operand (a name, a
+// number, a closing bracket); a regex follows an operator, an opening bracket,
+// a keyword such as return, or nothing at all.
+func startsRegex(dst []byte) bool {
+	j := len(dst)
+	for j > 0 && dst[j-1] == ' ' {
+		j--
+	}
+	if j == 0 {
+		return true
+	}
+	c := dst[j-1]
+	if !isWordByte(c) {
+		return c != ')' && c != ']'
+	}
+	k := j
+	for k > 0 && isWordByte(dst[k-1]) {
+		k--
+	}
+	switch string(dst[k:j]) {
+	case "return", "typeof", "case", "in", "of", "void", "delete", "throw", "else", "do", "yield", "await":
+		return true
+	}
+	return false
+}
+
+// regexEnd returns the index just past the regex literal that opens at line[i].
+// A "/" inside a character class does not close it. A literal that never closes
+// ends with the line.
+func regexEnd(line string, i int) int {
+	inClass := false
+	for j := i + 1; j < len(line); j++ {
+		switch c := line[j]; {
+		case c == '\\':
+			j++
+		case c == '[':
+			inClass = true
+		case c == ']':
+			inClass = false
+		case c == '/' && !inClass:
+			j++
+			for j < len(line) && isWordByte(line[j]) {
+				j++
+			}
+			return j
+		}
+	}
+	return len(line)
+}
+
+// isWordByte reports whether c can be part of an identifier or number.
+func isWordByte(c byte) bool {
+	return isASCIILetter(c) || (c >= '0' && c <= '9') || c == '_' || c == '$'
+}
+
+// wordIndex maps each lowercase word in text to the byte offset of its first
+// occurrence. A word is a run of ASCII letters, split at camelCase and
+// PascalCase boundaries: easeFactor reads as ease and factor, setInterval as
+// set and interval, while release stays one word and syntax is not tax.
+// Digits, underscores and punctuation separate words. One pass over the text;
+// a word string is allocated only the first time it is seen.
+func wordIndex(text string) map[string]int {
+	idx := make(map[string]int)
+	eachWord(text, func(w []byte, off int) {
+		if _, seen := idx[string(w)]; !seen {
+			idx[string(w)] = off
+		}
+	})
+	return idx
+}
+
+// eachWord calls fn with the lowercase bytes and the start offset of each word
+// in text, in order. The word slice is reused between calls, so fn must not
+// keep it. Word boundaries are those of wordIndex.
+func eachWord[T string | []byte](text T, fn func(word []byte, off int)) {
+	var buf []byte
+	for i := 0; i < len(text); {
+		if !isASCIILetter(text[i]) {
+			i++
+			continue
+		}
+		start := i
+		buf = buf[:0]
+		for i < len(text) && isASCIILetter(text[i]) && (i == start || !wordBreakAt(text, i)) {
+			buf = append(buf, toLowerASCII(text[i]))
+			i++
+		}
+		fn(buf, start)
+	}
+}
+
+// wordBreakAt reports whether a new word starts at text[i] inside a letter run:
+// an upper-case letter after a lower-case one (easeFactor), or the last upper
+// of an acronym that precedes a lower-case letter (HTMLParser).
+func wordBreakAt[T string | []byte](text T, i int) bool {
+	if !isUpperASCII(text[i]) {
+		return false
+	}
+	if isLowerASCII(text[i-1]) {
+		return true
+	}
+	return isUpperASCII(text[i-1]) && i+1 < len(text) && isLowerASCII(text[i+1])
+}
+
+func isASCIILetter(c byte) bool { return isUpperASCII(c) || isLowerASCII(c) }
+func isUpperASCII(c byte) bool  { return 'A' <= c && c <= 'Z' }
+func isLowerASCII(c byte) bool  { return 'a' <= c && c <= 'z' }
+
+func toLowerASCII(c byte) byte {
+	if isUpperASCII(c) {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+
+// lineAt returns the 1-based line containing the byte offset off.
+func lineAt(text string, off int) int {
+	return strings.Count(text[:off], "\n") + 1
 }
 
 // lineOf returns the 1-based line number containing substr.
@@ -307,17 +747,6 @@ func snippetAt(line, match string, radius int) string {
 		end = len(line)
 	}
 	return strings.TrimSpace(line[start:end])
-}
-
-// redactEvidence scrubs anything secret-shaped out of a finding's evidence so
-// the UI can show it and a cloud call can send it.
-func redactEvidence(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 160 {
-		s = s[:157] + "…"
-	}
-	red, _ := ai.Redact(s)
-	return red
 }
 
 // entropyOf is Shannon entropy in bits per character; used to catch

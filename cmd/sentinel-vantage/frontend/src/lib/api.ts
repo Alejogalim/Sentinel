@@ -9,10 +9,11 @@
 //
 // Use 127.0.0.1, not localhost: the core binds IPv4 only, and WKWebView resolves
 // localhost to ::1 first, where nothing is listening.
+//
+// Dev uses the absolute origin too: inside `wails dev` the window's asset server
+// answers 405 to every non-GET under /api, so a relative POST never reaches Vite's proxy.
 
-export const CORE = import.meta.env.DEV
-  ? ''
-  : (import.meta.env.VITE_SENTINEL_API ?? 'http://127.0.0.1:7710')
+export const CORE = import.meta.env.VITE_SENTINEL_API ?? 'http://127.0.0.1:7710'
 
 /** Shape of an app as internal/store returns it. */
 export type CoreApp = {
@@ -150,6 +151,85 @@ export type ApplyResult = {
   /** The branch the user was on; the review diff is `from..branch`. */
   from?: string
 }
+
+/** One coding agent the launcher can start. `installed` means its binary is on PATH. */
+export type AgentInfo = {
+  id: 'claude' | 'codex' | 'opencode'
+  name: string
+  installed: boolean
+  /** Suggested names only: the user may type any model. */
+  models: string[]
+}
+
+/** GET /api/agents: the terminal the core would open, and every agent it knows. */
+export type AgentsResponse = {
+  terminal: { found: boolean; name: string }
+  agents: AgentInfo[]
+}
+
+/**
+ * What POST /api/dragnet/agent/launch reports. A dry run returns no `launched`
+ * and no `dir`; it returns the report `prompt` for the user to copy instead.
+ */
+export type AgentLaunchResult = {
+  launched: boolean
+  agent: string
+  /** Empty or absent means the agent's own default model. */
+  model?: string
+  dir?: string
+  terminal?: string
+  prompt?: string
+  /** How many findings the report covers (1 for a single finding). */
+  count?: number
+}
+
+/** One stored scan of an app, oldest first in GET /api/dragnet/history. `score` is the hardening score (100 = clean). */
+export type ScanPoint = {
+  scannedAt: string
+  score: number
+  findings: number
+  critical: number
+  high: number
+  medium: number
+  low: number
+}
+
+/** What POST /api/dragnet/fix/apply-all reports: every automatic fix applied in one go, then a fresh scan. */
+export type ApplyAllResult = {
+  applied: { findingId: string; title: string; path: string }[]
+  /** Findings left after the rescan. */
+  remaining: number
+  /** Present only when the fixes were committed on a branch of their own. */
+  branch?: string
+  from?: string
+  /** Hardening score after the rescan. */
+  score: number
+}
+
+/** What POST /api/dragnet/dismiss reports: the finding left the stored report and the score was recomputed. */
+export type DismissResult = {
+  fingerprint: string
+  score: number
+  /** Total findings dismissed for this app, not just this one. */
+  dismissed: number
+}
+
+/** One dismissed finding, newest first. A restore brings it back on the next scan. */
+export type DismissedFinding = {
+  fingerprint: string
+  category: Finding['category']
+  file?: string
+  url?: string
+  line?: number
+  evidence: string
+  reason?: string
+  /** 'agent' when a coding agent dismissed it through the MCP tool; absent means 'user'. */
+  source?: 'user' | 'agent'
+  created: string
+}
+
+/** What POST /api/dragnet/restore reports. */
+export type RestoreResult = { restored: boolean; dismissed: number }
 
 /** One snapshot in the Witness timeline. Halves are recorded, not implied. */
 export type WitnessView = {
@@ -1149,6 +1229,49 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, findingId, ...opts }),
     }),
+  // The launcher routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). AgentFixDialog shows that inline.
+  agents: () => request<AgentsResponse>('/api/agents'),
+  agentLaunch: (
+    appId: number,
+    findingId: string,
+    opts: { agent: AgentInfo['id']; model?: string; dryRun?: boolean },
+  ) =>
+    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
+      method: 'POST',
+      body: JSON.stringify({ appId, findingId, ...opts }),
+    }),
+  /** One report for many findings: `findingIds`, or `all` for every open finding. */
+  agentLaunchMany: (
+    appId: number,
+    scope: { findingIds?: string[]; all?: boolean },
+    opts: { agent: AgentInfo['id']; model?: string; dryRun?: boolean },
+  ) =>
+    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...scope, ...opts }),
+    }),
+  dragnetHistory: (appId: number, limit = 30) =>
+    request<ScanPoint[]>(`/api/dragnet/history?appId=${appId}&limit=${limit}`),
+  dragnetApplyAll: (appId: number, opts?: { branch?: boolean }) =>
+    request<ApplyAllResult>('/api/dragnet/fix/apply-all', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...opts }),
+    }),
+  // Dismissal routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). DismissFindingDialog and DismissedList show that inline.
+  dragnetDismiss: (appId: number, findingId: string, reason?: string) =>
+    request<DismissResult>('/api/dragnet/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ appId, findingId, reason }),
+    }),
+  dragnetRestore: (appId: number, fingerprint: string) =>
+    request<RestoreResult>('/api/dragnet/restore', {
+      method: 'POST',
+      body: JSON.stringify({ appId, fingerprint }),
+    }),
+  dragnetDismissed: (appId: number) =>
+    request<DismissedFinding[]>(`/api/dragnet/dismissed?appId=${appId}`),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
   // this build yet", so the screen never disappears behind an error.

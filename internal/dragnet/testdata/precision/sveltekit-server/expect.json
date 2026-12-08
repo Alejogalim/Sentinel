@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/routes/+page.svelte","category":"debug_artifact"}],"mustNotFind":[{"file":"src/routes/api/quote/+server.ts","category":"prompt_leak"},{"file":"src/lib/server/pricing.ts","category":"logic_in_client"}]}

@@ -102,3 +102,23 @@ export function filterGroups(
     }))
     .filter((g) => g.findings.length > 0)
 }
+
+/** A key that survives a rescan: finding ids (F-001) are renumbered every scan, this is not. */
+export function findingKey(f: Finding): string {
+  return `${f.category}|${f.location.file || f.location.url || ''}|${f.evidence}`
+}
+
+/** A short, plain sentence for the row: what a copier gets, no jargon. */
+export const plainTitle: Record<Finding['category'], string> = {
+  secret: 'A secret key is readable by anyone who opens your app',
+  logic_in_client: 'Your business rules ship inside the app',
+  sourcemap: 'Your original source code ships with the app',
+  endpoint_map: 'Your API routes are listed in the shipped code',
+  prompt_leak: 'Your AI prompt ships with the app',
+  debug_artifact: 'Debug output was left in production code',
+}
+
+/** How a finding gets fixed, as the user thinks about it. */
+export function effortOf(f: Finding): 'auto' | 'agent' {
+  return f.autofix ? 'auto' : 'agent'
+}

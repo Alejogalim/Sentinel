@@ -149,6 +149,27 @@ GET    /api/dragnet/report?appId=         -> report (404 before the first scan)
 POST   /api/dragnet/fix/preview { appId, findingId } -> fix
 POST   /api/dragnet/fix/apply   { appId, findingId, branch? } -> { applied, path, branch?, from? }
                                          branch: committed on sentinel/fix-<id>; from: the branch left behind
+POST   /api/dragnet/fix/apply-all { appId, branch? } -> { applied:[{findingId,title,path}], remaining, branch?, from?, score }
+                                         every automatic fix, rescanning between fixes (max 20 rounds), on ONE branch sentinel/fix-all-<UTC time>;
+                                         the fresh report is stored. applied[].findingId is the id of that round's scan, not stable across rounds.
+GET    /api/dragnet/history?appId=&limit= -> [ { scannedAt, score, findings, critical, high, medium, low } ]   oldest first, one row per stored report
+                                         verify_fix (every item kind) ends with a fresh scan stored the same way, so the screen and the score follow the folder.
+GET    /api/agents                       -> { terminal:{found,name}, agents:[{id:"claude|codex|opencode",name,installed,models[]}] }
+POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? } -> { launched, agent, model, dir, terminal, prompt?, count? }
+                                         exactly one of findingId / findingIds[] / all:true (400 otherwise); many findings = one report, most
+                                         severe first, fixed one by one with verify_fix after each, on branch sentinel/agent-<appId>-<UTC time>
+                                         Fix with agent: opens a terminal in the app's folder and starts the chosen coding agent
+                                         with a report of the finding and the Sentinel MCP server (`sentinel-vantage mcp --write <folder>`).
+                                         dryRun launches nothing and returns the report as `prompt`. 400 unknown agent / bad model,
+                                         404 finding not in the app's report, 409 no folder / agent not installed / no terminal.
+                                         $SENTINEL_TERMINAL overrides the terminal command (the script path is appended).
+POST   /api/dragnet/dismiss { appId, findingId, reason?, source?:"user|agent" } -> { fingerprint, score, dismissed }
+                                         "Not an issue": the finding leaves the stored report, the score is recomputed, and every
+                                         later scan (core, MCP, verify) drops that fingerprint for this app. 404 unknown finding; 400 reason > 300.
+POST   /api/dragnet/restore { appId, fingerprint } -> { restored, dismissed }   (404 no such dismissal; the finding returns on the next scan)
+GET    /api/dragnet/dismissed?appId=      -> [ { fingerprint, category, file?, url?, line?, evidence, reason?, source, created } ]
+                                         source "agent" = a coding agent dismissed it through the MCP tool dismiss_finding (reason required,
+                                         20-300 chars, 10 per session); it stays listed and restorable. Rules and suppression syntax: docs/dragnet-rules.md
 GET    /api/ai/status                     -> { configured, local, provider, model }
 GET    /api/settings                      -> { ai:{provider,baseURL,model,visionModel,consentPreview,hasKey},
                                              ollama:{detected,models[]} }  // the key is never returned

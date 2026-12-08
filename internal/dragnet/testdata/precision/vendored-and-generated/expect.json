@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/main.ts","category":"debug_artifact"}],"mustNotFind":[{"file":"public/js/jquery.min.js","category":"debug_artifact"},{"file":"src/__generated__/schema.ts","category":"logic_in_client"}]}

@@ -106,13 +106,23 @@ func penalty(s Severity) int {
 	}
 }
 
+// debugPenaltyCap bounds what debug_artifact findings cost in total. Console
+// calls and leftover debugger statements are hygiene, not a copyable asset.
+const debugPenaltyCap = 9
+
 // Score turns findings into the 0–100 "how copyable am I" number the UI shows.
 // 100 = nothing found; lower is worse.
 func Score(findings []Finding) int {
 	score := 100
+	debug := 0
 	for _, f := range findings {
+		if f.Category == CatDebug {
+			debug += penalty(f.Severity)
+			continue
+		}
 		score -= penalty(f.Severity)
 	}
+	score -= min(debug, debugPenaltyCap)
 	if score < 0 {
 		return 0
 	}

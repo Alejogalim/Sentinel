@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"dev.env","category":"secret","severity":"critical"}],"mustNotFind":[{"file":"public.env","category":"secret"}]}

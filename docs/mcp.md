@@ -51,6 +51,7 @@ Writes Sentinel's own store. Nothing in your repo changes:
 - `add_app`: registers a folder or URL as an app; an app already on the same folder is returned, not duplicated.
 - `verify_fix`: checks again whether an item is closed and records the verdict.
 - `plant_canaries`: stores the app's Tripwire canary set if it has none (an existing set is kept), then previews planting it. The tool is flagged as a write; the planted file change itself needs `apply_fix`.
+- `dismiss_finding`: marks one Dragnet false positive (`D-` item) as dismissed by the agent, with a reason of 20 to 300 characters that says what was searched. The finding leaves the report and the score until a person restores it in Sentinel, and Sentinel shows it as dismissed by agent. It changes no file and works without `--write`. A reason that is too short returns `invalid_input`; an item with no open finding returns `not_found`.
 
 Writes your files (needs `--write`):
 
@@ -70,7 +71,7 @@ Resources: `sentinel://apps` (the apps as JSON) and `sentinel://audit` (the last
 - `needs_human`. An item that is still open after two checks, or that had two different diffs applied, is refused by `apply_fix` until a person decides.
 - `protect` never overwrites. An existing `sentinel/perimeter.yaml` with other content is refused with `no_autofix`. A path under the home directory is written as `~/...` when the file exists, and the loader expands a leading `~/`, so the repo file carries no home directory. An approved Maze bundle or Vouch key that does not exist is left out, and the gateway uses its default for it. An upstream with credentials in its URL is refused with `bad_request`: Perimeter forwards requests and does not need them.
 - Audit. Every call appends one JSON line (`ts`, `tool`, `appId`, `itemId`, `diffHash`, `dryRun`, `ok`, `error`) to `$SENTINEL_MCP_AUDIT`, or to `~/.local/share/sentinel/mcp-audit.jsonl` when that is unset. The directory is 0700 and the file 0600. No diff, file body or secret value is written.
-- Budgets. A session has 200 tool calls and 20 real writes (calls with `dryRun:false`). Past either, a call returns `budget_spent`.
+- Budgets. A session has 200 tool calls and 20 real writes (calls with `dryRun:false`). Past either, a call returns `budget_spent`. `dismiss_finding` has its own limit: 10 dismissals per session, and the 11th returns `budget_spent`.
 - Errors. A failed call returns `isError: true` with a code: `not_found`, `invalid_input`, `bad_request`, `conflict`, `unreachable`, `internal`, `budget_spent`, `no_folder`, `read_only`, `needs_human`, `stale_diff`, `already_applied`, `no_autofix` or `no_url`.
 
 ## Run the demo

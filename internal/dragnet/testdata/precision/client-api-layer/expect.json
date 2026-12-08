@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/api/client.ts","category":"endpoint_map"}],"mustNotFind":[{"file":"src/api/client.ts","category":"logic_in_client"},{"file":"src/api/client.ts","category":"prompt_leak"}]}

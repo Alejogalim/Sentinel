@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/main.ts","category":"debug_artifact"}],"mustNotFind":[{"file":"src/cli.ts","category":"debug_artifact"}]}

@@ -1,0 +1,573 @@
+// UI pass: drives the real sentinel-vantage core (served SPA) with headless Chromium.
+// Covers Apps (add, scan, tiles, review, remove) and Dragnet (scan, filter, rows,
+// dismiss/restore, fix-all, agent hand-off, per-finding agent dialog, URL-only apps).
+import { mkdirSync, existsSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { ctx, api, check, eq, section, done } from './lib.mjs'
+
+const pw = await import(`${ctx.playwright}/index.js`)
+const chromium = pw.chromium ?? pw.default.chromium
+const ART = ctx.artifacts
+mkdirSync(ART, { recursive: true })
+
+const PLAIN = {
+  secret: 'A secret key is readable by anyone who opens your app',
+  logic_in_client: 'Your business rules ship inside the app',
+  sourcemap: 'Your original source code ships with the app',
+  endpoint_map: 'Your API routes are listed in the shipped code',
+  prompt_leak: 'Your AI prompt ships with the app',
+  debug_artifact: 'Debug output was left in production code',
+}
+const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3 }
+const DISMISS_REASON = 'Kept on purpose, reviewed' // exactly 25 chars
+const SCAN_MS = 90000 // a scan walks a whole fixture folder; every other wait is 15 s
+const TOAST_MS = 30000 // fix-all and agent-driven toasts follow real work, not a click
+// 404s the SPA legitimately gets before the first scan, plus the favicon.
+const NOT_FOUND_OK = new Set(['/api/dragnet/report', '/api/dragnet/history', '/favicon.ico'])
+
+const ids = {} // app name -> id
+const pageErrors = []
+const consoleErrors = []
+const badRequests = []
+const expectedRejections = [] // 4xx from POST /api/apps for the bad folder path (product answers correctly)
+const allowRejections = { on: false, statuses: new Set() }
+const termLines = () => (existsSync(ctx.termLog) ? readFileSync(ctx.termLog, 'utf8').split('\n').filter(Boolean).length : 0)
+const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim()
+
+let page
+const until = async (fn, ms = 15000, step = 250) => {
+  const end = Date.now() + ms
+  let last = false
+  while (Date.now() < end) {
+    try {
+      last = await fn()
+      if (last) return last
+    } catch {
+      last = false
+    }
+    await new Promise((r) => setTimeout(r, step))
+  }
+  return last
+}
+const visible = (loc) => loc.first().isVisible().catch(() => false)
+const seeText = (re, ms = 15000) =>
+  page.getByText(re).first().waitFor({ state: 'visible', timeout: ms }).then(() => true, () => false)
+const shot = (name) => page.screenshot({ path: `${ART}/ui-${name}.png` }).catch(() => {})
+const blurActive = () => page.evaluate(() => document.activeElement && document.activeElement.blur())
+const heroCopyability = async () => {
+  const big = await page.getByRole('region', { name: 'Copyability' }).getByText(/^\d{1,3}$/).first().innerText({ timeout: 3000 }).catch(() => '')
+  return big ? Number(big) : null
+}
+const reportOf = async (name) => {
+  const r = await api('GET', `/api/dragnet/report?appId=${ids[name]}`)
+  return r.status === 200 ? r.json : null
+}
+const openList = () => page.getByRole('list', { name: 'Open findings', exact: true })
+const rowsLoc = () => openList().locator('li')
+const rowsText = async () => (await rowsLoc().allInnerTexts()).join('\n')
+const card = (name) =>
+  page.getByText(name, { exact: true }).first().locator(`xpath=ancestor::div[.//button[@aria-label="Remove ${name}"]][1]`)
+const dismissedToggle = () => page.locator('#dismissed-toggle')
+async function setDismissedOpen(open) {
+  if ((await dismissedToggle().getAttribute('aria-expanded')) !== String(open)) await dismissedToggle().click()
+}
+const basename = (p) => String(p ?? '').split('/').pop()
+
+// Scan requests are awaited on the wire, so a step never polls for a scan that has not started.
+async function scanWait(trigger, label) {
+  const resp = page
+    .waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/dragnet/scan', { timeout: SCAN_MS })
+    .catch((e) => e)
+  await trigger()
+  const r = await resp
+  if (r instanceof Error) return check(`${label}: scan request answered`, false, r.message.split('\n')[0])
+  check(`${label}: scan request answered`, r.status() < 300, `status=${r.status()}`)
+}
+
+async function goScreen(name) {
+  const re = new RegExp(`^${name}`)
+  const nav = page.getByRole('navigation', { name: 'Features' })
+  if (await visible(nav)) {
+    await nav.getByRole('button', { name: re }).first().click()
+  } else {
+    await page.getByRole('button', { name: 'Open sections' }).click()
+    await page.getByRole('navigation', { name: 'Features' }).getByRole('button', { name: re }).first().click()
+  }
+}
+
+async function pickApp(name) {
+  await goScreen('Dragnet')
+  await page.getByRole('combobox', { name: /^App/ }).selectOption(String(ids[name]))
+}
+
+async function openAddDialog() {
+  await page.getByRole('button', { name: 'Add app', exact: true }).first().click()
+  const dlg = page.getByRole('dialog')
+  await dlg.waitFor({ state: 'visible' })
+  return dlg
+}
+
+async function addApp({ mode, value, name }) {
+  const dlg = await openAddDialog()
+  await dlg.getByRole('radio', { name: mode === 'url' ? 'Paste a URL' : 'Choose a folder' }).click()
+  await dlg.locator(mode === 'url' ? '#target' : '#root').fill(value)
+  if (name) await dlg.locator('#name').fill(name)
+  await dlg.getByRole('button', { name: 'Add app', exact: true }).click()
+  await dlg.waitFor({ state: 'hidden' })
+}
+
+async function step(title, fn) {
+  section(title)
+  try {
+    await fn()
+  } catch (e) {
+    check(`${title}: completed without exception`, false, String(e?.message ?? e).split('\n')[0])
+  }
+}
+
+// ---------------------------------------------------------------- browser setup
+const browser = await chromium.launch({ executablePath: ctx.chromium, headless: true, args: ['--no-sandbox'] })
+const context = await browser.newContext({ viewport: { width: 1680, height: 1000 }, reducedMotion: 'reduce' })
+await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ctx.core })
+page = await context.newPage()
+page.setDefaultTimeout(15000)
+page.on('pageerror', (e) => pageErrors.push(String(e.message)))
+page.on('console', (m) => {
+  if (m.type() !== 'error') return
+  const text = m.text()
+  let url
+  try {
+    url = new URL(m.location()?.url ?? '')
+  } catch {
+    url = null
+  }
+  const status = Number(/status of (\d{3})/.exec(text)?.[1] ?? 0)
+  // Chromium logs every failed subresource as a console error; only the whitelisted ones are dropped.
+  if (url && /Failed to load resource/.test(text)) {
+    if (status === 404 && NOT_FOUND_OK.has(url.pathname)) return
+    if (url.pathname === '/api/apps' && allowRejections.statuses.has(status)) return
+  }
+  consoleErrors.push(text)
+})
+page.on('response', (r) => {
+  const status = r.status()
+  if (status < 400) return
+  const u = new URL(r.url())
+  const method = r.request().method()
+  if (status === 404 && method === 'GET' && NOT_FOUND_OK.has(u.pathname)) return
+  if (allowRejections.on && method === 'POST' && u.pathname === '/api/apps' && status < 500) {
+    expectedRejections.push(`${status} ${method} ${u.pathname}`)
+    allowRejections.statuses.add(status)
+    return
+  }
+  badRequests.push(`${status} ${method} ${u.pathname}`)
+})
+page.on('requestfailed', (r) => badRequests.push(`failed ${r.request().method()} ${new URL(r.url()).pathname} ${r.failure()?.errorText ?? ''}`))
+
+await page.goto(ctx.core, { waitUntil: 'domcontentloaded' })
+
+// ---------------------------------------------------------------- 1. Apps: empty state, validation, add apps
+await step('1. Apps: empty state, add-app validation, add four apps', async () => {
+  await goScreen('Apps')
+  check('empty state shows "No apps yet"', await seeText(/No apps yet/, 10000))
+  await shot('01-apps-empty')
+
+  const dlg = await openAddDialog()
+  await dlg.getByRole('radio', { name: 'Choose a folder' }).click()
+  const submit = dlg.getByRole('button', { name: 'Add app', exact: true })
+  await dlg.locator('#root').fill('')
+  check('empty folder path disables "Add app"', !(await submit.isEnabled()))
+  await dlg.locator('#root').fill('/nonexistent/sentinel-e2e-missing-dir')
+  allowRejections.on = true
+  if (await submit.isEnabled()) {
+    await submit.click()
+    const errShown = await until(() => dlg.locator('p.text-ember, [role=alert]').first().isVisible().catch(() => false))
+    check('missing folder shows an inline error', !!errShown)
+  } else {
+    check('missing folder shows an inline error', false, 'Add app stayed disabled for a missing folder path')
+  }
+  allowRejections.on = false
+  check('dialog stays open after a bad path', await dlg.isVisible())
+  const before = await api('GET', '/api/apps')
+  check('no app added for a bad path', (before.json ?? []).length === 0, `apps=${(before.json ?? []).length}`)
+  await dlg.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dlg.waitFor({ state: 'hidden' })
+
+  await addApp({ mode: 'folder', value: ctx.fixtures.noise, name: 'Noise' })
+  await addApp({ mode: 'folder', value: ctx.fixtures.studyforge, name: 'StudyForge' })
+  await addApp({ mode: 'folder', value: ctx.fixtures.tradequote, name: 'Tradequote' })
+  await addApp({ mode: 'url', value: ctx.sites.leaky, name: 'Leaky' })
+
+  const apps = (await api('GET', '/api/apps')).json ?? []
+  for (const a of apps) ids[a.name] = a.id
+  eq('four apps registered', 4, apps.length)
+  check('all four names present', ['Noise', 'StudyForge', 'Tradequote', 'Leaky'].every((n) => ids[n] !== undefined), JSON.stringify(Object.keys(ids)))
+  check('Apps screen lists StudyForge', await seeText(/StudyForge/, 10000))
+  await shot('01-apps-added')
+})
+
+// ---------------------------------------------------------------- 2. Apps: scan from card, tiles, Review
+await step('2. Apps: scan StudyForge from its card, tiles filter, Review opens Dragnet', async () => {
+  await goScreen('Apps')
+  const sf = card('StudyForge')
+  await scanWait(() => sf.getByRole('button', { name: /^Scan$/ }).click(), 'StudyForge card scan')
+  const scanned = await until(async () => (await reportOf('StudyForge')) !== null)
+  check('StudyForge scan report exists', !!scanned)
+  const txt = await until(async () => /7 (findings|total)/.test(await sf.innerText()) && (await sf.innerText()))
+  check('StudyForge card shows 7 findings', !!txt, txt ? '' : await sf.innerText().catch(() => 'no card'))
+  await shot('02-apps-scanned')
+
+  const tile = (label) => page.getByRole('button', { name: new RegExp(`^${label}`) })
+  await tile('Needs attention').click()
+  check('"Needs attention" tile is pressed', (await tile('Needs attention').getAttribute('aria-pressed')) === 'true')
+  check('"Never scanned" apps hidden under "Needs attention"', await until(async () => !(await visible(page.getByText('Noise', { exact: true })))))
+  check('StudyForge (has open findings) still shown under "Needs attention"', await visible(page.getByText('StudyForge', { exact: true })))
+  await tile('Never scanned').click()
+  check('"Never scanned" shows Noise', await visible(page.getByText('Noise', { exact: true })))
+  check('"Never scanned" hides StudyForge', await until(async () => !(await visible(page.getByText('StudyForge', { exact: true })))))
+  await tile('Open findings').click() // key "all" resets the filter
+  check('reset to all shows every app', (await visible(page.getByText('Noise', { exact: true }))) && (await visible(page.getByText('Leaky', { exact: true }))))
+
+  const review = sf.getByRole('button', { name: /^Review \d+$/ })
+  check('StudyForge card has a "Review N" button', (await review.count()) > 0)
+  await review.click()
+  const sel = await page.getByRole('combobox', { name: /^App/ }).inputValue()
+  eq('Review opens Dragnet with StudyForge selected', String(ids.StudyForge), sel)
+})
+
+// ---------------------------------------------------------------- 3. Dragnet: never state, key scan, rows, filter
+let noiseReport = null
+await step('3. Dragnet: Noise first scan by key, rows, MUST-FIND/MUST-NOT-FIND, filter', async () => {
+  await pickApp('Noise')
+  await page.getByRole('button', { name: /^Scan now/ }).first().waitFor({ state: 'visible' }).catch(() => {})
+  check('never state: exactly one "Scan now" button', (await page.getByRole('button', { name: /^Scan now/ }).count()) === 1)
+  check('never state: no header "Scan again"', (await page.getByRole('button', { name: /^Scan again/ }).count()) === 0)
+  await shot('03-dragnet-never')
+
+  await blurActive()
+  await scanWait(() => page.keyboard.press('s'), 'Noise key scan')
+  noiseReport = await until(() => reportOf('Noise'))
+  check('pressing "s" starts and finishes the Noise scan', !!noiseReport)
+  if (!noiseReport) return
+  await openList().waitFor({ state: 'visible' })
+
+  const findings = noiseReport.findings ?? []
+  const cop = await until(async () => (await heroCopyability()) === 100 - noiseReport.score)
+  check('hero copyability = 100 − hardening score', !!cop, `hero=${await heroCopyability()} score=${noiseReport.score}`)
+  const status = await page.getByText(/\d+ things? to fix/).first().innerText().catch(() => '')
+  check('status line counts open findings', status.includes(`${findings.length} things`) || status.includes(`${findings.length} thing `), status)
+
+  // MUST-FIND (strict, from API)
+  const mustFind = [
+    ['src/config.ts', 'secret', 'critical'],
+    ['src/ai.ts', 'secret'],
+    ['src/lib/prompts.ts', 'prompt_leak'],
+    ['vite.config.ts', 'sourcemap'],
+    ['prod.env', 'secret'],
+    ['public/backup.sql', 'secret', 'critical'],
+    ['src/App.tsx', 'secret'],
+  ]
+  for (const [file, cat, sev] of mustFind) {
+    const hit = findings.find((f) => (f.location?.file ?? '').endsWith(file) && f.category === cat && (!sev || f.severity === sev))
+    check(`finds ${cat}${sev ? ` (${sev})` : ''} in ${file}`, !!hit, `findings in ${file}: ${findings.filter((f) => (f.location?.file ?? '').endsWith(file)).map((f) => f.category).join(',') || 'none'}`)
+  }
+  const sfix = findings.find((f) => (f.location?.file ?? '').endsWith('vite.config.ts'))
+  check('sourcemap finding is automatic', !!sfix && sfix.autofix === true)
+
+  // MUST-NOT-FIND (strict, from API)
+  const forbidden = ['connectors/src/cli.ts', 'src/lib/types.ts', 'src/screens/Clock.tsx', 'src/locales/en.json', 'db/migrations/0001_init.sql', 'vendor/jquery.min.js', 'site.env', 'ignored/leak.ts', 'src/tool.ts', 'package-lock.json']
+  const leaked = findings.filter((f) => forbidden.some((p) => (f.location?.file ?? '').endsWith(p)))
+  check('no finding in the MUST-NOT-FIND files', leaked.length === 0, leaked.map((f) => `${f.location?.file}:${f.category}`).join(', '))
+  const cap = (p, ok) => {
+    const hits = findings.filter((f) => (f.location?.file ?? '').endsWith(p))
+    check(`${p} findings within allowed severity`, hits.every(ok), hits.map((f) => `${f.category}/${f.severity}`).join(', ') || 'none')
+  }
+  cap('src/api/client.ts', (f) => f.category === 'endpoint_map' && f.severity === 'low')
+  cap('src/__tests__/auth.test.ts', (f) => f.category === 'secret' && ['medium', 'low'].includes(f.severity))
+  cap('src/firebase.ts', (f) => f.severity !== 'high' && f.severity !== 'critical')
+
+  // Rows (UI)
+  const rows = rowsLoc()
+  const total = await rows.count()
+  eq('row count matches open findings', findings.length, total)
+  const txt = await rowsText()
+  for (const [file] of mustFind) check(`row shows ${file}`, txt.includes(file))
+  for (const c of new Set(findings.map((f) => f.category))) check(`row title plain for ${c}`, txt.includes(PLAIN[c]))
+  check('rows carry Automatic badges', txt.includes('Automatic'))
+  check('rows carry Agent badges', txt.includes('Agent'))
+
+  // Filter appears above six findings
+  const filter = page.getByLabel('Filter findings')
+  check('filter input shown (more than six findings)', (await filter.count()) > 0 && (await filter.isVisible()))
+  await filter.fill('config')
+  const cfg = await rows.count()
+  check('filter "config" narrows rows', cfg >= 1 && cfg < total, `rows=${cfg} of ${total}`)
+  await filter.fill('zzqxv')
+  check('nonsense query shows empty message', await seeText(/No finding matches "zzqxv"/, 5000))
+  await filter.fill('')
+  eq('filter cleared restores all rows', total, await rows.count())
+  await shot('03-dragnet-scanned')
+})
+
+// ---------------------------------------------------------------- 4. Dragnet: row expand, actions menu, Esc, keys in filter
+await step('4. Dragnet: row expand, actions menu, Escape focus return, keys in filter', async () => {
+  const findings = noiseReport?.findings ?? []
+  if (!findings.length) throw new Error('no Noise report from step 3')
+  const rows = rowsLoc()
+  const row0 = rows.nth(0)
+  const toggle = row0.locator('button[aria-expanded]').first()
+  await toggle.click()
+  eq('row expands (aria-expanded=true)', 'true', await toggle.getAttribute('aria-expanded'))
+  check('expanded row shows "Why it matters"', await visible(row0.getByText(/Why it matters/)))
+  // The first row is whichever finding the UI sorts first (severity, then location); identify it from its text.
+  const rowTxt = await row0.innerText()
+  const shown = findings.filter((f) => rowTxt.includes(PLAIN[f.category]) && rowTxt.includes(basename(f.location?.file)))
+  check('expanded row shows its finding explanation', shown.some((f) => f.why && rowTxt.includes(f.why.slice(0, 25))), rowTxt.slice(0, 200))
+  await toggle.click()
+
+  const texts = await rows.allInnerTexts()
+  const autoIdx = texts.findIndex((t) => t.includes('Automatic'))
+  const agentIdx = texts.findIndex((t) => !t.includes('Automatic'))
+
+  check('an automatic row exists for the menu checks', autoIdx >= 0)
+  const trig = rows.nth(autoIdx).getByRole('button', { name: /^Actions for / })
+  const trigLabel = await trig.getAttribute('aria-label')
+  await trig.click()
+  const menu = page.getByRole('menu')
+  await menu.waitFor({ state: 'visible' })
+  const names = await menu.getByRole('menuitem').allInnerTexts()
+  check('menu has "Fix with agent"', names.some((n) => n.includes('Fix with agent')), names.join(' | '))
+  check('menu has "Copy fix"', names.some((n) => n.includes('Copy fix')))
+  check('menu has "Not an issue"', names.some((n) => n.includes('Not an issue')))
+  check('automatic row menu has "Fix…"', names.some((n) => n.includes('Fix…') || n.includes('Fix...')))
+  await page.keyboard.press('Escape')
+  check('Escape closes the menu', !(await visible(menu)))
+  const focused = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
+  eq('focus returns to the actions trigger', trigLabel, focused)
+
+  if (agentIdx >= 0) {
+    const t2 = rows.nth(agentIdx).getByRole('button', { name: /^Actions for / })
+    await t2.click()
+    const m2 = page.getByRole('menu')
+    await m2.waitFor({ state: 'visible' })
+    const n2 = await m2.getByRole('menuitem').allInnerTexts()
+    check('agent row menu has no "Fix…" item', !n2.some((n) => n.includes('Fix…') || n.includes('Fix...')), n2.join(' | '))
+    await page.keyboard.press('Escape')
+  }
+
+  const before = (await reportOf('Noise'))?.scannedAt
+  const filter = page.getByLabel('Filter findings')
+  await filter.click()
+  await page.keyboard.press('s')
+  await page.keyboard.press('f')
+  await new Promise((r) => setTimeout(r, 1500))
+  eq('typing s/f in the filter does not rescan', before, (await reportOf('Noise'))?.scannedAt)
+  check('typing s/f in the filter does not start a fix', !(await seeText(/Applied|Fixing|fixing/, 500)))
+  await filter.fill('')
+})
+
+// ---------------------------------------------------------------- 5. StudyForge: fix all automatically
+let sfBranchBefore = ''
+let sfBranchAfter = ''
+await step('5. StudyForge: hero, fix-all automatically, toast, delta, history, fixed-just-now', async () => {
+  await pickApp('StudyForge')
+  check('hero text "7 things to fix · 5 fixable automatically"', await seeText(/7 things to fix · 5 fixable automatically/, 10000))
+  sfBranchBefore = git(ctx.fixtures.studyforge, 'rev-parse', '--abbrev-ref', 'HEAD')
+  await shot('05-studyforge-hero')
+
+  const toast = page.getByText(/Applied 5 fix/).first()
+  await page.getByRole('button', { name: /^Fix 5 automatically/ }).click()
+  const toastShown = await toast.waitFor({ state: 'visible', timeout: TOAST_MS }).then(() => true, () => false)
+  check('fix-all toast "Applied 5 fixes"', toastShown)
+  const toastTxt = toastShown ? await toast.innerText() : ''
+  sfBranchAfter = git(ctx.fixtures.studyforge, 'rev-parse', '--abbrev-ref', 'HEAD')
+  check('fix-all created a branch distinct from the original', sfBranchAfter !== '' && sfBranchAfter !== sfBranchBefore, `before=${sfBranchBefore} after=${sfBranchAfter}`)
+  check('toast names the fix branch', toastTxt.includes(sfBranchAfter), toastTxt.slice(0, 200))
+  check('delta chip "since last scan"', await seeText(/since last scan/, 10000))
+  check('history sparkline "Last 2 scans"', await seeText(/Last 2 scans/, 10000))
+  check('"fixed just now" section shown', await seeText(/fixed just now/i, 10000))
+  check('fixed section caps at three and reports "and 2 more fixed"', await seeText(/and 2 more fixed/, 10000))
+
+  const rep = await reportOf('StudyForge')
+  const ok = await until(async () => (await heroCopyability()) === 100 - rep.score, 10000)
+  check('hero matches API score after fix-all', !!ok, `hero=${await heroCopyability()} api=${rep ? 100 - rep.score : 'n/a'}`)
+  await shot('05-studyforge-fixed')
+})
+
+// ---------------------------------------------------------------- 6. Dismiss + restore + rescan
+await step('6. Dismiss a logic_in_client finding, restore it, rescan', async () => {
+  const rows = rowsLoc()
+  const logicRow = rows.filter({ hasText: PLAIN.logic_in_client }).first()
+  check('logic_in_client row present before dismiss', (await logicRow.count()) > 0)
+  const before = await rows.count()
+  await logicRow.getByRole('button', { name: /^Actions for / }).click()
+  await page.getByRole('menu').getByRole('menuitem', { name: /Not an issue/ }).click()
+  const dlg = page.getByRole('dialog')
+  await dlg.waitFor({ state: 'visible' })
+  await dlg.locator('#dismiss-reason').fill(DISMISS_REASON)
+  check('dismiss reason is 25 characters', DISMISS_REASON.length === 25)
+  await dlg.getByRole('button', { name: 'Not an issue', exact: true }).click()
+  await dlg.waitFor({ state: 'hidden' })
+  check('dismiss note shown', await seeText(/Marked as not an issue\. 1 dismissed for this app\./))
+  eq('dismissed row removed from the list', before - 1, await rows.count())
+  check('toggle reads "Dismissed (1)"', (await dismissedToggle().innerText()).includes('Dismissed (1)'), await dismissedToggle().innerText().catch(() => ''))
+  await setDismissedOpen(true)
+  const panel = page.locator('#dismissed-panel')
+  check('dismissed panel shows the user reason', await visible(panel.getByText(DISMISS_REASON)))
+  await panel.getByRole('button', { name: /^Restore/ }).click()
+  check('restore message', await seeText(/Restored\. Scan again to see it\./))
+  await scanWait(() => page.getByRole('button', { name: /^Scan again/ }).first().click(), 'rescan after restore')
+  const back = await until(async () => (await rowsLoc().count()) === before, 30000)
+  check('rescan brings the restored finding back', !!back, `rows=${await rowsLoc().count()} expected=${before}`)
+  await shot('06-restored')
+})
+
+// ---------------------------------------------------------------- 7. Agent hand-off (first use via picker)
+await step('7. Agent hand-off: picker, launch, screen updates by itself, Check now', async () => {
+  const c0 = await heroCopyability()
+  const linesBefore = termLines()
+  await page.getByRole('button', { name: /^Fix (\d+|the other \d+) with agent/ }).first().click()
+  const dlg = page.getByRole('dialog', { name: 'Agent and model' })
+  check('agent picker opens on first use', await visible(dlg))
+  await dlg.getByLabel('Agent', { exact: true }).selectOption('claude')
+  await dlg.getByLabel('Model (optional)').fill('haiku')
+  // The agent works in the background: start watching for its toast and hero change before launching.
+  const toastP = seeText(/Your agent marked 1 finding as not an issue/, TOAST_MS)
+  const heroP = until(async () => (await heroCopyability()) !== c0, TOAST_MS)
+  await dlg.getByRole('button', { name: 'Use and launch' }).click()
+  await dlg.waitFor({ state: 'hidden' })
+  const choice = await page.evaluate(() => localStorage.getItem('sentinel.agentChoice'))
+  const parsed = choice ? JSON.parse(choice) : {}
+  check('choice saved: agent=claude, model=haiku', parsed.agent === 'claude' && parsed.model === 'haiku', choice ?? 'null')
+  check('terminal received a launch', await until(() => termLines() > linesBefore, 10000), `lines=${termLines()}`)
+  check('working strip "An agent is fixing this in your terminal"', await seeText(/An agent is fixing this in your terminal/, 10000))
+  await shot('07-working')
+
+  check('toast "Your agent marked 1 finding as not an issue"', await toastP)
+  check('hero changes by itself while the agent works', !!(await heroP), `before=${c0} now=${await heroCopyability()}`)
+  check('dismissed toggle reads "Dismissed (1, 1 by agent)"', /Dismissed \(1, 1 by agent\)/.test(await dismissedToggle().innerText().catch(() => '')), await dismissedToggle().innerText().catch(() => ''))
+  await setDismissedOpen(true)
+  check('agent caption "Marked as not an issue by your coding agent:"', await seeText(/Marked as not an issue by your coding agent:/, 5000))
+  check('agent item shows the Agent badge', await visible(page.locator('#dismissed-panel').getByText('Agent', { exact: true })))
+  await setDismissedOpen(false)
+
+  await page.getByRole('button', { name: 'Check now', exact: true }).click()
+  await new Promise((r) => setTimeout(r, 1500))
+  check('Check now ends the hand-off with a "Done. Copyability" toast', await seeText(/Done\. Copyability/, 10000))
+  await shot('07-after-check')
+})
+
+// ---------------------------------------------------------------- 8. Per-finding agent dialog (remembered choice)
+await step('8. Per-finding "Fix with agent" dialog: preselect, Copy report, Cancel, Launch', async () => {
+  await rowsLoc().first().getByRole('button', { name: /^Actions for / }).click()
+  await page.getByRole('menu').getByRole('menuitem', { name: /Fix with agent/ }).click()
+  const dlg = page.getByRole('dialog')
+  await dlg.waitFor({ state: 'visible' })
+  await until(async () => (await dlg.locator('#agent-fix-agent').inputValue()) !== '')
+  eq('agent preselected from the remembered choice', 'claude', await dlg.locator('#agent-fix-agent').inputValue())
+  eq('model preselected from the remembered choice', 'haiku', await dlg.locator('#agent-fix-model').inputValue())
+  check('folder field is the StudyForge folder', (await dlg.locator('#agent-fix-folder').inputValue()).includes('studyforge'))
+
+  await dlg.getByRole('button', { name: 'Copy report', exact: true }).click()
+  const clip = await until(async () => {
+    const t = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '')
+    return t.startsWith('# Fix a Sentinel finding') ? t : false
+  }, 5000)
+  check('Copy report puts the fix report on the clipboard', !!clip)
+  await dlg.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dlg.waitFor({ state: 'hidden' })
+  check('Cancel closes without launching', !(await visible(page.getByRole('dialog'))))
+
+  const linesBefore = termLines()
+  await rowsLoc().first().getByRole('button', { name: /^Actions for / }).click()
+  await page.getByRole('menu').getByRole('menuitem', { name: /Fix with agent/ }).click()
+  const dlg2 = page.getByRole('dialog')
+  await dlg2.getByRole('button', { name: 'Launch agent', exact: true }).click()
+  // After a successful launch the dialog stays open and says where the terminal opened.
+  check('launch reports the terminal opened', await dlg2.getByText(/Opened a terminal in/).waitFor({ state: 'visible' }).then(() => true, () => false))
+  check('launch reaches the terminal', await until(() => termLines() > linesBefore, 10000), `lines=${termLines()}`)
+  await dlg2.getByRole('button', { name: 'Close', exact: true }).first().click()
+  await dlg2.waitFor({ state: 'hidden' })
+  check('launch dialog closes', !(await visible(page.getByRole('dialog'))))
+  check('second launch did not reopen the picker', !(await visible(page.getByRole('dialog', { name: 'Agent and model' }))))
+})
+
+// ---------------------------------------------------------------- 9. Tradequote and URL-only Leaky
+await step('9. Tradequote scan (pricing logic) and URL-only Leaky (no source folder)', async () => {
+  await pickApp('Tradequote')
+  await blurActive()
+  await scanWait(() => page.keyboard.press('s'), 'Tradequote key scan')
+  const tq = await until(() => reportOf('Tradequote'))
+  check('Tradequote scan finished', !!tq)
+  await openList().waitFor({ state: 'visible' })
+  const tqText = await rowsText()
+  check('Tradequote shows web/src/lib/pricing.ts business-logic finding', tqText.includes('web/src/lib/pricing.ts') && tqText.includes(PLAIN.logic_in_client), tqText.slice(0, 200))
+  check('Tradequote has "Fix N with agent"', await visible(page.getByRole('button', { name: /^Fix (\d+|the other \d+) with agent/ })))
+
+  await pickApp('Leaky')
+  await scanWait(() => page.getByRole('button', { name: /^Scan now/ }).click(), 'Leaky scan')
+  const lk = await until(() => reportOf('Leaky'))
+  check('Leaky (URL-only) scan finished', !!lk)
+  await openList().waitFor({ state: 'visible' })
+  const lkText = await rowsText()
+  check('Leaky shows secret row', lkText.includes(PLAIN.secret), lkText.slice(0, 200))
+  check('Leaky shows prompt_leak row', lkText.includes(PLAIN.prompt_leak))
+  check('Leaky shows sourcemap row', lkText.includes(PLAIN.sourcemap))
+  check('Leaky explains adding a source folder for automatic fixes', await seeText(/Add the project folder to fix automatically/, 5000))
+  await shot('09-leaky')
+
+  await rowsLoc().first().getByRole('button', { name: /^Actions for / }).click()
+  const lm = page.getByRole('menu')
+  await lm.waitFor({ state: 'visible' })
+  const fwa = lm.getByRole('menuitem', { name: /Fix with agent/ })
+  check('URL-only app: "Fix with agent" is disabled', (await fwa.getAttribute('aria-disabled')) === 'true', `aria-disabled=${await fwa.getAttribute('aria-disabled')}`)
+  check('URL-only app: no "Fix…" item', (await lm.getByRole('menuitem', { name: /^Fix(…|\.\.\.)/ }).count()) === 0)
+  check('URL-only app: "Fix with agent" shows the "Needs a source folder" reason as visible text and tooltip', (await fwa.getAttribute('title')) === 'Needs a source folder' && /Needs a source folder/.test(await fwa.innerText()), `title=${await fwa.getAttribute('title')} text=${JSON.stringify(await fwa.innerText())}`)
+  await lm.getByRole('menuitem', { name: /Copy fix/ }).click()
+  check('Copy fix toast', await seeText(/Fix copied\. Paste it where it belongs\./, 5000))
+  const clip = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '')
+  check('Copy fix puts text on the clipboard', clip.trim().length > 0)
+  const agentBtns = page.getByRole('button', { name: /^Fix (\d+|the other \d+) with agent/ })
+  for (let i = 0; i < (await agentBtns.count()); i++) {
+    check('URL-only app: agent fix button is disabled', !(await agentBtns.nth(i).isEnabled()))
+  }
+})
+
+// ---------------------------------------------------------------- 10. Remove an app
+await step('10. Remove Leaky: cancel keeps it, confirm removes it', async () => {
+  await goScreen('Apps')
+  const rm = page.getByRole('button', { name: 'Remove Leaky', exact: true })
+  await rm.click()
+  const dlg = page.getByRole('dialog')
+  check('confirm dialog "Remove this app?"', await seeText(/Remove this app\?/, 5000))
+  await dlg.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dlg.waitFor({ state: 'hidden' })
+  check('cancel keeps Leaky', await visible(page.getByText('Leaky', { exact: true })))
+
+  await rm.click()
+  await dlg.getByRole('button', { name: 'Remove app', exact: true }).click()
+  await dlg.waitFor({ state: 'hidden' })
+  check('Leaky card removed', await until(async () => !(await visible(page.getByText('Leaky', { exact: true }))), 10000))
+  check('undo toast "Leaky removed"', await seeText(/Leaky removed/, 5000))
+  check('Undo button shown', await visible(page.getByRole('button', { name: 'Undo', exact: true })))
+  const apps = (await api('GET', '/api/apps')).json ?? []
+  eq('API reports three apps after removal', 3, apps.length)
+  check('API no longer lists Leaky', !apps.some((a) => a.name === 'Leaky'))
+
+  await goScreen('Dragnet')
+  const sel = page.getByRole('combobox', { name: /^App/ })
+  const opts = await sel.locator('option').allInnerTexts()
+  check('Dragnet no longer lists Leaky', !opts.some((o) => o.includes('Leaky')), opts.join(' | '))
+  check('Dragnet selection is not the removed app', (await sel.inputValue()) !== String(ids.Leaky))
+})
+
+// ---------------------------------------------------------------- 11. Final: errors and requests
+section('11. Final: page errors, console errors, failed or error requests')
+check('no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
+check('no console errors (whitelisted 404s and expected rejections excluded)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
+check('no failed or 4xx/5xx requests (whitelisted ones excluded)', badRequests.length === 0, badRequests.slice(0, 5).join(' | '))
+console.log(`expected rejections (bad add-app folder): ${expectedRejections.join(', ') || 'none'}`)
+await shot('11-final')
+await browser.close()
+console.log(`artifacts: ${ART}`)
+done()

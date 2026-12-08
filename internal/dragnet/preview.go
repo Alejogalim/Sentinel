@@ -30,6 +30,13 @@ type folderRead struct {
 	movable map[string]bool
 }
 
+// walkedFile is one text file the walk kept. Bodies are read after the walk, so
+// the tooling pre-pass sees every package.json before any source file is judged.
+type walkedFile struct {
+	abs string
+	rel string // slash-separated, relative to the scan root
+}
+
 // readFolder walks the tree once, applying the rules. Nothing here calls a
 // model, so it is safe to run before the user has consented to anything.
 func readFolder(ctx context.Context, root string) (folderRead, error) {
@@ -47,8 +54,12 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 
 	out := folderRead{abs: abs, movable: map[string]bool{}}
 	ignore := loadGitignore(abs)
+	sentinel := loadSentinelIgnore(abs)
 	out.notes = append(out.notes, "stack: "+detectStack(abs))
 
+	var listed []walkedFile
+	ignoredFiles := 0
+	notShipped := map[PathClass]int{}
 	err = filepath.WalkDir(abs, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil // unreadable entry: skip, don't fail the scan
@@ -57,6 +68,7 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 			return ctx.Err()
 		}
 		rel, _ := filepath.Rel(abs, path)
+		slash := filepath.ToSlash(rel)
 		if d.IsDir() {
 			if rel == "." {
 				return nil
@@ -69,63 +81,221 @@ func readFolder(ctx context.Context, root string) (folderRead, error) {
 		if ignore(rel) {
 			return nil
 		}
-		if !textExt(filepath.Ext(path)) {
-			return nil
-		}
 		st, err := d.Info()
-		if err != nil || st.Size() > maxFileBytes {
-			return nil
-		}
-		body, err := os.ReadFile(path)
 		if err != nil {
 			return nil
 		}
-		out.files++
-		out.bytes += int64(len(body))
-
-		if filepath.Ext(path) == ".map" {
-			out.findings = append(out.findings, Finding{
-				Severity: High,
-				Category: CatSourcemap,
-				Location: Location{File: filepath.ToSlash(rel)},
-				Evidence: "committed source map: " + filepath.Base(path),
-				Why:      "A shipped source map restores your original source for anyone who asks.",
-				Fix:      "Stop committing maps; upload them to your error tracker only.",
-				Autofix:  true,
-			})
+		if sentinel.ignored(slash, false) {
+			ignoredFiles++
 			return nil
 		}
-		if movableLogicModule(filepath.ToSlash(rel), string(body)) {
-			out.movable[filepath.ToSlash(rel)] = true
+		// Keys and certificates are reported by name and size alone; their
+		// contents are never read.
+		out.findings = append(out.findings, sensitiveFileFindings(slash, st.Size(), false)...)
+		if isLockfile(slash) || !scannable(d.Name()) || st.Size() > maxFileBytes {
+			return nil
 		}
-		found := analyzeText(string(body), kindOf(rel), func(line int) Location {
-			return Location{File: filepath.ToSlash(rel), Line: line}
-		})
-		found = append(found, configFindings(rel, string(body), func(line int) Location {
-			return Location{File: filepath.ToSlash(rel), Line: line}
-		})...)
-		// The decision table is a second read of the same file, so it speaks only
-		// where the keyword rules said nothing about logic: one file, one logic finding.
-		if decisionTables && !hasCategory(found, CatLogic) {
-			found = append(found, decisionTableFindings(filepath.ToSlash(rel), string(body), func(line int) Location {
-				return Location{File: filepath.ToSlash(rel), Line: line}
-			})...)
+		if cls := classifyPath(slash); cls == ClassGenerated || cls == ClassVendored {
+			notShipped[cls]++
+			return nil
 		}
-		// Build output is regenerated, so patching it would be a lie: the next
-		// build restores the leak. The fix belongs in the source that produced it.
-		if isBuildOutput(rel) {
-			for i := range found {
-				found[i].Autofix = false
-			}
-		}
-		out.findings = append(out.findings, found...)
+		listed = append(listed, walkedFile{abs: path, rel: slash})
 		return nil
 	})
 	if err != nil {
 		return out, err
 	}
+
+	// One pass over the listed files settles which are terminal tooling; the rules
+	// below then read each body once.
+	marked := toolingMarks(listed)
+	for _, f := range listed {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		body, err := os.ReadFile(f.abs)
+		if err != nil {
+			continue
+		}
+		out.files++
+		out.bytes += int64(len(body))
+
+		text := string(body)
+		cls := classifyPath(f.rel)
+		if cls == ClassClient && isToolingFile(f.rel, body, marked) {
+			cls = ClassTooling
+		}
+		switch cls {
+		case ClassTest, ClassServer, ClassTooling:
+			notShipped[cls]++
+		}
+		if filepath.Ext(f.rel) == ".map" {
+			out.findings = append(out.findings, mapFindings(f.rel, body, cls)...)
+			continue
+		}
+		if cls != ClassTooling && movableLogicModule(f.rel, text) {
+			out.movable[f.rel] = true
+		}
+		found := fileFindings(f.rel, text, cls)
+		// Build output is regenerated, so patching it would be a lie: the next
+		// build restores the leak. The fix belongs in the source that produced it.
+		if isBuildOutput(f.rel) {
+			for i := range found {
+				found[i].Autofix = false
+			}
+		}
+		out.findings = append(out.findings, found...)
+	}
 	out.findings = preferMovable(out.findings, out.movable)
+
+	if ignoredFiles > 0 {
+		out.notes = append(out.notes, fmt.Sprintf("%d files ignored by %s", ignoredFiles, sentinelIgnoreFile))
+	}
+	if note := notShippedNote(notShipped); note != "" {
+		out.notes = append(out.notes, note)
+	}
 	return out, nil
+}
+
+// npmrcMaxBytes bounds the .npmrc files read for tokens; a real one is a few lines.
+const npmrcMaxBytes = 256 << 10
+
+// fileFindings applies the rules a file's class allows. Browser code gets every
+// rule. Code that never reaches a browser gets only what it can leak as a
+// secret, and test or example files get their secrets one severity lower.
+func fileFindings(rel, text string, cls PathClass) []Finding {
+	loc := func(line int) Location { return Location{File: rel, Line: line} }
+	if cls == ClassDocs {
+		return namedSecretLines(text, loc)
+	}
+	if filepath.Base(rel) == ".npmrc" {
+		if len(text) > npmrcMaxBytes {
+			return nil
+		}
+		return namedSecretLines(text, loc)
+	}
+	var found []Finding
+	if cls == ClassClient {
+		found = analyzeFile(rel, text, kindOf(rel), loc)
+		found = append(found, configFindings(rel, text, loc)...)
+		// The decision table is a second read of the same file, so it speaks only
+		// where the keyword rules said nothing about logic: one file, one logic finding.
+		if decisionTables && !hasCategory(found, CatLogic) {
+			found = append(found, decisionTableFindings(rel, text, loc)...)
+		}
+	} else {
+		// The rules still run before the filter, so a keyword or decision-table
+		// match in server code cannot leak through as a client finding.
+		found = serverFindings(analyzeFile(rel, text, kindOf(rel), loc))
+		found = append(found, configFindings(rel, text, loc)...)
+	}
+	if envFileName(rel) {
+		found = append(found, envLineFindings(text, found, loc)...)
+	}
+	return found
+}
+
+// mapFindings is the source-map pass. A map in browser code is a leak in its own
+// right; the original source a map carries is scanned for named secrets wherever
+// the map sits.
+func mapFindings(rel string, body []byte, cls PathClass) []Finding {
+	var out []Finding
+	if cls == ClassClient {
+		out = append(out, Finding{
+			Severity: High,
+			Category: CatSourcemap,
+			Location: Location{File: rel},
+			Evidence: "committed source map: " + filepath.Base(rel),
+			Why:      "A shipped source map restores your original source for anyone who asks.",
+			Fix:      "Stop committing maps; upload them to your error tracker only.",
+			Autofix:  true,
+		})
+	}
+	return append(out, mapSourceFindings(body, Location{File: rel})...)
+}
+
+// namedSecretLines runs the named-rule secret scan over each line of a
+// non-code file, where entropy guesses would only be noise.
+func namedSecretLines(text string, loc func(line int) Location) []Finding {
+	var out []Finding
+	prev := ""
+	for i, line := range strings.Split(text, "\n") {
+		fs, _ := scanNamedSecrets(line, prev, loc(i+1))
+		out = append(out, fs...)
+		prev = line
+	}
+	return out
+}
+
+// envLineFindings reads a dotenv file line by line for a secret the other rules
+// did not already report on that line.
+func envLineFindings(text string, found []Finding, loc func(line int) Location) []Finding {
+	claimed := map[int]bool{}
+	for _, f := range found {
+		if f.Category == CatSecret {
+			claimed[f.Location.Line] = true
+		}
+	}
+	var out []Finding
+	for i, line := range strings.Split(text, "\n") {
+		if claimed[i+1] {
+			continue
+		}
+		out = append(out, scanEnvLine(line, loc(i+1))...)
+	}
+	return out
+}
+
+// envFileName reports whether a file is a dotenv file such as `.env`,
+// `.env.local` or `dev.env`. Templates hold placeholders, not secrets.
+func envFileName(name string) bool {
+	base := strings.ToLower(filepath.Base(name))
+	if filepath.Ext(base) != ".env" && !strings.HasPrefix(base, ".env") {
+		return false
+	}
+	for _, t := range []string{".example", ".sample", ".template"} {
+		if strings.Contains(base, t) {
+			return false
+		}
+	}
+	return true
+}
+
+// scannable reports whether a folder scan reads a file of this name at all.
+func scannable(name string) bool {
+	return textExt(filepath.Ext(name)) || envFileName(name) || filepath.Base(name) == ".npmrc"
+}
+
+// notShippedNote says how many files the walk read but that never reach a
+// browser, so the report shows what it set aside and why.
+func notShippedNote(counts map[PathClass]int) string {
+	total := 0
+	var parts []string
+	for _, c := range []PathClass{ClassTest, ClassServer, ClassTooling, ClassGenerated, ClassVendored} {
+		if n := counts[c]; n > 0 {
+			total += n
+			parts = append(parts, fmt.Sprintf("%d %s", n, c))
+		}
+	}
+	if total == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d files not shipped: %s", total, strings.Join(parts, ", "))
+}
+
+// serverFindings keeps what a file that never reaches a browser can still leak:
+// a key in server code or in terminal tooling. Prompts, routes, logic, debug
+// output and source maps only matter in code a browser receives.
+func serverFindings(fs []Finding) []Finding {
+	out := fs[:0]
+	for _, f := range fs {
+		switch f.Category {
+		case CatPrompt, CatEndpoints, CatLogic, CatDebug, CatSourcemap:
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // folderSource is one file's text as triage would read it.

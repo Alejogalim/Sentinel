@@ -1,0 +1,1 @@
+{"mustFind":[{"file":"src/keys.ts","category":"secret","severity":"critical"},{"file":"src/prompt.ts","category":"prompt_leak"},{"file":"src/app.ts","category":"debug_artifact"},{"file":"src/bundle.js","category":"sourcemap"}],"mustNotFind":[]}
