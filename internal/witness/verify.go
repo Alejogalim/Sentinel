@@ -49,3 +49,30 @@ func Verify(ctx context.Context, b Bundle, current Subject) VerifyResult {
 	res.OK = res.Digest && res.TSA && res.Rekor
 	return res
 }
+
+// VerifyOffline checks a bundle's internal claims without the network: the
+// digest still matches everything the bundle claims (subject, date, notes and
+// canary sitings), the timestamp token is trusted, and — for a bundle new
+// enough to carry the entry and the public key — the log entry is sound.
+//
+// It is what a pack needs: a bundle can be present in a zip and still be edited,
+// backdated or unsigned, and "we included it" is not a proof.
+func VerifyOffline(b Bundle) (bool, []string) {
+	res := CheckSubject(b, b.Subject)
+	problems := append([]string{}, res.Problems...)
+
+	if b.TSA == nil {
+		problems = append(problems, "no timestamp authority token")
+	} else if ok, tsaProblems := VerifyTSA(b); !ok {
+		problems = append(problems, tsaProblems...)
+	}
+
+	if b.Rekor == nil {
+		problems = append(problems, "no transparency-log entry")
+	} else if b.Rekor.Body != "" && b.Rekor.PublicKey != "" {
+		problems = append(problems, verifyRekorOffline(b)...)
+	}
+	// A legacy entry cannot be checked without the private key; the caller sees
+	// no problem here, because the absence of stored fields is not tampering.
+	return len(problems) == 0, problems
+}

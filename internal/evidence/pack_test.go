@@ -210,3 +210,88 @@ func TestEvidenceUsesAttestedTimeAndFlagsUnplantedCanaries(t *testing.T) {
 		t.Fatalf("summary claims the marks without the caveat:\n%s", pack.Manifest.Summary)
 	}
 }
+
+// A bundle inside a pack must hold up on its own: editing it or dating it after
+// the pack used to pass, because the pack only hashed the file.
+func TestVerifyRejectsATamperedWitnessBundle(t *testing.T) {
+	opts := fixtureOptions(t)
+	subj := witness.Subject{Kind: "folder", Name: "tradequote", Files: []witness.FileHash{{Path: "src/api.ts", SHA256: "00"}}}
+	b, err := witness.NewWith(subj, []string{"resolveTenantLedgerAliasV7"}, nil, nil,
+		time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.BundleJSON = raw
+	pack, err := BuildText(opts, []byte(`resolveTenantLedgerAliasV7-ABCDEFGH`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Edit the bundle's date inside the zip: the item hash changes, and even if
+	// it were re-listed, the digest no longer covers it.
+	m, files, err := Open(pack.Zip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got witness.Bundle
+	if err := json.Unmarshal(files["witness-bundle.json"], &got); err != nil {
+		t.Fatal(err)
+	}
+	got.Created = "2025-01-01T00:00:00Z"
+	edited, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["witness-bundle.json"] = edited
+	tampered, err := zipBytes(m, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Verify(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OK || res.Witness {
+		t.Fatalf("verify = %+v, want the witness half rejected", res)
+	}
+}
+
+// A bundle taken after the pack cannot prove the app came first.
+func TestVerifyRejectsABundleNewerThanThePack(t *testing.T) {
+	opts := fixtureOptions(t) // pack created 2026-12-08 12:00
+	subj := witness.Subject{Kind: "folder", Name: "tradequote", Files: []witness.FileHash{{Path: "src/api.ts", SHA256: "00"}}}
+	future := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	b, err := witness.NewWith(subj, []string{"resolveTenantLedgerAliasV7"}, nil, nil, future)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.BundleJSON = raw
+	pack, err := BuildText(opts, []byte(`resolveTenantLedgerAliasV7-ABCDEFGH`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Verify(pack.Zip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Witness {
+		t.Fatalf("verify = %+v, want a bundle taken after the pack rejected", res)
+	}
+	cited := false
+	for _, p := range res.Problems {
+		if strings.Contains(p, "taken after this pack") {
+			cited = true
+		}
+	}
+	if !cited {
+		t.Fatalf("problems = %v, want the chronology problem named", res.Problems)
+	}
+}

@@ -1231,8 +1231,10 @@ func TestCookielessDocumentClaimWithJSONCounted(t *testing.T) {
 
 func TestBeaconProvenBrowserPagesWithoutEscalation(t *testing.T) {
 	// A real browser that ran the beacon and reported nothing pages ten catalog pages on
-	// the same route. Its shape looks like a copier's, so the model must not flag it: the
-	// volume budgets are what stop a copier driving a real browser.
+	// the same route. Its shape looks like a copier's, so the model must not put it past
+	// level 1 — and level 1 is display-only. It used to be exempted outright, which a
+	// scripted client could buy by fetching our script and echoing the nonce; the volume
+	// budgets, not the beacon, are what stop a copier driving a real browser.
 	g := testGateway(t, testConfig(testUpstream(t).URL), DefaultModel())
 	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
 	sendBeacon(t, g, cookie, `"webdriver":false`)
@@ -1242,8 +1244,8 @@ func TestBeaconProvenBrowserPagesWithoutEscalation(t *testing.T) {
 			t.Fatalf("page %d answered %d, want 200", i+1, got.Code)
 		}
 	}
-	if s := onlySession(t, g); s.Level != 0 {
-		t.Fatalf("beacon-proven browser paging reached level %d (signals %v)", s.Level, s.Signals)
+	if s := onlySession(t, g); s.Level > 1 {
+		t.Fatalf("beacon-proven browser paging reached level %d (signals %v), want at most 1", s.Level, s.Signals)
 	}
 }
 
@@ -2308,5 +2310,51 @@ func TestUnverifiedExportStillSpendsRecordBudget(t *testing.T) {
 	}
 	if !g.ipPinned("192.0.2.1", time.Now()) {
 		t.Fatal("the address that crossed the budget was not pinned")
+	}
+}
+
+// A spreadsheet export and an XML export carry the catalogue; the budgets must
+// count their rows, or a copier downloads them for free below level 3.
+func TestCSVAndXMLRecordsAreCounted(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/export.csv", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/csv")
+		fmt.Fprint(w, "sku,name,price\nBM-1-A,Widget,10\nBM-2-B,Gadget,20\n")
+	})
+	mux.HandleFunc("/api/export.xml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		fmt.Fprint(w, `<materials><material sku="BM-1-A"/><material sku="BM-2-B"/></materials>`)
+	})
+	up := httptest.NewServer(mux)
+	defer up.Close()
+
+	cfg := testConfig(up.URL)
+	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 1000, RecordsPerIPDay: 1000}
+	g := testGateway(t, cfg, &Model{B: -10})
+	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
+
+	doAs(g, cookie, "GET", "http://gw/api/export.csv")
+	doAs(g, cookie, "GET", "http://gw/api/export.xml")
+	if s := onlySession(t, g); len(s.records) < 5 {
+		t.Fatalf("records counted = %d, want the CSV rows (3) and XML elements (2)", len(s.records))
+	}
+}
+
+// A data route that happens to end in .css is still data: the client chose the
+// extension, the upstream chose the content type.
+func TestDataBehindAnAssetExtensionIsStillCounted(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/materials.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":[{"sku":"BM-1-A"},{"sku":"BM-2-B"}],"total":2}`)
+	})
+	up := httptest.NewServer(mux)
+	defer up.Close()
+
+	g := testGateway(t, testConfig(up.URL), &Model{B: -10})
+	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
+	doAs(g, cookie, "GET", "http://gw/api/materials.css")
+	if s := onlySession(t, g); len(s.records) != 2 {
+		t.Fatalf("records counted = %d, want 2 from a JSON body served at a .css path", len(s.records))
 	}
 }

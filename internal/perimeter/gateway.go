@@ -633,8 +633,11 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	if modelLevel > 1 && s.pages < minPagesForModel {
 		modelLevel = 1
 	}
-	if proven {
-		modelLevel = 0
+	if proven && modelLevel > 1 {
+		// A clean beacon buys mitigation, not invisibility: a scripted client can
+		// fetch our script and answer it, so the model must never be switched off
+		// entirely. Level 1 is display-only, which is what "proven" is worth.
+		modelLevel = 1
 	}
 	if modelLevel > candidate && s.riskRun >= minRaiseStreak {
 		candidate = modelLevel
@@ -1331,7 +1334,12 @@ func (g *Gateway) modify(resp *http.Response) error {
 	}
 
 	// Everything else is data unless it is an asset, a health check or the beacon.
-	if info == nil || info.asset || isHealthPath(info.path) {
+	// "Asset" is decided by what the upstream sent, not by the path extension a
+	// client chose: /api/materials.css is still the catalogue.
+	if info == nil || isHealthPath(info.path) {
+		return nil
+	}
+	if info.asset && !strings.Contains(mediaType(ct), "json") && !csvMedia(mediaType(ct)) && !xmlMedia(mediaType(ct)) && !strings.HasPrefix(mediaType(ct), "text/plain") {
 		return nil
 	}
 	now := time.Now()
@@ -1369,7 +1377,7 @@ func (g *Gateway) modify(resp *http.Response) error {
 	}
 
 	media := mediaType(ct)
-	if !strings.Contains(media, "json") && media != "" && media != "text/plain" {
+	if !strings.Contains(media, "json") && !csvMedia(media) && !xmlMedia(media) && media != "" && media != "text/plain" {
 		return nil // an image or a download served without an asset extension
 	}
 	body, oversized, err := readCapped(resp)
@@ -1631,7 +1639,7 @@ func mediaType(ct string) string {
 // (application/json, +json, NDJSON) always does; a text/plain or untyped body does when it
 // starts with '[' or '{' once a UTF-8 BOM and leading whitespace are gone.
 func inspectableData(media string, body []byte) bool {
-	if strings.Contains(media, "json") {
+	if strings.Contains(media, "json") || csvMedia(media) || xmlMedia(media) {
 		return true
 	}
 	if media != "" && media != "text/plain" {
@@ -1658,6 +1666,14 @@ func recordHashes(media string, body []byte) []uint64 {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {
 		return nil
+	}
+	// A spreadsheet or an XML export carries the catalogue just as plainly as
+	// JSON does; without this it was delivered uncounted.
+	if csvMedia(media) {
+		return csvHashes(body)
+	}
+	if xmlMedia(media) {
+		return xmlHashes(body)
 	}
 	if strings.Contains(media, "ndjson") || hasMultipleJSONValues(body) {
 		return ndjsonHashes(body)

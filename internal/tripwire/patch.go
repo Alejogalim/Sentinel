@@ -157,17 +157,36 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.Contains(entry, spec) || strings.Contains(entry, fns[0]) {
-		return nil, ErrPlanted
-	}
-	if _, exists := readText(v.root, v.helper); exists {
+
+	// A module that already carries every current mark has nothing to do. One
+	// that exists but carries retired marks is replaced: regenerating canaries
+	// must not leave the source planted with a set nothing looks for any more,
+	// which used to strand the feature with "already planted" and no way back.
+	module, exists := readText(v.root, v.helper)
+	if exists && carriesAll(module, cans) {
 		return nil, ErrPlanted
 	}
 
-	return []dragnet.Edit{
-		{Path: v.helper, After: tsModule(v, kinds), Create: true},
-		{Path: v.entryFile, Before: entry, After: insertImport(entry, spec)},
-	}, nil
+	edits := []dragnet.Edit{}
+	if exists {
+		edits = append(edits, dragnet.Edit{Path: v.helper, Before: module, After: tsModule(v, kinds)})
+	} else {
+		edits = append(edits, dragnet.Edit{Path: v.helper, After: tsModule(v, kinds), Create: true})
+	}
+	if !strings.Contains(entry, spec) {
+		edits = append(edits, dragnet.Edit{Path: v.entryFile, Before: entry, After: insertImport(entry, spec)})
+	}
+	return edits, nil
+}
+
+// carriesAll reports whether every canary value already appears in text.
+func carriesAll(text string, cans []Canary) bool {
+	for _, c := range cans {
+		if c.Value != "" && !strings.Contains(text, c.Value) {
+			return false
+		}
+	}
+	return len(cans) > 0
 }
 
 // importSpec is the specifier an entry at entryRel uses for the module at
@@ -262,25 +281,34 @@ func planGo(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 		return nil, fmt.Errorf("tripwire: the canary set has no function mark for a Go handler")
 	}
 	route := routeOf(kinds, v)
-	if strings.Contains(mux, fns[0]) || strings.Contains(mux, route) {
+	module, exists := readText(v.root, v.helper)
+	registered := strings.Contains(mux, fns[0]) || strings.Contains(mux, route)
+	if exists && registered && carriesAll(module, cans) {
 		return nil, ErrPlanted
 	}
-	if _, exists := readText(v.root, v.helper); exists {
-		return nil, ErrPlanted
+
+	edits := []dragnet.Edit{}
+	if exists {
+		edits = append(edits, dragnet.Edit{Path: v.helper, Before: module, After: goModule(v, kinds)})
+	} else {
+		edits = append(edits, dragnet.Edit{Path: v.helper, After: goModule(v, kinds), Create: true})
 	}
-	name, err := muxVarName(mux)
-	if err != nil {
-		return nil, err
+	// A rotation reuses the same handler name only by chance; when the route is
+	// already registered with the old handler, leave the mux alone and let the
+	// replaced module carry the new marks.
+	if !registered {
+		name, err := muxVarName(mux)
+		if err != nil {
+			return nil, err
+		}
+		register := "\t" + name + ".HandleFunc(\"" + route + "\", " + fns[0] + ")\n"
+		patched, err := insertAfterMuxAssign(mux, name, register)
+		if err != nil {
+			return nil, err
+		}
+		edits = append(edits, dragnet.Edit{Path: v.muxFile, Before: mux, After: patched})
 	}
-	register := "\t" + name + ".HandleFunc(\"" + route + "\", " + fns[0] + ")\n"
-	patched, err := insertBeforeMuxReturn(mux, name, register)
-	if err != nil {
-		return nil, err
-	}
-	return []dragnet.Edit{
-		{Path: v.helper, After: goModule(v, kinds), Create: true},
-		{Path: v.muxFile, Before: mux, After: patched},
-	}, nil
+	return edits, nil
 }
 
 // routeOf picks the decoy route: the generated endpoint canary when there is
@@ -403,10 +431,31 @@ func muxVarName(body string) (string, error) {
 	return "", fmt.Errorf("tripwire: cannot find the variable that builds the mux")
 }
 
-// insertBeforeMuxReturn adds line before the return of the function that builds
-// the app's mux. The return may be "return mux", "return mux, nil", or a wrapper
-// that takes the mux; any of them is a valid place to register the route, and
-// requiring the exact first form broke ordinary apps.
+// insertAfterMuxAssign adds line directly after the assignment that builds the
+// mux. Registering there is always valid — handlers may be registered in any
+// order — and it works for the shape real programs use, where the mux is passed
+// to ListenAndServe rather than returned. The older "before the return" rule
+// failed on exactly that shape.
+func insertAfterMuxAssign(body, name, line string) (string, error) {
+	lines := strings.Split(body, "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, "http.NewServeMux()") {
+			continue
+		}
+		indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
+		reg := indent + strings.TrimSpace(line)
+		out := make([]string, 0, len(lines)+1)
+		out = append(out, lines[:i+1]...)
+		out = append(out, reg)
+		out = append(out, lines[i+1:]...)
+		return strings.Join(out, "\n"), nil
+	}
+	return "", fmt.Errorf("tripwire: cannot find where the mux is built to register the decoy route")
+}
+
+// insertBeforeMuxReturn is kept for the one case insertAfterMuxAssign cannot
+// serve: a file whose mux assignment is not on its own line. It adds the line
+// before the return that mentions the mux.
 func insertBeforeMuxReturn(body, name, line string) (string, error) {
 	lines := strings.Split(body, "\n")
 	start := -1

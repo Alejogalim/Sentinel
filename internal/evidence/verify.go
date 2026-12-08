@@ -9,6 +9,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/Alejogalim/sentinel/internal/witness"
 )
 
 // VerifyResult is what Verify reports. Each flag is independent so a reader can
@@ -18,6 +21,10 @@ type VerifyResult struct {
 	Items bool `json:"items"` // every item's bytes hash to what the manifest lists
 	Chain bool `json:"chain"` // the signed manifest says the ledger chain verified
 	Sig   bool `json:"sig"`   // the manifest digest is signed by the key it names
+	// Witness is true when the pack carries no witness bundle, or when the one
+	// it carries verifies: the digest still matches its claims, the timestamp is
+	// trusted, the log entry is sound, and it predates the pack.
+	Witness bool `json:"witness"`
 
 	Version  int    `json:"version"`
 	App      string `json:"app,omitempty"`
@@ -102,13 +109,43 @@ func Verify(zipBytesIn []byte) (VerifyResult, error) {
 		}
 	}
 
-	// 4. The ledger chain verdict is carried, not recomputed (see above).
+	// 4. The witness bundle the pack embeds has to hold up on its own. A bundle
+	// can be edited, backdated or unsigned inside an otherwise intact zip, and
+	// "the file is listed and hashes" says nothing about any of that.
+	res.Witness = true
+	if raw, ok := files["witness-bundle.json"]; ok {
+		var b witness.Bundle
+		if err := json.Unmarshal(raw, &b); err != nil {
+			res.Witness = false
+			res.Problems = append(res.Problems, "the embedded witness bundle does not parse")
+		} else {
+			if ok, problems := witness.VerifyOffline(b); !ok {
+				res.Witness = false
+				for _, p := range problems {
+					res.Problems = append(res.Problems, "witness bundle: "+p)
+				}
+			}
+			// Chronology: proof that the original existed first is only proof if
+			// it is older than the thing it is compared against.
+			when := b.When()
+			if when != "" && m.Created != "" {
+				bt, berr := time.Parse(time.RFC3339, when)
+				pt, perr := time.Parse(time.RFC3339, m.Created)
+				if berr == nil && perr == nil && bt.After(pt) {
+					res.Witness = false
+					res.Problems = append(res.Problems, "witness bundle: it was taken after this pack, so it cannot prove the marks came first")
+				}
+			}
+		}
+	}
+
+	// 5. The ledger chain verdict is carried, not recomputed (see above).
 	res.Chain = m.Chain.OK
 	if !m.Chain.OK {
 		res.Problems = append(res.Problems, "the watermark ledger did not verify when this pack was built")
 	}
 
-	res.OK = res.Items && res.Chain && res.Sig
+	res.OK = res.Items && res.Chain && res.Sig && res.Witness
 	return res, nil
 }
 

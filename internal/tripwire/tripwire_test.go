@@ -498,3 +498,55 @@ func TestPreviewFindsAFrontendInASubfolder(t *testing.T) {
 		t.Fatalf("patch files = %v, want the module under web/src/", patch.Files)
 	}
 }
+
+// Rotating canaries must re-plant, not strand the feature. Before this, the
+// helper's existence made Preview refuse forever, so a regenerated set could
+// never reach the source.
+func TestReplantAfterRotation(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, body string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "src/main.tsx"), "import React from 'react'\n")
+	app := store.App{Name: "Rotate Me", Kind: "desktop", Root: root}
+
+	first := Generate(app, 6)
+	if _, err := Apply(app, first); err != nil {
+		t.Fatalf("first apply: %v", err)
+	}
+	// Re-applying the same set is a no-op, not a second plant.
+	if _, err := Apply(app, first); err == nil {
+		t.Fatal("re-applying the same set should refuse")
+	}
+
+	second := Generate(app, 6)
+	if _, err := Apply(app, second); err != nil {
+		t.Fatalf("apply after rotation: %v", err)
+	}
+	module, err := os.ReadFile(filepath.Join(root, "src/rotate-me-telemetry.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range second {
+		if !strings.Contains(string(module), c.Value) {
+			t.Errorf("rotated module does not carry %q", c.Value)
+		}
+	}
+	for _, c := range first {
+		if strings.Contains(string(module), c.Value) {
+			t.Errorf("rotated module still carries retired mark %q", c.Value)
+		}
+	}
+	entry, err := os.ReadFile(filepath.Join(root, "src/main.tsx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(entry), "import './rotate-me-telemetry'"); got != 1 {
+		t.Fatalf("import appears %d times after rotation, want 1:\n%s", got, entry)
+	}
+}

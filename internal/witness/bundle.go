@@ -330,3 +330,12 @@ func CheckSubject(b Bundle, current Subject) VerifyResult {
 	res.OK = res.Digest
 	return res
 }
+
+// When is the date a reader should quote: the authority's attested time when
+// there is one, otherwise the bundle's own claim. It never invents a time.
+func (b Bundle) When() string {
+	if b.TSA != nil && b.TSA.GenTime != "" {
+		return b.TSA.GenTime
+	}
+	return b.Created
+}
