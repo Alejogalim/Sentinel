@@ -133,6 +133,7 @@ type reqInfo struct {
 	level      int    // the session's level when the request was scored
 	id         string // session ID
 	ip         string // client address
+	ua         string // the User-Agent as sent (empty means none)
 	path       string // normalized request path
 	asset      bool   // static asset by extension
 	cookieless bool   // the request carried no valid session cookie
@@ -172,6 +173,12 @@ type session struct {
 	hard       bool                // a hard signal holds this session's level up
 	tarpits    int                 // concurrent tarpits held
 	canaries   map[string]bool     // decoy-row canaries this session was served
+
+	// persistedAt and persistedLevel throttle the durable copy: a busy session
+	// writes at most every attributionEvery seconds, and immediately when its
+	// level moves.
+	persistedAt    time.Time
+	persistedLevel int
 }
 
 // addSignal records a signal name once.
@@ -202,6 +209,12 @@ type observation struct {
 	reason    string
 	increased bool
 	firstSeen time.Time
+
+	// attribution is the durable snapshot this request should record, when one
+	// is due. The gateway cannot write it itself: observe holds g.mu, and a
+	// disk write under that lock would serialize every request behind a fsync.
+	attribution     SessionRecord
+	haveAttribution bool
 }
 
 // requestFacts is what one proxied request adds to its session's scoring.
@@ -259,6 +272,8 @@ type Gateway struct {
 	tarpitDelay time.Duration
 
 	aiSem chan struct{} // caps concurrent AI reason calls
+
+	sink Sink // durable attribution, set by the command; nil disables it
 }
 
 // NewGateway builds a gateway. rec may be nil (no recording).
@@ -454,6 +469,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	obs := g.observe(id, facts, cfg)
+	if obs.haveAttribution {
+		g.saveSession(obs.attribution)
+	}
 
 	if g.rec != nil {
 		g.rec.record(id+"@"+strconv.FormatInt(obs.firstSeen.Unix(), 10), obs.feats)
@@ -497,6 +515,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		level:      obs.level,
 		id:         id,
 		ip:         ip,
+		ua:         r.UserAgent(),
 		path:       norm,
 		asset:      asset,
 		cookieless: cookieless,
@@ -671,7 +690,9 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 		ms := float64(now.Sub(s.FirstSeen).Milliseconds())
 		s.LatencyMS = &ms
 	}
-	return observation{risk: risk, level: candidate, feats: f, reason: reason, increased: increased, firstSeen: s.FirstSeen}
+	out := observation{risk: risk, level: candidate, feats: f, reason: reason, increased: increased, firstSeen: s.FirstSeen}
+	out.attribution, out.haveAttribution = g.attributionLocked(s, now)
+	return out
 }
 
 // newSession returns a session at level 0 with its ladders empty.
@@ -1406,8 +1427,21 @@ func (g *Gateway) modify(resp *http.Response) error {
 		resp.Header.Del("ETag")
 		resp.Header.Del("Content-MD5")
 		resp.Header.Del("Digest")
+		body = out
 	}
+	// The bytes this client actually received, once per distinct body. writeServed hashes
+	// what was served, so the pack can quote a digest rather than describe the response.
+	g.ledger.writeServed(ledgerMeta{
+		IP: info.ip, UA: info.ua, Path: info.path,
+		BodySHA: bodyDigest(body), Status: resp.StatusCode, Records: len(hashes),
+	}, info.id)
 	return nil
+}
+
+// bodyDigest is the SHA-256 of one response body, hex encoded.
+func bodyDigest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
 // addVary adds token to the response's Vary header unless an equivalent value is present.
@@ -1876,6 +1910,14 @@ func (g *Gateway) vouchExhausted(w http.ResponseWriter, r *http.Request, id stri
 func (g *Gateway) publish(e events.Event) {
 	if g.bus != nil {
 		g.bus.Publish(e)
+	}
+	// A decoy hit and a canary served are the two events evidence is built from:
+	// they name a route a copier followed and a mark it received. Requests and
+	// scores stay live-only, because one row per request would dwarf the record
+	// it is meant to support.
+	switch e.Kind {
+	case events.KindDecoyHit, events.KindCanaryServed:
+		g.saveEvent(EventRecord{TS: e.TS, Session: e.Session, Kind: string(e.Kind), Path: e.Path, Reason: e.Reason, Risk: e.Risk, Level: e.Level})
 	}
 }
 

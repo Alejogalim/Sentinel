@@ -42,12 +42,18 @@ const (
 type bodyOrders struct {
 	session string
 	info    *reqInfo
+	meta    ledgerMeta
 	orders  map[string][]string
 }
 
 // newBodyOrders returns the per-body cache for a session's rewrite.
 func newBodyOrders(info *reqInfo) *bodyOrders {
-	return &bodyOrders{session: info.id, info: info, orders: map[string][]string{}}
+	return &bodyOrders{
+		session: info.id,
+		info:    info,
+		meta:    ledgerMeta{IP: info.ip, UA: info.ua, Path: info.path},
+		orders:  map[string][]string{},
+	}
 }
 
 // watermarkJSON rewrites a buffered data body. Every record object's keys are ordered by a
@@ -333,7 +339,7 @@ func (g *Gateway) decoyPositions(session string, base, rows int) []int {
 // noteDecoyServed records a served decoy row: the ledger keeps the mark, and the event is
 // published once per session per canary.
 func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string) {
-	g.ledger.writeMark(info.id, canary, mark)
+	g.ledger.writeMark(ledgerMeta{IP: info.ip, UA: info.ua, Path: info.path}, info.id, canary, mark)
 	first := false
 	g.mark(info.id, func(s *session) {
 		if s.canaries == nil {
@@ -377,7 +383,7 @@ func (g *Gateway) orderFor(ctx *bodyOrders, keys []string) []string {
 		}
 	}
 	ctx.orders[shape] = order
-	g.ledger.writeOrder(ctx.session, shape, order)
+	g.ledger.writeOrder(ctx.meta, ctx.session, shape, order)
 	return order
 }
 
