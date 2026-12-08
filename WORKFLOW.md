@@ -739,6 +739,14 @@ budget:
   coverage_per_hour: 0           # 0 = off. Records all heavy readers together may receive per rolling
                                  #   hour; past it a heavy reader's page with a new record is withheld ("coverage")
 
+# HTTPS in front of a real site. Empty tls_listen keeps plain HTTP (loopback, or
+# behind an existing TLS terminator). With a certificate the gateway serves HTTPS
+# itself and sets the session cookie Secure; the HTTP listener stays up too, so a
+# deploy can move over without a hard cutover.
+tls_listen: ~                    # PERIMETER_TLS_LISTEN, e.g. ":443"
+tls_cert: ~                      # PERIMETER_TLS_CERT
+tls_key: ~                       # PERIMETER_TLS_KEY
+
 # Recognition and retention. The cookie secret is PERIMETER_SECRET when set, else the contents
 # of ~/.local/share/sentinel/perimeter.key (created 0600 on first run; PERIMETER_SECRET_FILE
 # overrides the path). Without a stable secret every restart re-keys every visitor.

@@ -426,6 +426,7 @@ func (k *Keyer) Key(r *http.Request) (id string, set *http.Cookie) {
 		Value:    k.keyerSign(id),
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   r.TLS != nil,
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   86400,
 	}

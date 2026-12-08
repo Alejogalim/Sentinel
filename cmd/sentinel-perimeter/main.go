@@ -133,6 +133,18 @@ func runServe(args []string) {
 		srv := &http.Server{Addr: cfg.Listen, Handler: gw, ReadHeaderTimeout: 10 * time.Second}
 		errc <- srv.ListenAndServe()
 	}()
+	// HTTPS in front of the app is how a real site is protected: a browser
+	// talking to :443 never sees the gateway, and the gateway sees the requests.
+	if cfg.TLSListen != "" {
+		if cfg.TLSCert == "" || cfg.TLSKey == "" {
+			log.Fatalf("perimeter: tls_listen is set but tls_cert or tls_key is missing")
+		}
+		log.Printf("perimeter: https on %s (cert %s)", cfg.TLSListen, cfg.TLSCert)
+		go func() {
+			srv := &http.Server{Addr: cfg.TLSListen, Handler: gw, ReadHeaderTimeout: 10 * time.Second}
+			errc <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+		}()
+	}
 	go func() {
 		srv := &http.Server{Addr: cfg.Admin, Handler: gw.Admin(), ReadHeaderTimeout: 10 * time.Second}
 		errc <- srv.ListenAndServe()

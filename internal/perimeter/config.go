@@ -30,6 +30,12 @@ type Config struct {
 	// budget uses) is the rightmost X-Forwarded-For hop that is not itself trusted. Empty
 	// means the peer address is the client and X-Forwarded-For is ignored.
 	TrustedProxies []string `yaml:"trusted_proxies" json:"trusted_proxies"`
+	// TLS turns the gateway into an HTTPS reverse proxy, which is how it fronts
+	// a real site rather than a local demo. Empty TLSListen keeps plain HTTP
+	// (behind an existing terminator, or on loopback), which stays the default.
+	TLSListen string `yaml:"tls_listen" json:"tls_listen"`
+	TLSCert   string `yaml:"tls_cert" json:"tls_cert"`
+	TLSKey    string `yaml:"tls_key" json:"tls_key"`
 	// Retention is how long a raw client address is kept. Recognition does not
 	// need it: the keyed hash in the session row outlives the address.
 	Retention Retention `yaml:"retention" json:"retention"`
@@ -161,6 +167,15 @@ func LoadConfig(path string) (Config, error) {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.Retention.Days = n
 		}
+	}
+	if v := os.Getenv("PERIMETER_TLS_LISTEN"); v != "" {
+		cfg.TLSListen = v
+	}
+	if v := os.Getenv("PERIMETER_TLS_CERT"); v != "" {
+		cfg.TLSCert = v
+	}
+	if v := os.Getenv("PERIMETER_TLS_KEY"); v != "" {
+		cfg.TLSKey = v
 	}
 	if v := os.Getenv("PERIMETER_REPUTATION_HOURS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
