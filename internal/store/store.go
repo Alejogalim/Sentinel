@@ -73,7 +73,58 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := repairColumns(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{DB: db}, nil
+}
+
+// repairColumns adds columns that an already-applied migration should have
+// created. 0031_lineup_cases.sql was edited in place after some databases had
+// applied it, so those databases lack the columns below while fresh ones have
+// them. Migrations run once per database, so they cannot fix this; the check
+// here adds only what is missing. Never edit an applied migration again: add a
+// new migration for schema changes, and list it here only if it must be
+// reconciled the same way.
+func repairColumns(db *sql.DB) error {
+	repairs := []struct{ table, column, decl string }{
+		{"lineup_cases", "suspect_commit", "TEXT"},
+		{"lineup_cases", "suspect_path", "TEXT"},
+	}
+	for _, r := range repairs {
+		// PRAGMA table_info returns no rows when the table does not exist.
+		rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", r.table))
+		if err != nil {
+			return fmt.Errorf("store: inspect %s: %w", r.table, err)
+		}
+		var seen, present bool
+		for rows.Next() {
+			seen = true
+			var cid, notnull, pk int
+			var name, typ string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+				rows.Close()
+				return fmt.Errorf("store: inspect %s: %w", r.table, err)
+			}
+			if name == r.column {
+				present = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return fmt.Errorf("store: inspect %s: %w", r.table, err)
+		}
+		if !seen || present {
+			continue
+		}
+		if _, err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", r.table, r.column, r.decl)); err != nil {
+			return fmt.Errorf("store: add %s.%s: %w", r.table, r.column, err)
+		}
+	}
+	return nil
 }
 
 // Close closes the underlying database.
