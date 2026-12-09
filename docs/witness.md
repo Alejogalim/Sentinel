@@ -27,6 +27,12 @@ notes, or canary list. A new proof digest covers the recording time, so identica
 files recorded twice have different proof digests but stay one version. The row
 date is the latest recording; the detail lists each recording's halves.
 
+The detail and receipt show both hashes: the **content fingerprint** (same for
+every recording of those files; the “same files, same fingerprint” line) and the
+**proof-file digest** (unique to one recording; what the timestamp and public
+log cover). A receipt quotes the recording whose proof file it names, and lists
+the first recording separately for the history.
+
 Status:
 
 - **Recorded** — both timestamp and log entry are stored, but this session has
@@ -34,6 +40,9 @@ Status:
 - **Verified** — the last check in this session recomputed the bundle digest,
   trusted the timestamp, and verified the log proof. The badge stays Verified
   when the app changes.
+- **Checked · warning** — the proof passed, but the check reported a warning
+  (for example, the claimed date is far from the authority's time). The row and
+  detail name the warning instead of hiding it behind a clean badge.
 - **Incomplete** — the version's proof recording has no timestamp or no log
   entry. The detail says which.
 - **Proof problem** — a check ran and the bundle or one proof failed.

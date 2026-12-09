@@ -264,7 +264,7 @@ function receiptText(version: Version, check: CheckRecord | undefined, appName: 
     const attested = v.tsaGenTime ? stampUTC(v.tsaGenTime) : stampUTC(v.created)
     lines.push(`This exact version existed by ${attested}.`)
     lines.push('The timestamp authority signed that time and the public log recorded the')
-    lines.push('content fingerprint.')
+    lines.push('proof-file digest, which covers the content fingerprint.')
     if (check.result.subjectChecked && check.result.matchesCurrent) {
       lines.push(`The content still matched when checked on ${stampUTC(check.at)}.`)
     } else if (check.result.subjectChecked) {

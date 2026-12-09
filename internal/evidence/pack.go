@@ -313,6 +313,9 @@ func buildWithDecoded(opts Options, decoded tripwire.Decoded) (Pack, error) {
 	if !chain.OK {
 		warnings = append(warnings, "the watermark ledger does not verify: an entry was edited or removed after it was written")
 	}
+	if opts.Suspect.URL != "" {
+		warnings = append(warnings, "the URL suspect was fetched by the core; redirects are followed and the final URL is not recorded")
+	}
 
 	// Items. Every one is hashed into the manifest, so a reader can check the
 	// zip's contents against the signed list.
@@ -492,6 +495,7 @@ func limitations() []string {
 		"An address identifies a network, not a person. Naming the person behind it needs a subpoena or a platform takedown, and this pack is what makes either worth filing.",
 		"A session id is a cookie the client may have discarded. It is asserted only with a mark or a key order the ledger recorded for that session.",
 		"No single mark is proof on its own: an unusual name could be a coincidence. The pack is the combination of a mark, the bytes served, and the time.",
+		"A URL suspect is fetched by the core, so it can reach addresses the core can reach. Redirects are followed; the final URL is not recorded.",
 		"Traffic from a shared address (office, mobile carrier, VPN) is attributed to that address, not to one of its users.",
 	}
 }
