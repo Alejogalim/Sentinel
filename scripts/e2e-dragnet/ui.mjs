@@ -178,7 +178,6 @@ page.on('console', (m) => {
   if (url && /Failed to load resource/.test(text)) {
     if (status === 404 && NOT_FOUND_OK.has(url.pathname)) return
     if (status === 404 && url.pathname === CHECK_ROUTE) return
-    if (status === 402 && url.pathname.startsWith('/api/lineup/')) return
     if (url.pathname === '/api/apps' && allowRejections.statuses.has(status)) return
   }
   consoleErrors.push(text)
@@ -191,11 +190,6 @@ page.on('response', (r) => {
   if (status === 404 && method === 'GET' && NOT_FOUND_OK.has(u.pathname)) return
   if (status === 404 && method === 'POST' && u.pathname === CHECK_ROUTE) {
     expectedRejections.push(`${status} ${method} ${u.pathname} (no check route in this core)`)
-    return
-  }
-  // The suite runs on a free plan: Lineup's gate answers 402, which step 16 asserts reads as an unlock.
-  if (status === 402 && u.pathname.startsWith('/api/lineup/')) {
-    expectedRejections.push(`${status} ${method} ${u.pathname} (free plan)`)
     return
   }
   if (allowRejections.on && method === 'POST' && u.pathname === '/api/apps' && status < 500) {
@@ -1004,8 +998,8 @@ await step('15. Settings alerts and the fourth protection card', async () => {
 })
 
 
-// ---------------------------------------------------------------- 16. Lineup: compare a copy, proof, the notice gate
-await step('16. Lineup: form, decode-only case, proof, draft notice, licence gate', async () => {
+// ---------------------------------------------------------------- 16. Lineup: compare a copy, proof, the notice draft
+await step('16. Lineup: form, decode-only case, proof, draft notice', async () => {
   // One app for the whole shell: pick Tradequote, then open Lineup.
   await pickApp('Tradequote')
   await goScreen('Lineup')
@@ -1044,27 +1038,11 @@ await step('16. Lineup: form, decode-only case, proof, draft notice, licence gat
     )
   }
 
-  const licence = (await api('GET', '/api/license')).json ?? {}
-  const unlocked = licence.active === true && Array.isArray(licence.unlocked) && licence.unlocked.includes('lineup')
-
   await suspectField.fill(suspect)
   check(
     'the form says a folder was understood',
     await seeText(/Folder — read on disk/)
   )
-
-  if (!unlocked) {
-    // The suite runs a free plan: the gate must read as an unlock, never a retry.
-    check('a free plan shows the licence strip', await seeText(/Lineup is part of Overclock/))
-    check('the strip offers a plan, not a retry', await visible(page.getByRole('button', { name: 'See plans', exact: true })))
-    await page.getByRole('button', { name: 'Compare', exact: true }).click()
-    check(
-      'Compare answers the gate in plain words',
-      await seeText(/needs an Overclock licence/, 20000)
-    )
-    check('the gate is not a generic failure hint', !(await seeText(/core log on :7710/, 1500)))
-    return
-  }
 
   await page.getByRole('button', { name: 'Compare', exact: true }).click()
   const proved = await until(() => visible(page.getByText('Proof', { exact: true })), 120000, 500)

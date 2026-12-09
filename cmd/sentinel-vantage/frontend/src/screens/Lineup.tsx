@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   api,
-  licenseUnlocked,
-  type LicenseStatus,
   type LineupCase,
   type NightscopeHit,
 } from '../lib/api'
@@ -32,7 +30,6 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
   const [casesLoading, setCasesLoading] = useState(false)
   const [casesProblem, setCasesProblem] = useState<LineupProblem | null>(null)
   const [filter, setFilter] = useState<'open' | 'all'>('open')
-  const [licence, setLicence] = useState<LicenseStatus | null>(null)
   const [newHits, setNewHits] = useState(0)
   const casesSeq = useRef(0)
 
@@ -95,23 +92,6 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
       alive = false
     }
   }, [selectedId, status, loadCases])
-
-  // The licence is read once; a core without the route simply never gates here.
-  useEffect(() => {
-    if (status !== 'online') return
-    let alive = true
-    api
-      .license()
-      .then((next) => {
-        if (alive) setLicence(next)
-      })
-      .catch(() => {
-        if (alive) setLicence(null)
-      })
-    return () => {
-      alive = false
-    }
-  }, [status])
 
   if (status !== 'online') {
     return (
@@ -176,28 +156,11 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
     )
   }
 
-  const gated = licence !== null && !licenseUnlocked(licence, 'lineup')
-
   return (
     <section className="space-y-5" aria-label="Lineup">
       <p className="max-w-[68ch] text-[13px] leading-[1.55] text-ash">
         Found a copy? Lineup gathers the proof and drafts the notice for whoever hosts it.
       </p>
-
-      {gated && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border border-gold/40 px-4 py-3">
-          <p className="max-w-[64ch] text-[12px] leading-relaxed text-ash">
-            Lineup is part of Overclock. Comparing runs on this machine; the licence turns it on.
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => navigateTo('settings', 'overclock')}
-          >
-            See plans
-          </Button>
-        </div>
-      )}
 
       {prefill?.origin && (
         <p className="text-[12px] text-ash">

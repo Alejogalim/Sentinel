@@ -14,7 +14,6 @@ import (
 
 	"github.com/Alejogalim/sentinel/internal/lineup"
 	"github.com/Alejogalim/sentinel/internal/notice"
-	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
@@ -95,12 +94,6 @@ func registerLineupNoticeRoutes(mux *http.ServeMux, st *store.Store) {
 	})
 
 	mux.HandleFunc("POST /api/lineup/notice", func(w http.ResponseWriter, r *http.Request) {
-		if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
-			if !writeLineupLocked(w, err) {
-				writeError(w, http.StatusInternalServerError, err)
-			}
-			return
-		}
 		var body struct {
 			CaseID   int64  `json:"caseId"`
 			ReportID int64  `json:"reportId"`
@@ -202,12 +195,6 @@ func registerLineupNoticeRoutes(mux *http.ServeMux, st *store.Store) {
 	})
 
 	mux.HandleFunc("PATCH /api/lineup/notice/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
-			if !writeLineupLocked(w, err) {
-				writeError(w, http.StatusInternalServerError, err)
-			}
-			return
-		}
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
 			writeError(w, http.StatusBadRequest, errors.New("the notice id is a number"))
@@ -265,12 +252,6 @@ func registerLineupNoticeRoutes(mux *http.ServeMux, st *store.Store) {
 	})
 
 	mux.HandleFunc("POST /api/lineup/notice/{id}/sent", func(w http.ResponseWriter, r *http.Request) {
-		if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
-			if !writeLineupLocked(w, err) {
-				writeError(w, http.StatusInternalServerError, err)
-			}
-			return
-		}
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id <= 0 {
 			writeError(w, http.StatusBadRequest, errors.New("the notice id is a number"))

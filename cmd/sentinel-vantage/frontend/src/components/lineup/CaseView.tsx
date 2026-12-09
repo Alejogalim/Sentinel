@@ -314,16 +314,6 @@ export function CaseView({
               {autoProblem.hint} Compare it again below.
             </p>
           )}
-          {autoProblem.locked && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="mt-2"
-              onClick={() => navigateTo('settings', 'overclock')}
-            >
-              See plans
-            </Button>
-          )}
         </div>
       )}
 

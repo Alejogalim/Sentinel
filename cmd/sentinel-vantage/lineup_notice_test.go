@@ -333,29 +333,3 @@ func TestLineupChannelsAndProfile(t *testing.T) {
 		t.Errorf("bad email status = %d, want 400", res.StatusCode)
 	}
 }
-
-// TestLineupActLockedOnFree: drafting a notice and launching a case session are
-// as gated as a comparison, and the 402 says what unlocks them in plain words.
-func TestLineupActLockedOnFree(t *testing.T) {
-	useRealGate(t)
-	base := startTestCore(t)
-	for _, tc := range []struct{ path, body string }{
-		{"/api/lineup/notice", "{}"},
-		{"/api/agent/launch", `{"items":["L-1"],"agent":"claude","dryRun":true}`},
-	} {
-		code, body := doJSON(t, http.MethodPost, base+tc.path, tc.body)
-		if code != http.StatusPaymentRequired {
-			t.Fatalf("%s = %d, want 402: %s", tc.path, code, body)
-		}
-		var got map[string]string
-		if err := json.Unmarshal(body, &got); err != nil {
-			t.Fatalf("decode 402 body %s: %v", body, err)
-		}
-		if got["unlock"] == "" {
-			t.Errorf("%s 402 has no unlock sentence: %s", tc.path, body)
-		}
-		if got["error"] == "" || got["plan"] == "" {
-			t.Errorf("%s 402 lacks error/plan: %s", tc.path, body)
-		}
-	}
-}

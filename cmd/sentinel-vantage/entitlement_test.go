@@ -63,14 +63,6 @@ func assertLocked(t *testing.T, base, path string, feature overclock.Feature) bo
 	return true
 }
 
-func TestLineupLockedOnFree(t *testing.T) {
-	useRealGate(t)
-	base := startTestCore(t)
-	if !assertLocked(t, base, "/api/lineup/run", overclock.FeatureLineup) {
-		t.Fatal("POST /api/lineup/run on a free install did not answer 402")
-	}
-}
-
 func TestNightscopeLockedOnFree(t *testing.T) {
 	useRealGate(t)
 	base := startTestCore(t)
@@ -84,19 +76,16 @@ func TestGatedRoutesMeasure(t *testing.T) {
 	useRealGate(t)
 	base := startTestCore(t)
 	n := 0
-	if assertLocked(t, base, "/api/lineup/run", overclock.FeatureLineup) {
-		n++
-	}
 	if assertLocked(t, base, "/api/nightscope/run", overclock.FeatureNightscope) {
 		n++
 	}
-	t.Logf("MEASURE: gated routes answering 402 on a free install: %d of 2", n)
-	if n != 2 {
-		t.Fatalf("gated routes answering 402 = %d, want 2", n)
+	t.Logf("MEASURE: gated routes answering 402 on a free install: %d of 1", n)
+	if n != 1 {
+		t.Fatalf("gated routes answering 402 = %d, want 1", n)
 	}
 }
 
-func TestLineupUnlockedWithLicence(t *testing.T) {
+func TestNightscopeUnlockedWithLicence(t *testing.T) {
 	useRealGate(t)
 	base := startTestCore(t)
 	token := testLicense(t, overclock.PlanOverclock, time.Now().Add(time.Hour))
@@ -106,9 +95,9 @@ func TestLineupUnlockedWithLicence(t *testing.T) {
 		t.Fatalf("POST /api/license = %d, want 200; body: %s", code, body)
 	}
 	// The body is invalid on purpose: the point is that the gate let it through.
-	code, body = doJSON(t, http.MethodPost, base+"/api/lineup/run", `{}`)
+	code, body = doJSON(t, http.MethodPost, base+"/api/nightscope/run", `{}`)
 	if code == http.StatusPaymentRequired {
-		t.Fatalf("POST /api/lineup/run with a licence = 402; body: %s", body)
+		t.Fatalf("POST /api/nightscope/run with a licence = 402; body: %s", body)
 	}
 }
 
@@ -124,7 +113,7 @@ func TestExpiredLicenceLocks(t *testing.T) {
 	if !strings.Contains(string(body), `"reason":"expired"`) {
 		t.Fatalf("expired body = %s, want reason expired", body)
 	}
-	if !assertLocked(t, base, "/api/lineup/run", overclock.FeatureLineup) {
-		t.Fatal("lineup did not stay locked after an expired licence was refused")
+	if !assertLocked(t, base, "/api/nightscope/run", overclock.FeatureNightscope) {
+		t.Fatal("nightscope did not stay locked after an expired licence was refused")
 	}
 }

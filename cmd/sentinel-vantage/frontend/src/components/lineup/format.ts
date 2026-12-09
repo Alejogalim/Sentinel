@@ -176,34 +176,21 @@ export function comparable(step: LineupStep): boolean {
   return (status === 'ok' || status === '') && !!step.originalShot && !!step.suspectShot && step.phashDistance < 64
 }
 
-/** A plain sentence for an error the core answered, including the licence gate. */
+/** A plain sentence for an error the core answered. */
 export type LineupProblem = {
   message: string
   hint?: string
   /** The core says this core build predates the Lineup routes. */
   unavailable?: boolean
-  /** 402: the feature is behind the licence. */
-  locked?: boolean
 }
 
 export function readProblem(e: unknown): LineupProblem {
   if (e instanceof CoreError) {
     const body = (e.body && typeof e.body === 'object' ? e.body : {}) as {
       error?: unknown
-      plan?: unknown
-      unlock?: unknown
       next?: unknown
     }
     const said = typeof body.error === 'string' ? body.error.trim() : e.message.trim()
-    if (e.status === 402) {
-      return {
-        message: said || 'Lineup is part of Overclock.',
-        hint:
-          (typeof body.unlock === 'string' && body.unlock.trim()) ||
-          'Unlock it in Settings → Overclock. Comparing runs on this machine; nothing is uploaded.',
-        locked: true,
-      }
-    }
     if (e.status === 409) {
       const next = Array.isArray(body.next) ? body.next.filter((n) => typeof n === 'string') : []
       return {

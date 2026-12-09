@@ -82,10 +82,6 @@ const GATED: Record<GatedFeatureKey, { name: string; what: string }> = {
     name: 'Nightscope',
     what: 'A scheduled search for your Tripwire marks and lookalikes, with webhook alerts instead of a dashboard to remember.',
   },
-  lineup: {
-    name: 'Lineup',
-    what: 'Your app and a suspected clone side by side, with an evidence pack and a draft notice you review before anything is sent.',
-  },
   cloud_ai: {
     name: 'Cloud AI',
     what: 'Sentinel Cloud models for triage and drafting, without bringing your own key.',
@@ -126,12 +122,11 @@ const PLANS: PlanCard[] = [
     price: '$9',
     big: true,
     cadence: '/ month',
-    summary: 'Everything local, plus the four features that need a server.',
+    summary: 'Everything local, plus the three features that need a server.',
     includes: [
       'Everything in Free',
       'Hosted Perimeter',
       'Nightscope radar and webhook alerts',
-      'Lineup evidence and draft notices',
       'Cloud AI without your own key',
     ],
     note: 'Students pay less: the Student card is the same features at a lower rate. No card is taken in this build.',
@@ -145,7 +140,7 @@ const PLANS: PlanCard[] = [
     summary: 'The Overclock features for students.',
     includes: [
       'Everything in Overclock',
-      'The same four server features',
+      'The same three server features',
       'A token marked as a student licence',
     ],
     note: 'The rate is agreed when a token is issued. This screen only checks the signature, plan and expiry.',
@@ -194,7 +189,7 @@ function classifyRejection(said: string, status: number): ActivationProblem {
       kind: 'plan',
       title: 'This token is for a different plan',
       said: fallback,
-      hint: 'Only Overclock and Student unlock the four features. Paste the token from the upgrade email.',
+      hint: 'Only Overclock and Student unlock the three features. Paste the token from the upgrade email.',
     }
   }
 
@@ -397,7 +392,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
       setToken('')
       setActivationProblem(null)
       setConfirmOpen(false)
-      setAnnouncement('Licence removed. Vantage is on Free; the four server features are locked again.')
+      setAnnouncement('Licence removed. Vantage is on Free; the three server features are locked again.')
     } catch (e) {
       const problem = readActivationProblem(e)
       setDeactivateProblem(problem)
@@ -420,7 +415,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
         <div className="max-w-2xl">
           <h1 className="text-xl font-semibold">Overclock</h1>
           <p className="mt-1 text-sm text-ash">
-            The paid tier: hosted Perimeter, Nightscope, Lineup and cloud AI — the parts that need
+            The paid tier: hosted Perimeter, Nightscope and cloud AI — the parts that need
             Sentinel's servers. Everything local stays free.
           </p>
         </div>
@@ -579,7 +574,7 @@ export function Overclock({ status }: { status: CoreStatus }) {
         <DialogContent aria-describedby="overclock-deactivate-desc">
           <DialogTitle>Deactivate this licence?</DialogTitle>
           <DialogDescription id="overclock-deactivate-desc">
-            The four server features lock again and Vantage goes back to Free. Dragnet, Maze files,
+            The three server features lock again and Vantage goes back to Free. Dragnet, Maze files,
             Tripwire and Witness keep working. The licence is not cancelled — you can paste the same
             token back later.
           </DialogDescription>
@@ -690,7 +685,7 @@ function LicenceCard({
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-seam pt-3">
           <p className="max-w-xl text-[11px] leading-snug text-ash">
-            Removing the licence here locks the four server features again. Local tools keep working,
+            Removing the licence here locks the three server features again. Local tools keep working,
             and the same token can be pasted back.
           </p>
           <Button
@@ -731,8 +726,8 @@ function LicenceCard({
             </div>
             <p className={cn('mt-1 text-sm leading-snug', past ? 'text-ember' : 'text-ash')}>
               {past
-                ? 'The expiry has passed, so the four server features are locked again. Nothing on this machine was deleted.'
-                : 'The core will not unlock the four server features with this token. Nothing on this machine was deleted.'}
+                ? 'The expiry has passed, so the three server features are locked again. Nothing on this machine was deleted.'
+                : 'The core will not unlock the three server features with this token. Nothing on this machine was deleted.'}
             </p>
           </div>
           <Badge tone={past ? 'ember' : 'ash'}>{past ? 'Expired' : 'Not active'}</Badge>
@@ -744,7 +739,7 @@ function LicenceCard({
           <p className="text-[11px] leading-snug text-ash">
             {past
               ? 'Renew and paste the new token below; re-pasting this one will not help. Local tools are unaffected.'
-              : 'Paste a current token below to unlock the four features again. Local tools are unaffected.'}
+              : 'Paste a current token below to unlock the three features again. Local tools are unaffected.'}
           </p>
         </div>
       </Card>
@@ -764,7 +759,7 @@ function LicenceCard({
         <Badge tone="ash">Free</Badge>
       </div>
       <p className="mt-3 max-w-2xl text-xs leading-snug text-ash">
-        The four features below need Sentinel's servers; they unlock when you activate a token.
+        The three features below need Sentinel's servers; they unlock when you activate a token.
         Nothing is broken or hidden — the local tools are the whole free product.
       </p>
     </Card>
@@ -809,8 +804,8 @@ function GatedFeatures({ license }: { license: LicenseStatus | null }) {
     : license.active && license.plan !== 'free'
       ? `${unlocked} of ${gatedFeatureKeys.length} unlocked by your ${planName(license.plan)} licence.`
       : licenseExpired(license)
-        ? 'All four are locked because this licence is no longer active. The local tools are unaffected.'
-        : "All four are locked on Free. They run on Sentinel's servers; the local tools never do."
+        ? 'All three are locked because this licence is no longer active. The local tools are unaffected.'
+        : "All three are locked on Free. They run on Sentinel's servers; the local tools never do."
 
   return (
     <section aria-labelledby="overclock-gated" className="mb-8">

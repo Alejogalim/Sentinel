@@ -20,7 +20,6 @@ import (
 	"github.com/Alejogalim/sentinel/internal/lineup"
 	"github.com/Alejogalim/sentinel/internal/nightscope"
 	"github.com/Alejogalim/sentinel/internal/notice"
-	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
@@ -45,27 +44,6 @@ const (
 	lineupSourcePerimeter  = "perimeter"
 	lineupSourceAgent      = "agent"
 )
-
-// lineupUnlock is what a 402 says in plain words: what the licence buys, not
-// "try again".
-const lineupUnlock = "An Overclock licence unlocks Lineup: compare a suspected copy, draft the notice for whoever hosts it, and work the case with your agent."
-
-// writeLineupLocked answers a locked Lineup call with 402 and the plan plus what
-// unlocks it, and reports whether it wrote the response. Every other error is
-// left to the caller.
-func writeLineupLocked(w http.ResponseWriter, err error) bool {
-	var locked errLocked
-	if !errors.As(err, &locked) {
-		return false
-	}
-	writeJSON(w, http.StatusPaymentRequired, map[string]string{
-		"error":   locked.Error(),
-		"feature": string(locked.Feature),
-		"plan":    locked.Plan,
-		"unlock":  lineupUnlock,
-	})
-	return true
-}
 
 // lineupSuspect is the suspect half of a case: an address, a folder or a public
 // repository, with the commit and path when the hit named them.
@@ -367,12 +345,6 @@ func registerLineupRoutes(mux *http.ServeMux, st *store.Store, bus *events.Bus, 
 	})
 
 	mux.HandleFunc("POST /api/lineup/run", func(w http.ResponseWriter, r *http.Request) {
-		if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
-			if !writeLineupLocked(w, err) {
-				writeError(w, http.StatusInternalServerError, err)
-			}
-			return
-		}
 		var body struct {
 			AppID   int64         `json:"appId"`
 			CaseID  int64         `json:"caseId"`
@@ -998,12 +970,6 @@ func lineupCaseItem(items []string) (int64, bool, error) {
 // the case folder, with the Lineup tools attached and no write root, because it
 // changes no app.
 func launchLineupCase(w http.ResponseWriter, r *http.Request, st *store.Store, caseID int64, agent, model string, dryRun bool) {
-	if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
-		if !writeLineupLocked(w, err) {
-			writeError(w, http.StatusInternalServerError, err)
-		}
-		return
-	}
 	ctx := r.Context()
 	cs, err := st.GetLineupCase(ctx, caseID)
 	if err != nil {

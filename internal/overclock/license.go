@@ -111,12 +111,11 @@ type Feature string
 const (
 	FeatureHostedPerimeter Feature = "hosted_perimeter"
 	FeatureNightscope      Feature = "nightscope"
-	FeatureLineup          Feature = "lineup"
 	FeatureCloudAI         Feature = "cloud_ai"
 )
 
 // Gated lists every gated feature, for the upgrade screen.
-var Gated = []Feature{FeatureHostedPerimeter, FeatureNightscope, FeatureLineup, FeatureCloudAI}
+var Gated = []Feature{FeatureHostedPerimeter, FeatureNightscope, FeatureCloudAI}
 
 // Allowed reports whether a plan unlocks a feature. Free unlocks none of them.
 func Allowed(plan string, f Feature) bool {

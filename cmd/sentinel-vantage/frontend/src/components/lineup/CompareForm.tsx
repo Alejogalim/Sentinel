@@ -286,16 +286,6 @@ export function CompareForm({
         <div role="alert" className="mt-4 border border-ember/40 px-3 py-2">
           <p className="text-[12px] text-ember">{problem.message}</p>
           {problem.hint && <p className="mt-1 text-[11px] leading-snug text-ash">{problem.hint}</p>}
-          {problem.locked && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="mt-2"
-              onClick={() => navigateTo('settings', 'overclock')}
-            >
-              See plans
-            </Button>
-          )}
         </div>
       )}
     </section>

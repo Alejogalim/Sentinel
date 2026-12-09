@@ -686,7 +686,7 @@ func TestAllowed(t *testing.T) {
 		}
 		seen[f] = true
 	}
-	for _, f := range []Feature{FeatureHostedPerimeter, FeatureNightscope, FeatureLineup, FeatureCloudAI} {
+	for _, f := range []Feature{FeatureHostedPerimeter, FeatureNightscope, FeatureCloudAI} {
 		if !seen[f] {
 			t.Fatalf("Gated is missing %q", f)
 		}

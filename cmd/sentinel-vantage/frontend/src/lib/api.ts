@@ -1411,11 +1411,10 @@ export type LicenseStatus = {
   locked: string[]
 }
 
-/** The four capability keys a licence gates, in the order the screen lists them. */
+/** The three capability keys a licence gates, in the order the screen lists them. */
 export const gatedFeatureKeys = [
   'hosted_perimeter',
   'nightscope',
-  'lineup',
   'cloud_ai',
 ] as const
 
