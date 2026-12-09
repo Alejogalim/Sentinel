@@ -1,15 +1,18 @@
 package perimeter
 
 import (
+	"bufio"
 	"bytes"
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -110,6 +113,74 @@ func newMarkLedger(path string) *markLedger {
 		return nil
 	}
 	return &markLedger{path: path, seen: make(map[string]*list.Element), lru: list.New()}
+}
+
+// tail returns up to limit raw ledger lines from line index from, the index the
+// next call should ask from, the file's total line count, and whether the file
+// shrank below from (it was replaced or truncated), in which case the lines are
+// the file's first limit lines and the caller must restart its sync from 0.
+// A missing ledger answers empty rather than as an error: a gateway with no
+// evidence written yet has an empty tail, not a broken one.
+//
+// The file is read with a bufio.Reader, so one long line (a large served body's
+// evidence) is not a permanent read error the way a Scanner's token limit was.
+func (l *markLedger) tail(from, limit int) (lines []string, next, total int, reset bool, err error) {
+	if l == nil || l.path == "" {
+		return nil, 0, 0, false, nil
+	}
+	if from < 0 {
+		from = 0
+	}
+	f, err := os.Open(l.path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, 0, false, nil
+		}
+		return nil, 0, 0, false, err
+	}
+	defer f.Close()
+	lines, total, err = readLedgerLines(f, from, limit)
+	if err != nil {
+		return nil, 0, 0, false, err
+	}
+	if from > total {
+		// The desktop synced farther than this file now holds: the gateway's
+		// ledger was replaced or truncated. Give it the file from the start and
+		// say so, so it truncates its copy instead of skipping the new lines.
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, 0, 0, false, err
+		}
+		lines, _, err = readLedgerLines(f, 0, limit)
+		if err != nil {
+			return nil, 0, 0, false, err
+		}
+		return lines, len(lines), total, true, nil
+	}
+	return lines, from + len(lines), total, false, nil
+}
+
+// readLedgerLines scans r once and returns the raw lines starting at line index
+// from, up to limit, plus the file's total line count.
+func readLedgerLines(r io.Reader, from, limit int) ([]string, int, error) {
+	br := bufio.NewReader(r)
+	var lines []string
+	total := 0
+	for {
+		raw, err := br.ReadString('\n')
+		if len(raw) > 0 {
+			raw = strings.TrimSuffix(raw, "\n")
+			if total >= from && len(lines) < limit {
+				lines = append(lines, raw)
+			}
+			total++
+		}
+		if err == io.EOF {
+			return lines, total, nil
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+	}
 }
 
 // writeOrder records the key order for session and shape, once.

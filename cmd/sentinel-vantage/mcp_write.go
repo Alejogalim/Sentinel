@@ -60,7 +60,7 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 		},
 		{
 			Name:        "verify_fix",
-			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, for T-canaries a Tripwire check of the source and, with build:true, of the real build output (closed only when every mark ships, closed_source_only when they are all in source but nothing was built), and for P-perimeter whether sentinel/perimeter.yaml loads and fronts upstream (required). With build:true a Dragnet item's production build runs the project's own build script on a scratch copy: that is project code, so it needs --write, and it runs inside bwrap without network when bwrap is installed, otherwise unsandboxed. Its output is searched for the finding and for sourcemaps; without build:true the verdict is closed_source_only. A secret closes as closed_pending_rotation until a person records the rotation in Sentinel; MCP cannot record it. Records the verdict. An item still open after two checks is needs_human. For a C- item (Carbon's hardening plan) it runs the build, test and smoke gates for that item and answers closed, still_open, cannot_verify, or still_open with a detail starting BROKE THE APP: when the change broke the app, which the agent must revert.",
+			Description: "Check whether a fix worked: a fresh Dragnet scan for a D- item (for a logic_in_client item, the import graph and the built bundle instead: closed once the client no longer reaches the module), a live Red Team re-probe for an R- item (the app needs a URL), a fresh check of the Vite config for H-build, for T-canaries a Tripwire check of the source and, with build:true, of the real build output (closed only when every mark ships, closed_source_only when they are all in source but nothing was built), and for P-perimeter whether its gateway answers and Sentinel's own self-test goes through it with no bypass (an unreachable gateway, a missing public address and a bypass are all still_open, and the detail says which). With build:true a Dragnet item's production build runs the project's own build script on a scratch copy: that is project code, so it needs --write, and it runs inside bwrap without network when bwrap is installed, otherwise unsandboxed. Its output is searched for the finding and for sourcemaps; without build:true the verdict is closed_source_only. A secret closes as closed_pending_rotation until a person records the rotation in Sentinel; MCP cannot record it. Records the verdict. An item still open after two checks is needs_human. For a C- item (Carbon's hardening plan) it runs the build, test and smoke gates for that item and answers closed, still_open, cannot_verify, or still_open with a detail starting BROKE THE APP: when the change broke the app, which the agent must revert.",
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"itemId":{"type":"string","minLength":1},"upstream":{"type":"string","minLength":1},"build":{"type":"boolean"}}`, []string{"appId", "itemId"}),
 			Call:        e.toolVerifyFix,
 		},
@@ -407,7 +407,7 @@ func (e *mcpEnv) toolVerifyFix(ctx context.Context, args json.RawMessage) (out a
 	case a.ItemID == itemCanaries:
 		verdict, detail, err = e.verifyCanaries(ctx, app, a.Build)
 	case a.ItemID == itemPerimeter:
-		verdict, detail, err = verifyPerimeter(app, a.Upstream)
+		verdict, detail, err = e.verifyPerimeter(ctx, app)
 	case a.ItemID == itemHonest, a.ItemID == itemTrap:
 		verdict, detail, err = e.verifyProtection(ctx, app, a.ItemID)
 	case carbonItemID.MatchString(a.ItemID):
@@ -1103,28 +1103,85 @@ func selfCheckPerimeter(body []byte, upstream string) (any, error) {
 	}, nil
 }
 
-// verifyPerimeter is closed when sentinel/perimeter.yaml loads and fronts the
-// upstream the caller names. Anything else is still_open.
-func verifyPerimeter(app store.App, upstream string) (string, string, error) {
+// verifyPerimeter is closed when the app's gateway answers, Sentinel's own
+// self-test reaches the app through it, and no request reaches the app around
+// it. A saved config is not a fix, and neither is a gateway that is up: the
+// scripted client is what proves a copier cannot skip the gateway. When it
+// cannot prove that, the verdict names the one thing in the way in plain words.
+func (e *mcpEnv) verifyPerimeter(ctx context.Context, app store.App) (string, string, error) {
 	if strings.TrimSpace(app.Root) == "" {
 		return "", "", &mcp.ToolError{Code: "no_folder", Message: "this app has no folder, so there is no gateway config to check"}
 	}
-	upstream = strings.TrimSpace(upstream)
-	if upstream == "" {
-		return "", "", &mcp.ToolError{Code: "bad_request", Message: "upstream is required to verify P-perimeter: the address the gateway should front"}
+
+	var overview struct {
+		Connected bool `json:"connected"`
+		Target    *struct {
+			LastError string `json:"lastError"`
+		} `json:"target"`
 	}
-	path := filepath.Join(app.Root, perimeterRel)
-	if !fileExists(path) {
-		return "still_open", perimeterRel + " is not in the folder", nil
+	if err := e.call(ctx, http.MethodGet, fmt.Sprintf("/api/perimeter/overview?app=%d", app.ID), nil, &overview); err != nil {
+		return "", "", err
 	}
-	cfg, err := perimeter.LoadConfig(path)
-	if err != nil {
-		return "still_open", perimeterRel + " does not load: " + err.Error(), nil
+	if !overview.Connected {
+		reason := "Perimeter is not connected for this app"
+		if overview.Target != nil && strings.TrimSpace(overview.Target.LastError) != "" {
+			reason += ": " + strings.TrimSpace(overview.Target.LastError)
+		}
+		return "still_open", reason + ". Start the gateway on the server, then paste its admin address in Live → Perimeter and press Connect; after that, call verify_fix again.", nil
 	}
-	if cfg.Upstream != upstream {
-		return "still_open", fmt.Sprintf("%s fronts %s, not %s", perimeterRel, cfg.Upstream, upstream), nil
+
+	// The self-test is run here rather than read from the store: a stored pass
+	// can belong to a gateway that is no longer the one in front, and the tool
+	// must answer for the path as it is now.
+	var test selftestResult
+	if err := e.call(ctx, http.MethodPost, "/api/perimeter/selftest", map[string]any{"app": app.ID}, &test); err != nil {
+		var te *mcp.ToolError
+		if errors.As(err, &te) {
+			return "still_open", "Perimeter is connected, but Sentinel's self-test could not run: " + strings.TrimSpace(te.Message) + ". Fix that, then call verify_fix again.", nil
+		}
+		return "", "", err
 	}
-	return "closed", perimeterRel + " loads and fronts " + upstream, nil
+
+	if test.Bypass {
+		reason := "Traffic reaches the app without going through Perimeter"
+		if step := selftestStepNamed(test.Steps, "GET the app directly"); step != nil {
+			reason += ": " + step.Result
+		}
+		return "still_open", reason + ". Serve the app only behind the gateway and close its old public address, then call verify_fix again.", nil
+	}
+	if !test.Pass {
+		reason := "Sentinel's self-test did not prove traffic goes through the gateway"
+		if step := firstFailedSelftestStep(test.Steps); step != nil {
+			reason += ": " + step.What + " — " + step.Result
+		}
+		if action := strings.TrimSpace(test.FirstAction); action != "" && action != "none" {
+			reason += " (" + action + ")"
+		}
+		return "still_open", reason + ". Fix that, then call verify_fix again.", nil
+	}
+	return "closed", "the gateway answered, Sentinel's self-test went through it, and no request reached the app around it", nil
+}
+
+// selftestStepNamed is the recorded step with this label, or nil when the test
+// never got that far.
+func selftestStepNamed(steps []selftestStep, what string) *selftestStep {
+	for i := range steps {
+		if steps[i].What == what {
+			return &steps[i]
+		}
+	}
+	return nil
+}
+
+// firstFailedSelftestStep is the first step that did not hold, in the order the
+// scripted client took them: that is the line the verdict quotes.
+func firstFailedSelftestStep(steps []selftestStep) *selftestStep {
+	for i := range steps {
+		if !steps[i].OK {
+			return &steps[i]
+		}
+	}
+	return nil
 }
 
 // protectionInputs is the pair every Fortify answer is built from: the app as the

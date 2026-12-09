@@ -370,8 +370,8 @@ func TestAgentLaunchHardeningIdsDryRun(t *testing.T) {
 	app := carbonTestApp(t, st)
 
 	// No stored plan is a conflict: the prompt would describe nothing.
-	res, payload := call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "hardeningIds": []string{carbon.TechSourcemaps}, "agent": "claude", "dryRun": true,
+	res, payload := call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{carbon.TechSourcemaps}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusConflict {
 		t.Fatalf("launch with no plan = %d (%s), want 409", res.StatusCode, payload)
@@ -381,23 +381,23 @@ func TestAgentLaunchHardeningIdsDryRun(t *testing.T) {
 		t.Fatalf("SavePlan: %v", err)
 	}
 
-	res, payload = call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "hardeningIds": []string{"C-not-an-item"}, "agent": "claude", "dryRun": true,
+	res, payload = call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"C-not-an-item"}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusNotFound {
 		t.Fatalf("launch with an unknown item = %d (%s), want 404", res.StatusCode, payload)
 	}
 
-	res, payload = call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "hardeningIds": []string{carbon.TechSourcemaps}, "protectionIds": []string{"M-honest"},
+	res, payload = call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{carbon.TechSourcemaps}, "analyze": true,
 		"agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("two scopes = %d (%s), want 400", res.StatusCode, payload)
 	}
 
-	res, payload = call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "hardeningIds": []string{carbon.TechSourcemaps}, "agent": "claude", "dryRun": true,
+	res, payload = call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{carbon.TechSourcemaps}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("hardening dryRun = %d (%s)", res.StatusCode, payload)

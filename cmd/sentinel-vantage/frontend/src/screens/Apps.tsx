@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Trash2 } from 'lucide-react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { ProtectEverything } from '../components/agent/ProtectEverything'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { api } from '../lib/api'
 import { openExternal } from '../lib/openExternal'
 import type { AppView } from '../lib/useApps'
@@ -34,6 +36,8 @@ export function Apps({
   onRestore: (app: AppView) => void
 }) {
   const [removing, setRemoving] = useState<AppView | null>(null)
+  /** The app whose pending work is open in the one-session dialog. */
+  const [protecting, setProtecting] = useState<AppView | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [scanningId, setScanningId] = useState<number | null>(null)
   const [scanError, setScanError] = useState<string | null>(null)
@@ -97,9 +101,6 @@ export function Apps({
     [apps],
   )
 
-  // Refresh when the set of apps changes, and after a scan. The 5s app poll
-  // rebuilds the array every tick; the 30s cache keeps that from becoming a
-  // report request storm.
   useEffect(() => {
     void loadSummaries()
   }, [loadSummaries])
@@ -218,6 +219,9 @@ export function Apps({
               const band = summary ? summary.band : null
               const tone = band ? band.badge : 'ash'
               const stateLabel = band ? band.label : 'Not scanned'
+              // A protected app opens through its gateway; the URL comes from the
+              // app list, so the screen makes no per-app request for it.
+              const protectedUrl = app.perimeter === 'connected' ? app.protectedUrl : undefined
               return (
                 <motion.div
                   key={app.id}
@@ -264,7 +268,7 @@ export function Apps({
                       </div>
                     </div>
 
-                    <div className="mt-4 flex items-center gap-2">
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
                       {open > 0 ? (
                         <Button variant="primary" size="sm" onClick={() => onReview(app.id)}>
                           Review {open}
@@ -280,9 +284,30 @@ export function Apps({
                           {summary ? 'Re-scan' : 'Scan'}
                         </Button>
                       )}
-                      {app.url && (
-                        <Button variant="secondary" size="sm" onClick={() => openExternal(app.url!)}>
-                          Open
+                      {(app.url || protectedUrl) && (
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => openExternal(protectedUrl || app.url!)}
+                          >
+                            Open
+                          </Button>
+                          {protectedUrl && (
+                            <span className="text-[10px] uppercase tracking-wide text-verdigris">
+                              via Perimeter
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {app.hasFolder && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={status !== 'online'}
+                          onClick={() => setProtecting(app)}
+                        >
+                          Protect with my agent
                         </Button>
                       )}
                       <Button
@@ -302,6 +327,29 @@ export function Apps({
           </AnimatePresence>
         </div>
       )}
+
+      <Dialog
+        open={protecting !== null}
+        onOpenChange={(open) => {
+          if (!open) setProtecting(null)
+        }}
+      >
+        {protecting && (
+          <DialogContent
+            aria-describedby="protect-everything-desc"
+            className="w-[min(640px,calc(100vw-2rem))]"
+          >
+            <DialogTitle>Protect {protecting.name} with my agent</DialogTitle>
+            <DialogDescription id="protect-everything-desc">
+              One session with your agent, covering everything still to do for this app. Sentinel
+              still signs, publishes, measures and verifies; your agent only writes in the repo.
+            </DialogDescription>
+            <div className="mt-4">
+              <ProtectEverything appId={protecting.id} appName={protecting.name} />
+            </div>
+          </DialogContent>
+        )}
+      </Dialog>
 
       <ConfirmDialog
         open={removing !== null}

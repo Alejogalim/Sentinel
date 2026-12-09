@@ -99,7 +99,7 @@ func itoaTest(n int) string {
 	return string(b)
 }
 
-func TestMCPToolsAreTheFourReadTools(t *testing.T) {
+func TestMCPToolsAreTheReadTools(t *testing.T) {
 	_, srv, _ := newMCPFixture(t)
 	var out strings.Builder
 	line := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
@@ -119,7 +119,7 @@ func TestMCPToolsAreTheFourReadTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(out.String()), &resp); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"status", "scan", "list_findings", "get_fix_plan"}
+	want := []string{"status", "scan", "list_findings", "get_fix_plan", "maze_status"}
 	if len(resp.Result.Tools) != len(want) {
 		t.Fatalf("got %d tools, want %d", len(resp.Result.Tools), len(want))
 	}

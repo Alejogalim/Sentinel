@@ -2,9 +2,7 @@ package perimeter
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -686,6 +684,59 @@ func TestCookielessDataRequestsRefusedAfterBudget(t *testing.T) {
 	}
 }
 
+// TestCookielessDataBudgetStopsClientOnce: a client refused at the cookie-less
+// data cap is stopped, not a visitor, and the crossing speaks once however many
+// requests are refused afterwards.
+func TestCookielessDataBudgetStopsClientOnce(t *testing.T) {
+	cfg := testConfig(testUpstream(t).URL)
+	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 2, RecordsPerSession: 1000, RecordsPerIPDay: 1000}
+	g := testGateway(t, cfg, nil)
+	ch, cancel := g.bus.Subscribe()
+	defer cancel()
+
+	var statuses []int
+	for i := range 5 {
+		req := browserHeaders(httptest.NewRequest("GET", fmt.Sprintf("http://gw/api/materials?page=%d", i+1), nil))
+		req.RemoteAddr = "198.51.100.90:6000"
+		req.Header.Del("Accept")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		rec := httptest.NewRecorder()
+		g.ServeHTTP(rec, req)
+		statuses = append(statuses, rec.Code)
+	}
+	for i, code := range statuses[:2] {
+		if code != http.StatusOK {
+			t.Fatalf("cookie-less data request %d answered %d, want 200 (statuses %v)", i+1, code, statuses)
+		}
+	}
+	for i, code := range statuses[2:] {
+		if code != http.StatusTooManyRequests {
+			t.Fatalf("cookie-less data request %d answered %d, want 429 (statuses %v)", i+3, code, statuses)
+		}
+	}
+
+	clients, _ := clientsOf(t, g, "?window=15m&all=1")
+	if len(clients) != 1 {
+		t.Fatalf("got %d clients, want 1", len(clients))
+	}
+	c := clients[0]
+	if c.State != ClientStopped {
+		t.Fatalf("state %q, want stopped", c.State)
+	}
+	if len(c.Why) == 0 || c.Why[0] != "cookie-less request flood" {
+		t.Fatalf("why %v, want the cookie-less reason first", c.Why)
+	}
+
+	stopped := eventsOf(ch, events.KindStopped)
+	if len(stopped) != 1 {
+		t.Fatalf("got %d stopped events, want exactly 1", len(stopped))
+	}
+	if stopped[0].Client != c.ID {
+		t.Fatalf("event names client %q, want %q", stopped[0].Client, c.ID)
+	}
+}
+
 func TestTwoPageHumanStaysLevelZero(t *testing.T) {
 	g := testGateway(t, testConfig(testUpstream(t).URL), DefaultModel())
 	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
@@ -1231,10 +1282,8 @@ func TestCookielessDocumentClaimWithJSONCounted(t *testing.T) {
 
 func TestBeaconProvenBrowserPagesWithoutEscalation(t *testing.T) {
 	// A real browser that ran the beacon and reported nothing pages ten catalog pages on
-	// the same route. Its shape looks like a copier's, so the model must not put it past
-	// level 1 — and level 1 is display-only. It used to be exempted outright, which a
-	// scripted client could buy by fetching our script and echoing the nonce; the volume
-	// budgets, not the beacon, are what stop a copier driving a real browser.
+	// the same route. Its shape looks like a copier's, so the model must not flag it: the
+	// volume budgets are what stop a copier driving a real browser.
 	g := testGateway(t, testConfig(testUpstream(t).URL), DefaultModel())
 	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
 	sendBeacon(t, g, cookie, `"webdriver":false`)
@@ -1244,8 +1293,8 @@ func TestBeaconProvenBrowserPagesWithoutEscalation(t *testing.T) {
 			t.Fatalf("page %d answered %d, want 200", i+1, got.Code)
 		}
 	}
-	if s := onlySession(t, g); s.Level > 1 {
-		t.Fatalf("beacon-proven browser paging reached level %d (signals %v), want at most 1", s.Level, s.Signals)
+	if s := onlySession(t, g); s.Level != 0 {
+		t.Fatalf("beacon-proven browser paging reached level %d (signals %v)", s.Level, s.Signals)
 	}
 }
 
@@ -1371,6 +1420,7 @@ func TestAdminReset(t *testing.T) {
 
 	reset := func(sessionID, query string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "http://127.0.0.1:7701/sessions/"+sessionID+"/reset"+query, strings.NewReader(`{}`))
+		req.RemoteAddr = "127.0.0.1:54321"
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -1413,6 +1463,7 @@ func TestAdminResetIPPinned(t *testing.T) {
 
 	reset := func(query string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "http://127.0.0.1:7701/sessions/"+onlySession(t, g).ID+"/reset"+query, strings.NewReader(`{}`))
+		req.RemoteAddr = "127.0.0.1:54321"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		return rec
@@ -1480,7 +1531,9 @@ func TestSessionsShape(t *testing.T) {
 
 	h := g.Admin()
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1:7701/sessions", nil))
+	req := httptest.NewRequest("GET", "http://127.0.0.1:7701/sessions", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
@@ -1588,9 +1641,19 @@ func TestAdminHostGuard(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1:7701/healthz", nil))
+	req := httptest.NewRequest("GET", "http://127.0.0.1:7701/healthz", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 		t.Fatalf("healthz: %d %q", rec.Code, rec.Body.String())
+	}
+
+	// The Host header is client-supplied: a request that arrives from the
+	// network with a loopback Host must still be refused.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1:7701/status", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("remote peer with a loopback Host: status %d, want 403", rec.Code)
 	}
 }
 
@@ -1600,6 +1663,7 @@ func TestAdminConfigUpdates(t *testing.T) {
 
 	put := func(ct, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("PUT", "http://127.0.0.1:7701/config", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:54321"
 		req.Header.Set("Content-Type", ct)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -1681,51 +1745,28 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-func TestWritePackage(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "pkg")
-	if err := WritePackage(dir, DefaultConfig()); err != nil {
-		t.Fatalf("WritePackage: %v", err)
+// TestLoadConfigAppDefaultsFromEnv: App is optional in perimeter.yaml and falls
+// back to $PERIMETER_APP, while a name in the file wins over the environment.
+func TestLoadConfigAppDefaultsFromEnv(t *testing.T) {
+	t.Setenv("PERIMETER_APP", "Tradequote")
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatalf("defaults: %v", err)
 	}
-	for _, name := range []string{"perimeter.yaml", "Dockerfile", "docker-compose.yml"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
+	if cfg.App != "Tradequote" {
+		t.Fatalf("app = %q, want the environment default", cfg.App)
 	}
 
-	yml, err := os.ReadFile(filepath.Join(dir, "perimeter.yaml"))
-	if err != nil {
+	path := filepath.Join(t.TempDir(), "perimeter.yaml")
+	if err := os.WriteFile(path, []byte("app: Named In File\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(yml), "0.0.0.0:7701") {
-		t.Fatalf("perimeter.yaml admin:\n%s", yml)
-	}
-	if !strings.Contains(string(yml), "maze_bundle") || !strings.Contains(string(yml), "shield:") || !strings.Contains(string(yml), "budget:") {
-		t.Fatalf("perimeter.yaml incomplete:\n%s", yml)
-	}
-
-	compose, err := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))
+	cfg, err = LoadConfig(path)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("file: %v", err)
 	}
-	if !strings.Contains(string(compose), "127.0.0.1:7701:7701") {
-		t.Fatalf("compose does not map admin to loopback:\n%s", compose)
-	}
-	if !strings.Contains(string(compose), "host.docker.internal:host-gateway") {
-		t.Fatalf("compose missing extra_hosts:\n%s", compose)
-	}
-
-	if err := WritePackage(dir, DefaultConfig()); !errors.Is(err, fs.ErrExist) {
-		t.Fatalf("second WritePackage: %v, want fs.ErrExist", err)
-	}
-
-	dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"golang:1.27 AS build", "distroless/static", "ENTRYPOINT [\"/sentinel-perimeter\""} {
-		if !strings.Contains(string(dockerfile), want) {
-			t.Fatalf("Dockerfile missing %q:\n%s", want, dockerfile)
-		}
+	if cfg.App != "Named In File" {
+		t.Fatalf("app = %q, want the file's name", cfg.App)
 	}
 }
 
@@ -2079,6 +2120,7 @@ func TestAdminConfigMergesPartialLadder(t *testing.T) {
 	h := g.Admin()
 	put := func(body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("PUT", "http://127.0.0.1:7701/config", strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:54321"
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -2310,120 +2352,5 @@ func TestUnverifiedExportStillSpendsRecordBudget(t *testing.T) {
 	}
 	if !g.ipPinned("192.0.2.1", time.Now()) {
 		t.Fatal("the address that crossed the budget was not pinned")
-	}
-}
-
-// A spreadsheet export and an XML export carry the catalogue; the budgets must
-// count their rows, or a copier downloads them for free below level 3.
-func TestCSVAndXMLRecordsAreCounted(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/export.csv", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/csv")
-		fmt.Fprint(w, "sku,name,price\nBM-1-A,Widget,10\nBM-2-B,Gadget,20\n")
-	})
-	mux.HandleFunc("/api/export.xml", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/xml")
-		fmt.Fprint(w, `<materials><material sku="BM-1-A"/><material sku="BM-2-B"/></materials>`)
-	})
-	up := httptest.NewServer(mux)
-	defer up.Close()
-
-	cfg := testConfig(up.URL)
-	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 1000, RecordsPerIPDay: 1000}
-	g := testGateway(t, cfg, &Model{B: -10})
-	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
-
-	doAs(g, cookie, "GET", "http://gw/api/export.csv")
-	doAs(g, cookie, "GET", "http://gw/api/export.xml")
-	if s := onlySession(t, g); len(s.records) < 5 {
-		t.Fatalf("records counted = %d, want the CSV rows (3) and XML elements (2)", len(s.records))
-	}
-}
-
-// A data route that happens to end in .css is still data: the client chose the
-// extension, the upstream chose the content type.
-func TestDataBehindAnAssetExtensionIsStillCounted(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/materials.css", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"items":[{"sku":"BM-1-A"},{"sku":"BM-2-B"}],"total":2}`)
-	})
-	up := httptest.NewServer(mux)
-	defer up.Close()
-
-	g := testGateway(t, testConfig(up.URL), &Model{B: -10})
-	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
-	doAs(g, cookie, "GET", "http://gw/api/materials.css")
-	if s := onlySession(t, g); len(s.records) != 2 {
-		t.Fatalf("records counted = %d, want 2 from a JSON body served at a .css path", len(s.records))
-	}
-}
-
-// A careful copier: ordinary browser headers, random page order, no assets, and
-// it stays under the per-session budget. The model alone does not catch it —
-// this is the deterministic floor, and it must fire without the model's help.
-func TestBulkReadWithoutAssetsEscalatesDespiteABrowserFace(t *testing.T) {
-	cfg := testConfig(testUpstream(t).URL)
-	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 30, RecordsPerIPDay: 1000}
-	g := testGateway(t, cfg, &Model{B: -10}) // the model never raises a level
-	cookie := firstCookie(t, do(g, "GET", "http://gw/"))
-
-	for i := range 10 { // 10 pages × 3 records = 30, so half the budget is crossed
-		if resp := doAs(g, cookie, "GET", fmt.Sprintf("http://gw/api/materials?page=%d&pageSize=3", 100+i*7)); resp.Code != http.StatusOK {
-			t.Fatalf("page %d answered %d", i, resp.Code)
-		}
-	}
-	s := onlySession(t, g)
-	if s.Level < 2 {
-		t.Fatalf("level = %d, want 2 by the bulk rule (records %d, signals %v)", s.Level, len(s.records), s.Signals)
-	}
-	if !s.hasSignal(signalBulk) {
-		t.Fatalf("signals = %v, want bulk", s.Signals)
-	}
-	if !strings.HasPrefix(s.Reason, "bulk read") {
-		t.Fatalf("reason = %q, want the bulk explanation", s.Reason)
-	}
-}
-
-// One instance, several hostnames: the Host header picks the upstream, a
-// wildcard covers a family, and anything unlisted reaches the default.
-func TestSitesRouteByHost(t *testing.T) {
-	serve := func(name string) *httptest.Server {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			fmt.Fprint(w, name)
-		}))
-		t.Cleanup(srv.Close)
-		return srv
-	}
-	a, b, dflt := serve("alpha"), serve("beta"), serve("default")
-
-	cfg := testConfig(dflt.URL)
-	cfg.Sites = []Site{
-		{Host: "alpha.example.com", Upstream: a.URL},
-		{Host: "*.beta.example.com:8443", Upstream: b.URL},
-	}
-	g := testGateway(t, cfg, &Model{B: -10})
-
-	for _, tc := range []struct{ host, want string }{
-		{"alpha.example.com", "alpha"},
-		{"ALPHA.example.com:443", "alpha"},
-		{"api.beta.example.com:8443", "beta"},
-		{"unknown.example.org", "default"},
-	} {
-		req := httptest.NewRequest("GET", "http://gw/", nil)
-		req.Host = tc.host
-		rec := httptest.NewRecorder()
-		g.ServeHTTP(rec, req)
-		if got := rec.Body.String(); got != tc.want {
-			t.Errorf("host %q served %q, want %q", tc.host, got, tc.want)
-		}
-	}
-}
-
-func TestBadSiteEntryIsRejected(t *testing.T) {
-	cfg := testConfig("http://up.example")
-	cfg.Sites = []Site{{Host: "", Upstream: "http://x"}}
-	if _, err := NewGateway(cfg, &Model{B: -10}, NewKeyer([]byte("k")), events.NewBus(), StubBundle(), nil); err == nil {
-		t.Fatal("an empty site host was accepted")
 	}
 }

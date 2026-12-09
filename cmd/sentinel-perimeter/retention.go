@@ -115,6 +115,44 @@ func loadReputation(gw *perimeter.Gateway, st *store.Store, cfg perimeter.Config
 		rep.Len(), age, decay)
 }
 
+// LoadState returns the gateway state the store kept, converted to the records
+// perimeter.RestoreState installs. It is the "load on start" half of the durable
+// copy: the gateway installs its sink once at startup, and SetSink calls this so
+// a restart resumes with the levels, record counts and pins it left at.
+func (s storeSink) LoadState(since time.Time) ([]perimeter.StateRecord, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	state, err := s.st.LoadPerimeterState(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]perimeter.StateRecord, 0, len(state.Sessions)+len(state.Clients)+len(state.Addresses))
+	for _, r := range state.Sessions {
+		out = append(out, perimeter.StateRecord{
+			Kind: perimeter.StateSession, ID: r.Session, Client: r.Client, IPHash: r.IPHash, UA: r.UA,
+			Level: r.Level, Hard: r.Hard, Records: r.Records,
+			PinUntil: r.PinUntil, AllowedUntil: r.AllowedUntil,
+			FirstSeen: r.FirstSeen, LastSeen: r.LastSeen,
+		})
+	}
+	for _, r := range state.Clients {
+		out = append(out, perimeter.StateRecord{
+			Kind: perimeter.StateClient, ID: r.Client, Client: r.Client, IPHash: r.IPHash, UA: r.UA,
+			Level: r.Level, Hard: r.Hard, Records: r.Records, Stopped: r.Stopped,
+			MarksServed: r.Marks, Attacks: r.Attacks, Sessions: r.Sessions, Signals: r.Signals,
+			AllowedUntil: r.AllowedUntil, FirstSeen: r.FirstSeen, LastSeen: r.LastSeen,
+		})
+	}
+	for _, r := range state.Addresses {
+		out = append(out, perimeter.StateRecord{
+			Kind: perimeter.StateAddress, ID: r.IPHash, IPHash: r.IPHash, Records: r.Records,
+			RecordsSince: r.RecordsSince, PinUntil: r.PinUntil, AllowedUntil: r.AllowedUntil,
+			LastSeen: r.LastSeen,
+		})
+	}
+	return out, nil
+}
+
 // sweepRetention removes raw addresses older than the retention window, once at
 // startup and then every six hours. Nothing else is deleted: the session rows
 // keep their level and their keyed hash, so recognition is unaffected.

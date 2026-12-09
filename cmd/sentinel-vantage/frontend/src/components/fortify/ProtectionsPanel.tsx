@@ -3,22 +3,22 @@ import { ChevronDown } from 'lucide-react'
 import {
   api,
   CoreError,
-  type AgentsResponse,
   type FortifyApplyResult,
   type FortifyPlan,
   type FortifyProfile,
   type FortifySettings,
   type MazeProblem,
+  type PerimeterOverview,
   type ProtectionItem,
   type ProtectionStatus,
   type TrapPublish,
 } from '../../lib/api'
 import { cn } from '../../lib/utils'
-import type { AgentChoice } from '../dragnet/NextStep'
-import { AgentLaunchButton } from '../AgentLaunchButton'
+import { AgentLaunch } from '../agent/AgentLaunch'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { ProtectionPreviewDialog } from './ProtectionPreviewDialog'
+import { navigateTo } from '../perimeter/nav'
 
 const inputClass =
   'h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
@@ -113,9 +113,6 @@ export function ProtectionsPanel({
   appId,
   hasFolder,
   enabled,
-  choice,
-  agents,
-  onChoice,
   onToast,
 }: {
   appId: number
@@ -123,9 +120,6 @@ export function ProtectionsPanel({
   hasFolder: boolean
   /** False while the core is offline: nothing is read. */
   enabled: boolean
-  agents: AgentsResponse | null
-  choice: AgentChoice | null
-  onChoice: (c: AgentChoice) => void
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
   const headingId = useId()
@@ -154,8 +148,8 @@ export function ProtectionsPanel({
   const [form, setForm] = useState({ canonicalUrl: '', contact: '', license: '' })
   const [saving, setSaving] = useState(false)
   const seeded = useRef(false)
-
-  const launching = useRef(false)
+  /** The gateway in front of this app, or null when the core has no Perimeter routes. */
+  const [perimeter, setPerimeter] = useState<PerimeterOverview | null>(null)
 
   const seq = useRef(0)
 
@@ -196,6 +190,25 @@ export function ProtectionsPanel({
       seq.current++
     }
   }, [enabled, load])
+
+  useEffect(() => {
+    if (!enabled) {
+      setPerimeter(null)
+      return
+    }
+    let alive = true
+    api
+      .perimeterOverview(appId)
+      .then((next) => {
+        if (alive) setPerimeter(next)
+      })
+      .catch(() => {
+        if (alive) setPerimeter(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [appId, enabled])
 
   const items = plan?.items ?? []
   const trap = plan?.trap ?? null
@@ -309,28 +322,6 @@ export function ProtectionsPanel({
     if (s) setForm({ canonicalUrl: s.canonicalUrl ?? '', contact: s.contact ?? '', license: s.license ?? '' })
     setResult('Settings saved. Rebuild the honest files to use them.')
     await load()
-  }
-
-  async function launchAgent(c: AgentChoice) {
-    const ids = handoff.map((i) => i.id)
-    if (ids.length === 0 || launching.current) return
-    launching.current = true
-    setActionProblem(null)
-    setResult(null)
-    try {
-      const res = await api.agentLaunchProtections(appId, ids, c.agent, c.model)
-      if (!res.launched) {
-        setActionProblem('No terminal opened. Install a terminal the app can use, then try again.')
-        return
-      }
-      onChoice(c)
-      onToast(`Opened a terminal in ${res.dir || 'the app folder'}`)
-      setResult(`Handed ${ids.length} ${ids.length === 1 ? 'protection' : 'protections'} to your agent.`)
-    } catch (e) {
-      setActionProblem(problemOf(e))
-    } finally {
-      launching.current = false
-    }
   }
 
   function openPreview(item: ProtectionItem) {
@@ -450,6 +441,8 @@ export function ProtectionsPanel({
             })}
           </ul>
 
+          <PerimeterCard appId={appId} overview={perimeter} onOpen={() => navigateTo('live', 'perimeter')} />
+
           {!hasFolder && (
             <p className="mt-3 text-[12px] text-ash">
               Add the source folder to this app to apply anything here. A live address only shows what is there now.
@@ -491,13 +484,20 @@ export function ProtectionsPanel({
                     ? 'Applying…'
                     : `Apply selected${applicable.length > 0 ? ` (${applicable.length})` : ''}`}
                 </Button>
-                <AgentLaunchButton
-                  agents={agents}
-                  choice={choice}
+                <AgentLaunch
+                  appId={appId}
+                  items={handoff.map((i) => i.id)}
+                  label="Hand to agent"
                   disabled={handoff.length === 0}
-                  onChoice={onChoice}
-                  onLaunch={(c) => void launchAgent(c)}
-                  pickerLabel="Change the agent and model for protections"
+                  onLaunched={(res) => {
+                    setActionProblem(null)
+                    onToast(`Opened a terminal in ${res.dir || 'the app folder'}`)
+                    setResult(
+                      `Handed ${handoff.length} ${
+                        handoff.length === 1 ? 'protection' : 'protections'
+                      } to your agent.`,
+                    )
+                  }}
                 />
               </div>
             </div>
@@ -545,6 +545,76 @@ export function ProtectionsPanel({
         onApplied={(res) => void afterWrite(res)}
       />
     </section>
+  )
+}
+
+/** The fourth protection: the one that needs a server, offered last so files come first. */
+function PerimeterCard({
+  appId,
+  overview,
+  onOpen,
+}: {
+  appId: number
+  overview: PerimeterOverview | null
+  onOpen: () => void
+}) {
+  if (overview === null) return null
+
+  if (!overview.hasServer) {
+    return (
+      <div className="mt-4 border-t border-seam/60 pt-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-[13px] text-ivory">Put Perimeter in front</h3>
+          <Badge tone="ash" className="px-1.5 py-0.5 text-[10px]">
+            no server
+          </Badge>
+        </div>
+        <p className="mt-1 text-[12px] leading-[1.55] text-ash">
+          This app has no server URL, so there is no traffic to protect. The files, decoys and
+          canaries above are what is left.
+        </p>
+      </div>
+    )
+  }
+
+  const test = overview.lastSelftest?.result
+  const bypass = Boolean(test?.bypass) || overview.needsYou.some((n) => n.kind === 'bypass')
+  const done = overview.connected && test?.pass === true && !bypass
+  const offerAgent = !done && !bypass
+  const tone = done ? 'verdigris' : bypass ? 'ember' : overview.connected ? 'gold' : 'ash'
+  const label = done ? 'Done' : bypass ? 'Bypass found' : overview.connected ? 'Connected' : 'Not set up'
+  const detail = done
+    ? `Connected to ${overview.target?.publicUrl || overview.status?.publicUrl || 'the gateway'}; the last self-test went through it.`
+    : bypass
+      ? 'The last self-test reached the app around the gateway. Close that route before relying on Perimeter.'
+      : overview.connected
+        ? `Connected to ${overview.target?.publicUrl || overview.status?.publicUrl || 'the gateway'}. Run the self-test in Perimeter to prove every request goes through it.`
+        : 'If this app has a server, a gateway in front stops whoever takes its data in bulk.'
+
+  return (
+    <div className="mt-4 border-t border-seam/60 pt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-[13px] text-ivory">Put Perimeter in front</h3>
+        <Badge tone={tone} className="px-1.5 py-0.5 text-[10px]">
+          {label}
+        </Badge>
+      </div>
+      <p className="mt-1 text-[12px] leading-[1.55] text-ash">{detail}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {offerAgent && (
+          <AgentLaunch
+            appId={appId}
+            items={['P-perimeter']}
+            label="Put it in front with my agent"
+            size="sm"
+            align="start"
+          />
+        )}
+        <Button type="button" variant="ghost" size="sm" onClick={onOpen}>
+          Open Perimeter
+        </Button>
+      </div>
+    </div>
   )
 }
 

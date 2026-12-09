@@ -168,8 +168,9 @@ func TestFortifyPlanNeedsAnApp(t *testing.T) {
 }
 
 // TestFortifySettingsSaveAndValidate walks the settings form: a good save is
-// echoed back as the plan, and each bad value is refused with a 400 before it can
-// reach a plain-ASCII file.
+// echoed back as the plan, and each bad value is refused before it can reach a
+// plain-ASCII file. A value that still has a non-ASCII character is a 422 (the
+// request was understood; the value needs replacing), anything else a 400.
 func TestFortifySettingsSaveAndValidate(t *testing.T) {
 	srv, st := newCore(t)
 	app := fortifyApp(t, st, "Fortify Settings", fortifyVite(t))
@@ -194,18 +195,19 @@ func TestFortifySettingsSaveAndValidate(t *testing.T) {
 	cases := []struct {
 		name string
 		body map[string]any
+		want int
 	}{
-		{"contact with a newline", map[string]any{"appId": app.ID, "contact": "owner@example.com\nDisallow: /"}},
-		{"contact outside ASCII", map[string]any{"appId": app.ID, "contact": "propriétaire@example.com"}},
-		{"contact too long", map[string]any{"appId": app.ID, "contact": strings.Repeat("a", 121)}},
-		{"canonical not http", map[string]any{"appId": app.ID, "canonicalUrl": "ftp://example.com/"}},
-		{"canonical too long", map[string]any{"appId": app.ID, "canonicalUrl": "https://example.com/" + strings.Repeat("a", 200)}},
-		{"licence outside ASCII", map[string]any{"appId": app.ID, "license": "Tous droits réservés."}},
-		{"licence too long", map[string]any{"appId": app.ID, "license": strings.Repeat("a", 201)}},
+		{"contact with a newline", map[string]any{"appId": app.ID, "contact": "owner@example.com\nDisallow: /"}, http.StatusBadRequest},
+		{"contact outside ASCII", map[string]any{"appId": app.ID, "contact": "propriétaire@example.com"}, http.StatusUnprocessableEntity},
+		{"contact too long", map[string]any{"appId": app.ID, "contact": strings.Repeat("a", 121)}, http.StatusBadRequest},
+		{"canonical not http", map[string]any{"appId": app.ID, "canonicalUrl": "ftp://example.com/"}, http.StatusBadRequest},
+		{"canonical too long", map[string]any{"appId": app.ID, "canonicalUrl": "https://example.com/" + strings.Repeat("a", 200)}, http.StatusBadRequest},
+		{"licence outside ASCII", map[string]any{"appId": app.ID, "license": "Tous droits réservés."}, http.StatusUnprocessableEntity},
+		{"licence too long", map[string]any{"appId": app.ID, "license": strings.Repeat("a", 201)}, http.StatusBadRequest},
 	}
 	for _, c := range cases {
-		if res, body := call(t, srv, http.MethodPut, "/api/fortify/settings", c.body); res.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s: %d %s, want 400", c.name, res.StatusCode, body)
+		if res, body := call(t, srv, http.MethodPut, "/api/fortify/settings", c.body); res.StatusCode != c.want {
+			t.Errorf("%s: %d %s, want %d", c.name, res.StatusCode, body, c.want)
 		}
 	}
 
@@ -961,8 +963,8 @@ func TestAgentLaunchTCanariesCarriesTheMarks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, body := call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "protectionIds": []string{"T-canaries"}, "agent": "claude", "dryRun": true,
+	res, body := call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"T-canaries"}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("launch with T-canaries: %d %s", res.StatusCode, body)
@@ -993,8 +995,8 @@ func TestAgentLaunchTCanariesCarriesTheMarks(t *testing.T) {
 
 	// A scope without T-canaries says nothing about the marks: they travel only
 	// where they were asked for.
-	res, body = call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "protectionIds": []string{"M-honest"}, "agent": "claude", "dryRun": true,
+	res, body = call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"M-honest"}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("launch with M-honest: %d %s", res.StatusCode, body)
@@ -1025,8 +1027,8 @@ func TestAgentLaunchProtectionsDryRun(t *testing.T) {
 	root := fortifyGoServer(t)
 	app := fortifyApp(t, st, "Fortify Agent", root)
 
-	res, body := call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "protectionIds": []string{"M-trap"}, "agent": "claude", "dryRun": true,
+	res, body := call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"M-trap"}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("launch with protectionIds: %d %s", res.StatusCode, body)
@@ -1057,27 +1059,35 @@ func TestAgentLaunchProtectionsDryRun(t *testing.T) {
 		t.Error("the prompt carries the whole middleware specification for a stack Sentinel can generate")
 	}
 
-	// Two scopes at once is refused: the scopes are exclusive.
-	res, _ = call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "protectionIds": []string{"M-trap"}, "all": true, "agent": "claude", "dryRun": true,
+	// Items and analyze together is still one choice: 400.
+	res, _ = call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"M-trap"}, "analyze": true, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusBadRequest {
-		t.Errorf("two scopes = %d, want 400", res.StatusCode)
+		t.Errorf("items plus analyze = %d, want 400", res.StatusCode)
 	}
-	// An id that is not in the plan is a 404, not a prompt about something else.
-	res, _ = call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "protectionIds": []string{"M-nope"}, "agent": "claude", "dryRun": true,
+	// An id with a known prefix that is not in its plan is a 404, not a prompt
+	// about something else.
+	res, _ = call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"D-000000000000"}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusNotFound {
-		t.Errorf("unknown protection id = %d, want 404", res.StatusCode)
+		t.Errorf("id not in the app's report = %d, want 404", res.StatusCode)
+	}
+	// An id no section claims is a 400 and names itself.
+	res, _ = call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"M-nope"}, "agent": "claude", "dryRun": true,
+	})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown item id = %d, want 400", res.StatusCode)
 	}
 	// So is a finding about a URL app with no folder: protections need source.
 	urlApp, err := st.CreateApp(context.Background(), store.App{Name: "Fortify No Source", Kind: "web", URL: "http://127.0.0.1:5997"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, _ = call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": urlApp.ID, "protectionIds": []string{"M-honest"}, "agent": "claude", "dryRun": true,
+	res, _ = call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": urlApp.ID, "items": []string{"M-honest"}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusConflict {
 		t.Errorf("launch without a folder = %d, want 409", res.StatusCode)
@@ -1111,8 +1121,8 @@ func TestAgentLaunchProtectionPromptCarriesTheTrapSpec(t *testing.T) {
 	}
 	app := fortifyApp(t, st, "Fortify Spec", root)
 
-	res, body := call(t, srv, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "protectionIds": []string{"M-trap"}, "agent": "claude", "dryRun": true,
+	res, body := call(t, srv, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "items": []string{"M-trap"}, "agent": "claude", "dryRun": true,
 	})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("launch: %d %s", res.StatusCode, body)

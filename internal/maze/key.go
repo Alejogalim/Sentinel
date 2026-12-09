@@ -30,13 +30,13 @@ func KeyPath() string {
 
 // LoadOrCreateKey reads the signing key, generating one on first use.
 func LoadOrCreateKey() (ed25519.PrivateKey, error) {
-	path := KeyPath()
-	if body, err := os.ReadFile(path); err == nil {
-		return parseKey(body)
+	if key, err := LoadKey(); err == nil {
+		return key, nil
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
 
+	path := KeyPath()
 	_, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		return nil, err
@@ -56,6 +56,17 @@ func LoadOrCreateKey() (ed25519.PrivateKey, error) {
 	}
 	_ = os.Chmod(path, 0o600)
 	return priv, nil
+}
+
+// LoadKey reads the signing key without creating one. A read path (a status
+// screen, a verifier) must not put a private key in the user's home just because
+// it was asked what is published.
+func LoadKey() (ed25519.PrivateKey, error) {
+	body, err := os.ReadFile(KeyPath())
+	if err != nil {
+		return nil, err
+	}
+	return parseKey(body)
 }
 
 func parseKey(body []byte) (ed25519.PrivateKey, error) {

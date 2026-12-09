@@ -154,7 +154,32 @@ func (e *mcpEnv) tools() []mcp.Tool {
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"maxItems":{"type":"integer","minimum":1,"maximum":25}}`, []string{"appId"}),
 			Call:        e.toolFixPlan,
 		},
+		{
+			Name:        "maze_status",
+			Description: "What Maze published for an app and what is happening now: whether Perimeter serves the same signed bundle, the honest files the protected public URL answers, whether the app's git-tracked files leak a trap route or a canary or hidden Unicode, and the real honest reads, traps served and flagged sessions from Perimeter. Read-only; the checks carry a self-test nonce so they never score as a copier or a reader.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
+			Call:        e.toolMazeStatus,
+		},
 	}
+}
+
+// toolMazeStatus calls the core's own status route, so the tool and the Maze
+// screen always answer from the same reads.
+func (e *mcpEnv) toolMazeStatus(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		AppID int64 `json:"appId"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if _, err := e.app(ctx, a.AppID); err != nil {
+		return nil, err
+	}
+	var out mazeStatus
+	if err := e.call(ctx, http.MethodGet, fmt.Sprintf("/api/maze/status?appId=%d", a.AppID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // setupTools are the tools added after the fix tools: registering an app, the
@@ -342,32 +367,34 @@ func (e *mcpEnv) toolMeasure(ctx context.Context, args json.RawMessage) (any, er
 	add("fixes.verified", counts[stateVerified], "", ledgerSrc, now)
 	add("fixes.needs_human", counts[stateNeedsHuman], "", ledgerSrc, now)
 
-	// Perimeter is one gateway for every app, so its counts are not per app.
-	var snap struct {
-		Absorbed      int     `json:"absorbed"`
-		Blocked       int     `json:"blocked"`
-		TarpitSeconds float64 `json:"tarpit_seconds"`
-		Sessions      []struct {
-			Level int `json:"level"`
-		} `json:"sessions"`
+	// Perimeter's counts belong to the gateway in front of this app, not to
+	// whichever one happens to answer on loopback: read the app's own target
+	// through the overview route, which probes its /status.
+	var overview struct {
+		Connected bool `json:"connected"`
+		Status    *struct {
+			Last15m struct {
+				Clients  int `json:"clients"`
+				Requests int `json:"requests"`
+				Records  int `json:"records"`
+				Stopped  int `json:"stopped"`
+				Marks    int `json:"marks"`
+				Attacks  int `json:"attacks"`
+			} `json:"last15m"`
+		} `json:"status"`
 	}
-	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err := perimeterGet(pctx, "/sessions", &snap); err != nil {
+	if err := e.call(ctx, http.MethodGet, fmt.Sprintf("/api/perimeter/overview?app=%d", app.ID), nil, &overview); err != nil {
+		missing = append(missing, "perimeter: "+err.Error())
+	} else if !overview.Connected || overview.Status == nil {
 		missing = append(missing, "perimeter: not running")
 	} else {
-		agents := 0
-		for _, s := range snap.Sessions {
-			if s.Level >= 1 {
-				agents++
-			}
-		}
-		const perimSrc = "perimeter admin /sessions (live, one gateway for all apps)"
-		add("perimeter.sessions_listed", len(snap.Sessions), "", perimSrc+", newest 100 at most", now)
-		add("perimeter.agent_sessions_listed", agents, "", perimSrc+", newest 100 at most", now)
-		add("perimeter.absorbed", snap.Absorbed, "", perimSrc, now)
-		add("perimeter.blocked", snap.Blocked, "", perimSrc, now)
-		add("perimeter.tarpit_seconds", snap.TarpitSeconds, "seconds", perimSrc, now)
+		const perimSrc = "perimeter /status (live, last 15m)"
+		add("perimeter.clients", overview.Status.Last15m.Clients, "", perimSrc, now)
+		add("perimeter.requests", overview.Status.Last15m.Requests, "", perimSrc, now)
+		add("perimeter.records", overview.Status.Last15m.Records, "", perimSrc, now)
+		add("perimeter.stopped", overview.Status.Last15m.Stopped, "", perimSrc, now)
+		add("perimeter.marks", overview.Status.Last15m.Marks, "", perimSrc, now)
+		add("perimeter.attacks", overview.Status.Last15m.Attacks, "", perimSrc, now)
 	}
 	return map[string]any{"numbers": nums, "missing": missing}, nil
 }

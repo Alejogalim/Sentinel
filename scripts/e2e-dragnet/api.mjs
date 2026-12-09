@@ -34,7 +34,9 @@ const countBy = (xs, key) => {
 }
 const scan = (appId) => api('POST', '/api/dragnet/scan', { appId, ai: false, consent: false })
 const report = (appId) => api('GET', `/api/dragnet/report?appId=${appId}`)
-const launch = (body) => api('POST', '/api/dragnet/agent/launch', body)
+const launch = (body) => api('POST', '/api/agent/launch', body)
+// A Dragnet finding's launcher item id: "D-" and its fingerprint.
+const item = (f) => (f?.fp ? `D-${f.fp}` : undefined)
 const rawPost = async (p, text) => {
   const res = await fetch(ctx.core + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text })
   return { status: res.status, text: await res.text() }
@@ -323,31 +325,38 @@ async function main() {
     })
 
     const cur = (await report(A.s)).json?.findings ?? []
-    const id0 = cur[0]?.id
-    const id1 = cur[1]?.id
+    const id0 = item(cur[0])
+    const id1 = item(cur[1])
+    const allIds = cur.map(item)
     await step('launch validation', async () => {
-      eq('launch with no scope -> 400', 400, (await launch({ appId: A.s, agent: 'claude', dryRun: true })).status)
-      eq('launch with two scopes -> 400', 400, (await launch({ appId: A.s, agent: 'claude', findingId: id0, all: true, dryRun: true })).status)
-      eq('launch with an unknown agent -> 400', 400, (await launch({ appId: A.s, agent: 'cursor', all: true, dryRun: true })).status)
-      eq('launch with a model that is not a name -> 400', 400, (await launch({ appId: A.s, agent: 'claude', model: '-rm -rf', all: true, dryRun: true })).status)
-      eq('launch for an unknown app -> 404', 404, (await launch({ appId: 999999, agent: 'claude', all: true, dryRun: true })).status)
-      eq('launch for a URL-only app (no folder) -> 409', 409, (await launch({ appId: A.leaky, agent: 'claude', all: true, dryRun: true })).status)
-      eq('launch on a folder with no findings -> 409', 409, (await launch({ appId: A.empty, agent: 'claude', all: true, dryRun: true })).status)
-      eq('launch with an unknown finding id -> 404', 404, (await launch({ appId: A.s, agent: 'claude', findingId: 'F-nope', dryRun: true })).status)
-      eq('launch with an unknown id in findingIds -> 404', 404, (await launch({ appId: A.s, agent: 'claude', findingIds: [id0, 'F-nope'], dryRun: true })).status)
+      check('every finding carries a fingerprint for its item id', cur.length > 0 && allIds.every(Boolean), snip(JSON.stringify(cur[0])))
+      eq('launch with no items -> 400', 400, (await launch({ appId: A.s, agent: 'claude', dryRun: true })).status)
+      eq('launch with items and analyze -> 400', 400, (await launch({ appId: A.s, agent: 'claude', items: [id0], analyze: true, dryRun: true })).status)
+      eq('launch with an unknown agent -> 400', 400, (await launch({ appId: A.s, agent: 'cursor', items: allIds, dryRun: true })).status)
+      eq('launch with a model that is not a name -> 400', 400, (await launch({ appId: A.s, agent: 'claude', model: '-rm -rf', items: allIds, dryRun: true })).status)
+      eq('launch with an id of no known section -> 400', 400, (await launch({ appId: A.s, agent: 'claude', items: ['F-nope'], dryRun: true })).status)
+      eq('launch for an unknown app -> 404', 404, (await launch({ appId: 999999, agent: 'claude', items: allIds, dryRun: true })).status)
+      eq('launch for a URL-only app (no folder) -> 409', 409, (await launch({ appId: A.leaky, agent: 'claude', items: allIds, dryRun: true })).status)
+      eq('launch on a folder with no findings -> 404', 404, (await launch({ appId: A.empty, agent: 'claude', items: [id0], dryRun: true })).status)
+      eq('launch with an unknown finding id -> 404', 404, (await launch({ appId: A.s, agent: 'claude', items: ['D-nope'], dryRun: true })).status)
+      eq('launch with an unknown id among known ones -> 404', 404, (await launch({ appId: A.s, agent: 'claude', items: [id0, 'D-nope'], dryRun: true })).status)
+      const pendingEmpty = (await api('GET', `/api/agent/pending?appId=${A.empty}`)).json?.items ?? []
+      check('pending on a folder with no findings lists no Dragnet items', pendingEmpty.every((x) => x.section !== 'dragnet'), snip(JSON.stringify(pendingEmpty)))
+      const pending = (await api('GET', `/api/agent/pending?appId=${A.s}`)).json?.items ?? []
+      eq('pending lists every open finding as a Dragnet item', [...allIds].sort(), pending.filter((x) => x.section === 'dragnet').map((x) => x.id).sort())
     })
 
     await step('launch dry runs', async () => {
-      const one = await launch({ appId: A.s, agent: 'claude', model: 'haiku', findingId: id0, dryRun: true })
+      const one = await launch({ appId: A.s, agent: 'claude', model: 'haiku', items: [id0], dryRun: true })
       eq('dry run one finding -> 200', 200, one.status)
       check('dry run one finding: launched false, count 1', one.json?.launched === false && one.json?.count === 1, snip(one.text))
       check('dry run one finding: prompt is the single-finding brief', /^# Fix a Sentinel finding: /m.test(one.json?.prompt ?? ''), snip(one.json?.prompt))
       check('dry run prompt tells the agent to call verify_fix and dismiss_finding', (one.json?.prompt ?? '').includes('verify_fix') && (one.json?.prompt ?? '').includes('dismiss_finding'), 'prompt checked')
 
-      const two = await launch({ appId: A.s, agent: 'codex', findingIds: [id0, id1], dryRun: true })
+      const two = await launch({ appId: A.s, agent: 'codex', items: [id0, id1], dryRun: true })
       check('dry run two findings (codex): count 2 and batch prompt', two.status === 200 && two.json?.count === 2 && (two.json?.prompt ?? '').startsWith('# Fix 2 Sentinel findings'), snip(two.text))
 
-      const all = await launch({ appId: A.s, agent: 'opencode', all: true, dryRun: true })
+      const all = await launch({ appId: A.s, agent: 'opencode', items: allIds, dryRun: true })
       eq('dry run all (opencode): count equals open findings', cur.length, all.json?.count)
       check(`dry run all: batch prompt names ${cur.length} findings`, (all.json?.prompt ?? '').startsWith(`# Fix ${cur.length} Sentinel findings`), snip(all.json?.prompt))
 
@@ -355,7 +364,7 @@ async function main() {
     })
 
     await step('real hand-off to claude', async () => {
-      const real = await launch({ appId: A.s, agent: 'claude', model: 'haiku', findingId: id0 })
+      const real = await launch({ appId: A.s, agent: 'claude', model: 'haiku', items: [id0] })
       eq('launch claude on one finding -> 200', 200, real.status)
       check('launch answers launched:true, agent claude, model haiku, count 1', real.json?.launched === true && real.json?.agent === 'claude' && real.json?.model === 'haiku' && real.json?.count === 1, snip(real.text))
 
@@ -534,7 +543,7 @@ async function main() {
     eq('fortify plan for an unknown app -> 404', 404, (await api('GET', '/api/fortify/plan?appId=999999')).status)
 
     await step('fortify settings validation', async () => {
-      eq('settings with a non-ASCII contact -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, contact: 'caf\u00e9@example.com' })).status)
+      eq('settings with a non-ASCII contact -> 422', 422, (await api('PUT', '/api/fortify/settings', { appId: id, contact: 'caf\u00e9@example.com' })).status)
       eq('settings with a canonical URL that is not http(s) -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, canonicalUrl: 'not a url' })).status)
       eq('settings with a license over 200 bytes -> 400', 400, (await api('PUT', '/api/fortify/settings', { appId: id, license: 'x'.repeat(201) })).status)
       eq('settings for an unknown app -> 404', 404, (await api('PUT', '/api/fortify/settings', { appId: 999999, contact: 'ops@example.com' })).status)

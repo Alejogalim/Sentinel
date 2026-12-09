@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   api,
+  type PerimeterOverview,
   type PostureSnapshot,
   type PostureTimelineEntry,
 } from '../lib/api'
@@ -32,6 +33,7 @@ export function Posture({
   const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
   const [snap, setSnap] = useState<PostureSnapshot | null>(null)
   const [timeline, setTimeline] = useState<PostureTimelineEntry[]>([])
+  const [perimeter, setPerimeter] = useState<PerimeterOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
@@ -43,12 +45,15 @@ export function Posture({
     if (selected === null || status !== 'online') return
     setLoading(true)
     try {
-      const [s, t] = await Promise.all([
+      const [s, t, p] = await Promise.all([
         api.posture(selected),
         api.postureTimeline(selected, 12),
+        // A core without the Perimeter routes leaves the Defense card at "not measured".
+        api.perimeterOverview(selected).catch(() => null),
       ])
       setSnap(s)
       setTimeline(t)
+      setPerimeter(p)
       setError(null)
     } catch (e) {
       setSnap(null)
@@ -59,9 +64,12 @@ export function Posture({
     }
   }, [selected, status])
 
-  useEffect(() => {
-    void load()
-  }, [load])
+  const defenseLive =
+    perimeter?.connected && perimeter.status
+      ? `Last 15 min: ${perimeter.status.last15m.requests} requests · ${perimeter.status.last15m.records} records · ${perimeter.status.last15m.stopped} stopped · ${perimeter.status.last15m.marks} marks`
+      : perimeter
+        ? 'Perimeter is not connected for this app, so nothing is being measured live.'
+        : null
 
   if (apps.length === 0) {
     return (
@@ -116,7 +124,8 @@ export function Posture({
               label="Defense"
               value={snap.defense ?? null}
               what="What the app did about it: whether the gateway pushed back on traffic it judged."
-              missing="Nothing has defended yet: no gateway traffic, no canary found, no clone named."
+              missing="Not measured: no gateway traffic, no canary found in a copy, no clone named."
+              live={defenseLive}
               action={snap.defense === null ? { label: 'See Perimeter', go: 'perimeter' } : null}
               onGoTo={onGoTo}
             />
@@ -234,6 +243,7 @@ function ScoreCard({
   value,
   what,
   missing,
+  live,
   action,
   onGoTo,
 }: {
@@ -241,6 +251,8 @@ function ScoreCard({
   value: number | null
   what: string
   missing: string
+  /** A present-tense line from the live gateway, when there is one. */
+  live?: string | null
   action: { label: string; go: string } | null
   onGoTo: (id: string) => void
 }) {
@@ -271,6 +283,7 @@ function ScoreCard({
           <p className="mt-2 text-xs leading-snug text-ash">{what}</p>
         </>
       )}
+      {live && <p className="mt-2 text-[11px] leading-snug text-ash-dim">{live}</p>}
     </Card>
   )
 }

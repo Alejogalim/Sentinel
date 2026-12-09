@@ -129,6 +129,10 @@ type Options struct {
 	Canaries []string
 	// Ledger is the Perimeter watermark ledger (JSONL); "" decodes marks only.
 	Ledger string
+	// Ledgers are the other watermark ledgers to read with Ledger: the local
+	// gateway's plus the copy synced from each remote Perimeter target. A run
+	// that only read one file would miss the sessions another gateway served.
+	Ledgers []string
 	// Client, when set, runs stage 2. Model names what it is on the report.
 	Client ai.Client
 	Model  string
@@ -139,6 +143,23 @@ type Options struct {
 	// Chromium overrides the browser binary (tests, unusual installs).
 	Chromium string
 	Now      time.Time
+}
+
+// ledgerPaths is every watermark ledger a comparison reads, in order: Ledger
+// (kept for callers that pass one path), then Ledgers, without blanks or
+// duplicates.
+func (o Options) ledgerPaths() []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, p := range append([]string{o.Ledger}, o.Ledgers...) {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	return out
 }
 
 // ErrNoURL is the comparison's own refusal: the flow has to be walked on the
@@ -199,7 +220,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	// The suspect's folder is decoded before a browser starts: a mistyped root is
 	// the caller's error, and reporting it as "no mark found" would give a folder
 	// nobody read a clean bill of health.
-	folderEv, err := decodeSuspect(opts.Suspect.Root, nil, opts.Canaries, opts.Ledger)
+	folderEv, err := decodeSuspect(opts.Suspect.Root, nil, opts.Canaries, opts.ledgerPaths())
 	if err != nil {
 		return Report{}, fmt.Errorf("lineup: suspect folder: %w", err)
 	}
@@ -300,9 +321,9 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	// will not decode is skipped by the decoder rather than failing the run: only
 	// the folder's own read is an error, and that was answered before the browser
 	// started.
-	flowEv, _ := decodeSuspect("", suspect, opts.Canaries, opts.Ledger)
+	flowEv, _ := decodeSuspect("", suspect, opts.Canaries, opts.ledgerPaths())
 	rep.Tripwire = mergeEvidence(folderEv, flowEv)
-	rep.Tripwire.Ledger = ledgerExcerpt(opts.Ledger, rep.Tripwire.Sessions, rep.Tripwire.Candidates)
+	rep.Tripwire.Ledger = ledgerExcerpt(opts.ledgerPaths(), rep.Tripwire.Sessions, rep.Tripwire.Candidates)
 
 	if opts.Client != nil {
 		stage2, err := judge(ctx, opts.Client, opts.Model, flow, original, suspect)

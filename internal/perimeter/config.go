@@ -47,6 +47,52 @@ type Config struct {
 	// Reputation is how long a judged client is remembered, and how much silence
 	// forgives. Zero max age turns memory off and restores the old behaviour.
 	Reputation ReputationConfig `yaml:"reputation" json:"reputation"`
+
+	// App is the display name of the app this gateway fronts; default $PERIMETER_APP.
+	App string `yaml:"app" json:"app"`
+	// PublicURL is how visitors reach the gateway. It has no default: a gateway
+	// behind a tunnel or on a server does not know the address a visitor uses,
+	// and a made-up localhost would send the selftest to the wrong machine.
+	// `/status` reports it empty until the operator sets it.
+	PublicURL string `yaml:"public_url" json:"public_url"`
+	// AdminToken, when set, is required as "Authorization: Bearer <token>" on every
+	// admin route but /healthz, and non-loopback hosts are accepted. Empty keeps the
+	// admin API loopback-only and unauthenticated. Never returned by GET /config.
+	AdminToken string   `yaml:"admin_token" json:"-"`
+	AdminTLS   AdminTLS `yaml:"admin_tls" json:"admin_tls"`
+	// Routes sets a policy per path prefix (longest prefix wins); unmatched = browser.
+	Routes []Route `yaml:"routes" json:"routes"`
+	Alerts Alerts  `yaml:"alerts" json:"alerts"`
+	// DataDir, when set, holds the store (sentinel.db), the cookie secret (secret) and
+	// the watermark ledger (tripwire-ledger.jsonl). Explicit env vars still win.
+	DataDir string `yaml:"data_dir" json:"data_dir"`
+}
+
+// AdminTLS is the certificate pair the admin listener serves when both are set.
+type AdminTLS struct {
+	Cert string `yaml:"cert" json:"cert"`
+	Key  string `yaml:"key" json:"key"`
+}
+
+// Route modes.
+const (
+	RouteBrowser = "browser" // full model: headless/no-JS/beacon scoring, budgets, shield
+	RouteAPI     = "api"     // budgets, shield and record counting only
+)
+
+// Route is the policy for one path prefix.
+type Route struct {
+	Prefix string `yaml:"prefix" json:"prefix"`
+	Mode   string `yaml:"mode" json:"mode"` // RouteBrowser | RouteAPI
+}
+
+// Alerts configures the gateway's own webhook (it fires while the desktop is closed).
+type Alerts struct {
+	// WebhookURL is a credential-bearing endpoint, so JSON responses never carry
+	// it (GET /config and the PUT answer show WebhookSet instead).
+	WebhookURL         string `yaml:"webhook_url" json:"-"`
+	WebhookSet         bool   `yaml:"-" json:"webhookSet"`
+	MinIntervalMinutes int    `yaml:"min_interval_minutes" json:"min_interval_minutes"` // default 60
 }
 
 // Site is one hostname this instance protects.
@@ -148,11 +194,14 @@ func DefaultConfig() Config {
 
 		Retention:  Retention{Days: 30},
 		Reputation: ReputationConfig{MaxAgeHours: 168, DecayHours: 24},
+
+		Alerts: Alerts{MinIntervalMinutes: 60},
 	}
 }
 
-// LoadConfig reads path (YAML) over DefaultConfig; path "" → defaults. Env overrides afterwards: PERIMETER_LISTEN, PERIMETER_UPSTREAM, PERIMETER_ADMIN, PERIMETER_MAZE, PERIMETER_VOUCH_PUB, PERIMETER_TRIPWIRE_LEDGER.
-// Last, a leading "~/" in maze_bundle, vouch_pub and tripwire.ledger expands to the home directory.
+// LoadConfig reads path (YAML) over DefaultConfig, then <data_dir>/perimeter.overrides.yaml
+// over that when data_dir is set; path "" → defaults. Env overrides afterwards: PERIMETER_LISTEN, PERIMETER_UPSTREAM, PERIMETER_ADMIN, PERIMETER_MAZE, PERIMETER_VOUCH_PUB, PERIMETER_TRIPWIRE_LEDGER, PERIMETER_ADMIN_TOKEN, PERIMETER_PUBLIC_URL, PERIMETER_WEBHOOK_URL. App falls back to $PERIMETER_APP when the file does not name one.
+// Last, a leading "~/" in maze_bundle, vouch_pub, tripwire.ledger, admin_tls.cert, admin_tls.key and data_dir expands to the home directory, and a data_dir without a ledger path puts the ledger in that directory.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	if path != "" {
@@ -162,6 +211,22 @@ func LoadConfig(path string) (Config, error) {
 		}
 		if err := yaml.Unmarshal(b, &cfg); err != nil {
 			return cfg, fmt.Errorf("perimeter: config %s: %w", path, err)
+		}
+	}
+	// A packaged gateway's main config sits on a read-only mount, so PUT /config
+	// saves the mutable half (thresholds, ladder, budget, routes) beside the data
+	// volume and it is replayed over the file here. A deployment without a
+	// data_dir keeps saving to the -config file itself.
+	if cfg.DataDir != "" {
+		overrides := filepath.Join(expandHome(cfg.DataDir), "perimeter.overrides.yaml")
+		b, err := os.ReadFile(overrides)
+		switch {
+		case err == nil:
+			if err := yaml.Unmarshal(b, &cfg); err != nil {
+				return cfg, fmt.Errorf("perimeter: config %s: %w", overrides, err)
+			}
+		case !os.IsNotExist(err):
+			return cfg, fmt.Errorf("perimeter: config %s: %w", overrides, err)
 		}
 	}
 	if v := os.Getenv("PERIMETER_LISTEN"); v != "" {
@@ -201,9 +266,33 @@ func LoadConfig(path string) (Config, error) {
 			cfg.Reputation.MaxAgeHours = n
 		}
 	}
+	if v := os.Getenv("PERIMETER_ADMIN_TOKEN"); v != "" {
+		cfg.AdminToken = v
+	}
+	if v := os.Getenv("PERIMETER_PUBLIC_URL"); v != "" {
+		cfg.PublicURL = v
+	}
+	if v := os.Getenv("PERIMETER_WEBHOOK_URL"); v != "" {
+		cfg.Alerts.WebhookURL = v
+	}
+	if cfg.App == "" {
+		cfg.App = os.Getenv("PERIMETER_APP")
+	}
 	cfg.MazeBundle = expandHome(cfg.MazeBundle)
 	cfg.VouchPub = expandHome(cfg.VouchPub)
 	cfg.Tripwire.Ledger = expandHome(cfg.Tripwire.Ledger)
+	cfg.AdminTLS.Cert = expandHome(cfg.AdminTLS.Cert)
+	cfg.AdminTLS.Key = expandHome(cfg.AdminTLS.Key)
+	cfg.DataDir = expandHome(cfg.DataDir)
+
+	// A data_dir is the packaged deployment's one writable volume: the ledger
+	// lives there unless the file or the environment names another path.
+	if cfg.DataDir != "" && os.Getenv("PERIMETER_TRIPWIRE_LEDGER") == "" && cfg.Tripwire.Ledger == DefaultTripwireLedger() {
+		cfg.Tripwire.Ledger = filepath.Join(cfg.DataDir, "tripwire-ledger.jsonl")
+	}
+	if cfg.Alerts.MinIntervalMinutes <= 0 {
+		cfg.Alerts.MinIntervalMinutes = 60
+	}
 	return cfg, nil
 }
 

@@ -539,11 +539,7 @@ var markdownEscaper = strings.NewReplacer(
 // comparison matched or only suggested, verbatim and bounded. It is stored with
 // the report, so a pack built later carries the lines the run was judged against
 // rather than whatever the ledger says at export time.
-func ledgerExcerpt(path string, sessions, candidates []tripwire.SessionMatch) []string {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return nil
-	}
+func ledgerExcerpt(paths []string, sessions, candidates []tripwire.SessionMatch) []string {
 	want := map[string]bool{}
 	for _, list := range [][]tripwire.SessionMatch{sessions, candidates} {
 		for _, s := range list {
@@ -555,28 +551,34 @@ func ledgerExcerpt(path string, sessions, candidates []tripwire.SessionMatch) []
 	if len(want) == 0 {
 		return nil
 	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	if len(body) > 8<<20 {
-		body = body[:8<<20]
-	}
 	var out []string
-	for _, line := range strings.Split(string(body), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
 			continue
 		}
-		var entry struct {
-			Session string `json:"session"`
-		}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil || !want[entry.Session] {
+		body, err := os.ReadFile(path)
+		if err != nil {
 			continue
 		}
-		out = append(out, line)
-		if len(out) >= 200 {
-			break
+		if len(body) > 8<<20 {
+			body = body[:8<<20]
+		}
+		for _, line := range strings.Split(string(body), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var entry struct {
+				Session string `json:"session"`
+			}
+			if err := json.Unmarshal([]byte(line), &entry); err != nil || !want[entry.Session] {
+				continue
+			}
+			out = append(out, line)
+			if len(out) >= 200 {
+				return out
+			}
 		}
 	}
 	return out

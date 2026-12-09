@@ -13,7 +13,9 @@ import (
 func tarpitSecondsFromAdmin(t *testing.T, g *Gateway) float64 {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	g.Admin().ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1:7701/sessions", nil))
+	req := httptest.NewRequest("GET", "http://127.0.0.1:7701/sessions", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	g.Admin().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/sessions status %d", rec.Code)
 	}

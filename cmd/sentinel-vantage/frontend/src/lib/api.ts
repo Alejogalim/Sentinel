@@ -26,11 +26,17 @@ export type CoreApp = {
   license?: string
   contact?: string
   created: string
+  /** The URL the app's gateway serves, when one is connected. */
+  protectedUrl?: string
+  /** Whether a gateway is in front of this app, per the core. */
+  perimeter?: 'connected' | 'pending' | 'none'
 }
 
 /** One leak, per the WORKFLOW.md finding contract. */
 export type Finding = {
   id: string
+  /** The stable fingerprint: item ids are "D-" plus this, not the display id. */
+  fp?: string
   severity: 'critical' | 'high' | 'medium' | 'low'
   category:
     | 'secret'
@@ -209,20 +215,43 @@ export type AgentsResponse = {
   agents: AgentInfo[]
 }
 
+/** The sections that change the user's code, in the order the launcher uses. */
+export type PendingSection = 'perimeter' | 'dragnet' | 'carbon' | 'tripwire' | 'maze' | 'build'
+
+/** One thing still to do for an app, from GET /api/agent/pending. */
+export type PendingItem = {
+  id: string
+  section: PendingSection
+  title: string
+  status: string
+}
+
 /**
- * What POST /api/dragnet/agent/launch reports. A dry run returns no `launched`
- * and no `dir`; it returns the report `prompt` for the user to copy instead.
+ * What POST /api/agent/launch reports. A dry run returns no `launched` and no
+ * `dir`; it returns the report `prompt` for the user to copy instead.
  */
 export type AgentLaunchResult = {
   launched: boolean
-  agent: string
+  agent: AgentInfo['id']
   /** Empty or absent means the agent's own default model. */
   model?: string
   dir?: string
   terminal?: string
   prompt?: string
-  /** How many findings the report covers (1 for a single finding). */
+  /** How many items the report covers (1 for a single item). */
   count?: number
+  /** The sections the session touches, in the order they appear in the report. */
+  sections?: PendingSection[]
+}
+
+/** The launcher's request: exactly one of `items` (non-empty) or `analyze`. */
+export type AgentLaunchOptions = {
+  items?: string[]
+  /** A read-only session: the agent writes the plan itself through the MCP tool. */
+  analyze?: boolean
+  agent: AgentInfo['id']
+  model?: string
+  dryRun?: boolean
 }
 
 /** One stored scan of an app, oldest first in GET /api/dragnet/history. `score` is hardening (100 - exposure); `model` 1 rows have no exposure. */
@@ -601,6 +630,8 @@ export type MazeProblem = {
   field: string
   rule: string
   detail: string
+  /** The offending text or value, shown only behind the technical-details disclosure. */
+  raw?: string
   severity: 'block' | 'warn'
 }
 
@@ -617,11 +648,44 @@ export type MazeApproval = {
   approved: boolean
 }
 
-/** What GET /api/maze/stats reports. Absent routes mean no counter, not zero. */
-export type MazeStats = {
-  decoyHits: number
-  agentRequests: number
-  humanRequests: number
+/** One tracked file that names a trap route or a canary. */
+export type MazeLeak = { file: string; line: number; what: string }
+
+/** What GET /api/maze/status answers: one app's published content, gateway and results. */
+export type MazeStatus = {
+  perimeter: {
+    connected: boolean
+    publicUrl?: string
+    /** When the bundle Perimeter is serving now was signed. */
+    servingSignedAt?: string
+    /** True when the gateway is serving the newest bundle Sentinel signed. */
+    match: boolean
+  }
+  /** Null before the first publish. */
+  published: {
+    signedAt: string
+    ageDays: number
+    honest: number
+    traps: number
+  } | null
+  repo: {
+    /** False when the app has no source folder to read. */
+    checked: boolean
+    /** False when only part of the repo could be read; missing on cores before the field. */
+    complete?: boolean
+    /** Why the check was partial, in a sentence written for the person. */
+    reason?: string
+    leaks: MazeLeak[]
+    sentinelIgnored: boolean
+  }
+  served: { path: string; status: number; ok: boolean }[]
+  results: {
+    honestReads: number
+    trapsServed: number
+    flaggedSessions: number
+    /** When the counts started. */
+    since: string
+  }
 }
 
 /** Every kind Tripwire generates. Older cores only send the four code kinds. */
@@ -1259,31 +1323,236 @@ export type CoreEvent = {
   risk?: number
   level?: number
   reason?: string
+  /** The client a gateway outcome belongs to, when the gateway knows it. */
+  client?: string
+  /** The app the event was relayed for (only on /api/perimeter/stream). */
+  appId?: number
 }
 
-/** One Perimeter session, as the core's admin proxy returns it. */
-export type PerimeterSession = {
+/** One client at the gateway, grouped by address + user agent (contract §1). */
+export type PerimeterClientState = 'stopped' | 'watching' | 'visitor' | 'allowed' | 'selftest'
+
+export type PerimeterClient = {
   id: string
-  first_seen: string
-  last_seen: string
-  requests: number
-  risk: number
-  level: number
-  reason: string
-  latency_ms: number | null
+  ipHash: string
   ua: string
-  history: number[]
-  features: Record<string, number>
-  /** Why the session is flagged, e.g. "webdriver", "no_js", "shield:sqli". */
-  signals: string[]
+  /** A short readable name for the user agent: "Chrome 131", "python-httpx", "curl". */
+  uaLabel: string
+  state: PerimeterClientState
+  level: number
+  /** Up to three top reasons, already in plain words. */
+  why: string[]
+  firstSeen: string
+  lastSeen: string
+  requests: number
+  sessions: number
+  records: number
+  /** The records limit that applies to this client. */
+  budget: number
+  lastPath: string
+  topPaths: { path: string; count: number }[]
+  marksServed: number
+  attacks: number
+  policy: 'browser' | 'api'
+  allowedUntil?: string
 }
 
-/** The admin snapshot: absorbed/blocked counts plus active sessions. */
-export type PerimeterSnapshot = {
-  absorbed: number
-  /** Requests the shield refused outright since Perimeter started. */
-  blocked: number
-  sessions: PerimeterSession[]
+export type PerimeterClientEvent = {
+  ts: string
+  kind: string
+  path?: string
+  reason?: string
+  level?: number
+}
+
+export type PerimeterMark = {
+  ts: string
+  clientId?: string
+  session?: string
+  canary: string
+  /** The served id/value the ledger recorded, or "" when it did not record one. */
+  served: string
+  path?: string
+}
+
+/** One client plus the evidence behind it, for the drawer. */
+export type PerimeterClientDetail = PerimeterClient & {
+  timeline: PerimeterClientEvent[]
+  marks: PerimeterMark[]
+}
+
+export type PerimeterClientsAnswer = { clients: PerimeterClient[]; window: string }
+
+export type PerimeterBucket = {
+  t: string
+  requests: number
+  records: number
+  stopped: number
+  marks: number
+  attacks: number
+}
+
+export type PerimeterActivity = {
+  window: string
+  bucketSeconds: number
+  buckets: PerimeterBucket[]
+}
+
+export type PerimeterBundle = {
+  app: string
+  source: 'configured' | 'discovered' | 'honest-only'
+  rotation: string
+  signedAt: string
+  /** The loaded bundle's signature; "" when the gateway serves no signed bundle. */
+  signature: string
+  decoys: number
+  verified: boolean
+}
+
+export type PerimeterLast15m = {
+  clients: number
+  requests: number
+  records: number
+  stopped: number
+  marks: number
+  attacks: number
+}
+
+/** The gateway's /status answer, relayed by the core. */
+export type PerimeterStatus = {
+  app: string
+  listen: string
+  upstream: string
+  publicUrl: string
+  startedAt: string
+  version: string
+  upstreamUp: boolean
+  lastRequestAt?: string
+  bundle: PerimeterBundle
+  model: { n: number; auc: number; source: string }
+  routes: PerimeterRouteConfig[]
+  budget: { recordsPerSession: number; recordsPerIPDay: number }
+  last15m: PerimeterLast15m
+}
+
+export type PerimeterTarget = {
+  id: number
+  appId: number
+  kind: 'local' | 'remote'
+  adminUrl: string
+  publicUrl: string
+  certSha256: string
+  lastOkAt?: string
+  lastError?: string
+  connected: boolean
+}
+
+export type PerimeterNeedsYou = {
+  kind:
+    | 'not_connected'
+    | 'gateway_down'
+    | 'upstream_down'
+    | 'bypass'
+    | 'stale_bundle'
+    | 'honest_only'
+    | 'tooling'
+    | string
+  text: string
+  /** What the button does: "Allow", "Run self-test", "Re-sign bundle", "Connect". */
+  action: string
+  /** For a "tooling" need: the one client the Allow action may allow. */
+  clientId?: string
+  /** The client's readable name, for the confirmation. */
+  label?: string
+}
+
+/** One app's Perimeter state: what it points at, and what needs the user. */
+export type PerimeterOverview = {
+  target: PerimeterTarget | null
+  connected: boolean
+  status: PerimeterStatus | null
+  needsYou: PerimeterNeedsYou[]
+  /** False when the app has neither a URL nor a target: nothing to put a gateway in front of. */
+  hasServer: boolean
+  /** The app's last self-test, when the core reports it. */
+  lastSelftest?: { result: PerimeterSelfTest; at: string } | null
+}
+
+export type PerimeterSelfTestStep = { what: string; result: string; ok: boolean }
+
+/** The core's scripted copier, run through the gateway. */
+export type PerimeterSelfTest = {
+  pass: boolean
+  throughGateway: boolean
+  bypass: boolean
+  firstAction: string
+  recordsAtStop: number
+  marksServed: number
+  durationMs: number
+  steps: PerimeterSelfTestStep[]
+}
+
+export type PerimeterPackageResult = {
+  targetId: number
+  dir: string
+  files: string[]
+  certSha256: string
+  steps: string[]
+}
+
+/** PATCH /targets/{id} answers the gateway status on success; a 400 carries plain words. */
+export type PerimeterTargetPatch = PerimeterStatus
+
+export type PerimeterLadder = { decoy_links: boolean; maze: boolean; tarpit: boolean }
+
+export type PerimeterRouteConfig = { prefix: string; mode: 'browser' | 'api' }
+
+export type PerimeterBudgetConfig = { records_per_session: number; records_per_ip_day: number }
+
+/**
+ * The gateway's /config body (perimeter.yaml). Only the fields the Policy panel reads
+ * and writes are named; the rest is kept so a save never drops what it did not touch.
+ */
+export type PerimeterConfig = {
+  listen: string
+  upstream: string
+  admin: string
+  thresholds: number[]
+  ladder: PerimeterLadder
+  budget: PerimeterBudgetConfig
+  routes: PerimeterRouteConfig[]
+  app: string
+  public_url: string
+  maze_bundle: string
+  alerts?: { webhook_url: string; min_interval_minutes: number }
+  data_dir?: string
+}
+
+export type PerimeterConfigPatch = {
+  thresholds?: number[]
+  ladder?: Partial<PerimeterLadder>
+  budget?: Partial<PerimeterBudgetConfig>
+  routes?: PerimeterRouteConfig[]
+}
+
+/** PUT answers the effective config; `saved` says whether it reached the config file. */
+export type PerimeterConfigSave = PerimeterConfig & { saved?: boolean }
+
+export type PerimeterAlertType = 'stopped' | 'mark' | 'attack' | 'gateway_down'
+
+/** Desktop alert settings, stored by the core as a type -> on/off map. */
+export type PerimeterAlerts = {
+  desktop: boolean
+  types: Partial<Record<PerimeterAlertType, boolean>>
+  quietStart: string
+  quietEnd: string
+}
+
+export type PerimeterAlertsPatch = {
+  desktop?: boolean
+  types?: Partial<Record<PerimeterAlertType, boolean>>
+  quietStart?: string
+  quietEnd?: string
 }
 
 
@@ -1720,45 +1989,99 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, findingId }),
     }),
-  perimeterSessions: () => request<PerimeterSnapshot>('/api/perimeter/sessions'),
-  /**
-   * Clear one session's ladder state, signals and window; 404 if it is gone.
-   * `scope: 'ip'` also releases the session's address-wide state (record set,
-   * cookie-less counters and record pin). The core answers 204 when nothing remains,
-   * or 200 `{ipPinned: true}` when the address is still pinned without it.
-   */
-  resetSession: (id: string, scope?: 'ip') =>
-    request<{ ipPinned?: boolean } | undefined>(
-      `/api/perimeter/sessions/${encodeURIComponent(id)}/reset${scope === 'ip' ? '?scope=ip' : ''}`,
-      { method: 'POST', body: '{}' },
+  /** One app's target, live gateway status and the items that need the user. */
+  perimeterOverview: (app?: number | null) =>
+    request<PerimeterOverview>(
+      `/api/perimeter/overview${app !== undefined && app !== null ? `?app=${app}` : ''}`,
     ),
+  perimeterTargets: () => request<PerimeterTarget[]>('/api/perimeter/targets'),
+  /** Write the compose package on this machine and remember its pending remote target. */
+  perimeterPackage: (body: {
+    appId: number
+    dir: string
+    upstream?: string
+    adminHost?: string
+  }) =>
+    request<PerimeterPackageResult>('/api/perimeter/package', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Point a pending target at the server and prove the certificate and token answer. */
+  perimeterPatchTarget: (id: number, body: { adminUrl: string; publicUrl: string }) =>
+    request<PerimeterTargetPatch>(`/api/perimeter/targets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  perimeterDeleteTarget: (id: number) =>
+    request<void>(`/api/perimeter/targets/${id}`, { method: 'DELETE' }),
+  /** `window` is one of 15m/1h/24h/7d; `all` also returns self-test sessions. */
+  perimeterClients: (app: number, window: string, all = false) =>
+    request<PerimeterClientsAnswer>(
+      `/api/perimeter/clients?app=${app}&window=${encodeURIComponent(window)}&all=${all ? 1 : 0}`,
+    ),
+  perimeterClient: (app: number, id: string) =>
+    request<PerimeterClientDetail>(
+      `/api/perimeter/clients/${encodeURIComponent(id)}?app=${app}`,
+    ),
+  perimeterActivity: (app: number, window: string) =>
+    request<PerimeterActivity>(
+      `/api/perimeter/activity?app=${app}&window=${encodeURIComponent(window)}`,
+    ),
+  /** `hours` defaults to 168 on the gateway: seven days. */
+  perimeterAllow: (app: number, clientId: string, hours?: number) =>
+    request<unknown>('/api/perimeter/allow', {
+      method: 'POST',
+      body: JSON.stringify(hours === undefined ? { app, clientId } : { app, clientId, hours }),
+    }),
+  perimeterForget: (app: number, clientId: string) =>
+    request<unknown>('/api/perimeter/forget', {
+      method: 'POST',
+      body: JSON.stringify({ app, clientId }),
+    }),
+  perimeterConfig: (app: number) => request<PerimeterConfig>(`/api/perimeter/config?app=${app}`),
+  perimeterPutConfig: (app: number, patch: PerimeterConfigPatch) =>
+    request<PerimeterConfigSave>(`/api/perimeter/config?app=${app}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  perimeterMarks: (app: number) =>
+    request<{ marks: PerimeterMark[] }>(`/api/perimeter/marks?app=${app}`),
+  /** Run the core's scripted copier through the gateway; the answer is the whole test. */
+  perimeterSelftest: (app: number) =>
+    request<PerimeterSelfTest>('/api/perimeter/selftest', {
+      method: 'POST',
+      body: JSON.stringify({ app }),
+    }),
+  perimeterAlerts: () => request<PerimeterAlerts>('/api/perimeter/alerts'),
+  perimeterPutAlerts: (patch: PerimeterAlertsPatch) =>
+    request<PerimeterAlerts>('/api/perimeter/alerts', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
   fixApply: (appId: number, findingId: string, opts?: { branch?: boolean }) =>
     request<ApplyResult>('/api/dragnet/fix/apply', {
       method: 'POST',
       body: JSON.stringify({ appId, findingId, ...opts }),
     }),
-  // The launcher routes are newer than the shell: a core built before them answers
-  // 404 (and an unfinished one 501). AgentFixDialog shows that inline.
+  // The agent routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Callers show that inline.
   agents: () => request<AgentsResponse>('/api/agents'),
-  agentLaunch: (
-    appId: number,
-    findingId: string,
-    opts: { agent: AgentInfo['id']; model?: string; dryRun?: boolean },
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
+  /** One session with the user's own coding agent: `items`, or `analyze: true`. */
+  agentLaunch: (appId: number, opts: AgentLaunchOptions) =>
+    request<AgentLaunchResult>('/api/agent/launch', {
       method: 'POST',
-      body: JSON.stringify({ appId, findingId, ...opts }),
+      body: JSON.stringify({
+        appId,
+        agent: opts.agent,
+        ...(opts.items && opts.items.length > 0 ? { items: opts.items } : {}),
+        ...(opts.analyze ? { analyze: true } : {}),
+        ...(opts.model?.trim() ? { model: opts.model.trim() } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+      }),
     }),
-  /** One report for many findings: `findingIds`, or `all` for every open finding. */
-  agentLaunchMany: (
-    appId: number,
-    scope: { findingIds?: string[]; all?: boolean },
-    opts: { agent: AgentInfo['id']; model?: string; dryRun?: boolean },
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
-      method: 'POST',
-      body: JSON.stringify({ appId, ...scope, ...opts }),
-    }),
+  /** Every change this app still needs, grouped by section by the caller. */
+  agentPending: (appId: number) =>
+    request<{ items: PendingItem[] }>(`/api/agent/pending?appId=${appId}`),
   dragnetHistory: (appId: number, limit = 30) =>
     request<ScanPoint[]>(`/api/dragnet/history?appId=${appId}&limit=${limit}`),
   dragnetApplyAll: (appId: number, opts?: { branch?: boolean }) =>
@@ -1824,17 +2147,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId }),
     }),
-  /** Hands the selected protections to the user's own coding agent. */
-  agentLaunchProtections: (
-    appId: number,
-    ids: string[],
-    agent: AgentInfo['id'],
-    model?: string,
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
-      method: 'POST',
-      body: JSON.stringify({ appId, protectionIds: ids, agent, model: model?.trim() || undefined }),
-    }),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
   // this build yet", so the screen never disappears behind an error.
@@ -1891,7 +2203,8 @@ export const api = {
     }),
   // 404 here is the normal state before the first approval, not an error.
   mazeBundle: (appId: number) => request<MazeBundle>(`/api/maze/bundle?appId=${appId}`),
-  mazeStats: (appId: number) => request<MazeStats>(`/api/maze/stats?appId=${appId}`),
+  /** One read for the whole screen: gateway, published content, repo leaks, served checks and results. */
+  mazeStatus: (appId: number) => request<MazeStatus>(`/api/maze/status?appId=${appId}`),
   // Tripwire routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Tripwire.tsx says so inline instead of
   // failing the screen.
@@ -2027,32 +2340,6 @@ export const api = {
     request<CarbonMeasurement[]>(`/api/carbon/measurements?appId=${appId}`),
   carbonVerifyResult: (appId: number) =>
     request<CarbonVerifyResult>(`/api/carbon/verify?appId=${appId}`),
-  /**
-   * Hands the selected hardening items to the user's own agent in a terminal.
-   * `analyze: true` is the other scope: the agent writes the plan itself and
-   * submits it through the Sentinel MCP tool; `dryRun` answers with the prompt.
-   */
-  carbonAgentLaunch: (
-    appId: number,
-    opts: {
-      agent: AgentInfo['id']
-      model?: string
-      hardeningIds?: string[]
-      analyze?: boolean
-      dryRun?: boolean
-    },
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
-      method: 'POST',
-      body: JSON.stringify({
-        appId,
-        hardeningIds: opts.hardeningIds ?? [],
-        agent: opts.agent,
-        ...(opts.model ? { model: opts.model } : {}),
-        ...(opts.analyze ? { analyze: true } : {}),
-        ...(opts.dryRun ? { dryRun: true } : {}),
-      }),
-    }),
 
 
   // Vantage routes are newer than the shell: a core built before them answers

@@ -4,9 +4,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
+	"net"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,9 +43,16 @@ const (
 	maxDraftDecoys = 8
 	// maxDecoyBody is the contract's "under 400 characters" per decoy.
 	maxDecoyBody = 400
-	// draftMaxTokens leaves room for eight bodies plus JSON scaffolding.
-	draftMaxTokens = 2000
+	// The same budgets Carbon's scan uses: reasoning models spend the budget
+	// before writing, so 12000 is the floor and 24000 is the one retry a
+	// truncated turn gets.
+	draftMaxTokens      = 12000
+	draftMaxTokensRetry = 24000
 )
+
+// draftRetryDelay is how long a transient provider failure waits before the one
+// retry. It is a variable so a test can shrink it.
+var draftRetryDelay = 2 * time.Second
 
 // Draft asks the model for decoys and returns them as an unsigned bundle.
 //
@@ -71,10 +82,10 @@ func Draft(ctx context.Context, client ai.Client, app string, routes []Route, ca
 		return Bundle{V: 1, App: app}, nil
 	}
 
-	reply, err := client.Chat(ctx, []ai.Message{
+	reply, err := draftChat(ctx, client, []ai.Message{
 		{Role: "system", Content: decoySystemPrompt},
 		{Role: "user", Content: decoyUserPrompt(app, routes, marks)},
-	}, ai.ChatOpts{JSONSchema: json.RawMessage(decoySchemaJSON), MaxTokens: draftMaxTokens})
+	})
 	if err != nil {
 		return Bundle{}, fmt.Errorf("maze: drafting decoys for %q: %w", app, err)
 	}
@@ -86,6 +97,65 @@ func Draft(ctx context.Context, client ai.Client, app string, routes []Route, ca
 	return Bundle{V: 1, App: app, Decoys: decoys}, nil
 }
 
+// draftChat asks for the decoys with the same retry policy as Carbon's scan: a
+// truncated answer gets one retry with twice the budget, and a transient
+// provider failure gets one retry after a short pause. Anything else is returned
+// to the caller, whose template fallback turns it into one plain sentence plus
+// the raw detail.
+func draftChat(ctx context.Context, client ai.Client, msgs []ai.Message) (ai.Reply, error) {
+	opts := ai.ChatOpts{JSONSchema: json.RawMessage(decoySchemaJSON), MaxTokens: draftMaxTokens}
+	reply, err := client.Chat(ctx, msgs, opts)
+	if err == nil {
+		return reply, nil
+	}
+	var truncated *ai.TruncatedError
+	if errors.As(err, &truncated) {
+		opts.MaxTokens = draftMaxTokensRetry
+		return client.Chat(ctx, msgs, opts)
+	}
+	if draftTransient(err) && ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return ai.Reply{}, err
+		case <-time.After(draftRetryDelay):
+		}
+		return client.Chat(ctx, msgs, opts)
+	}
+	return ai.Reply{}, err
+}
+
+// draftHTTP5xx recognizes a server-side provider failure in ai's HTTP error.
+var draftHTTP5xx = regexp.MustCompile(`\bHTTP 5\d\d\b`)
+
+// draftTransient reports a provider failure worth one retry: a network timeout,
+// a dropped connection or a 5xx. A cancellation is not transient.
+func draftTransient(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	if draftHTTP5xx.MatchString(err.Error()) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{
+		"timeout", "timed out", "deadline exceeded", "connection reset",
+		"connection refused", "broken pipe", "unexpected eof", "connection closed",
+		"temporarily unavailable", "service unavailable", "bad gateway", "gateway timeout",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // decoySystemPrompt states the two hard rules from the package doc (nothing
 // destructive, nothing hidden) plus the practical shape of a decoy.
 const decoySystemPrompt = `You build decoy content for Maze, a tool that wastes the time of web scrapers copying an app.
@@ -93,9 +163,10 @@ Hard rules:
 - Content is plain and visible. A human who opened the same URL must be able to read it. No hidden text, no accessibility tricks, no hidden Unicode.
 - Nothing destructive or dangerous: no commands, no shell syntax, no instructions to delete, remove, disable, approve or send data anywhere. No credentials, tokens, environment files or secret paths. ASCII only.
 - A decoy route MUST begin with one of the app's real route paths given by the user (the allowlist), and must not be an existing route.
-- kind is "endpoint" for a JSON API reply, "row" for a fake data row, "page" for a small human-readable HTML/text page.
-- endpoint and row bodies are compact JSON objects. page bodies are a short plain-text document. Every body is shorter than 400 characters.
-- canary must be exactly one value from the canary list, and must also appear verbatim inside the body.`
+- kind is "endpoint" for a JSON API reply, "row" for a fake data row, "page" for a small human-readable text page.
+- Never write JSON yourself. For endpoint and row, list up to 10 fields as {"name","value"} pairs; Sentinel assembles the compact JSON object in your order. A value that is a plain number stays a number; every other value becomes a string.
+- For page, put the short document in "text" and leave "fields" empty. The page body is under 400 characters.
+- canary must be exactly one value from the canary list, and must also appear verbatim: for endpoint and row, as a field value; for page, inside the text.`
 
 // decoySchemaJSON is a strict schema: every property is required and unknown
 // properties are refused, which keeps parsing honest and small.
@@ -110,12 +181,25 @@ const decoySchemaJSON = `{
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["route", "kind", "body", "canary"],
+        "required": ["route", "kind", "canary", "text", "fields"],
         "properties": {
           "route":  {"type": "string"},
           "kind":   {"type": "string", "enum": ["endpoint", "page", "row"]},
-          "body":   {"type": "string", "maxLength": 399},
-          "canary": {"type": "string"}
+          "canary": {"type": "string"},
+          "text":   {"type": "string", "maxLength": 399},
+          "fields": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "value"],
+              "properties": {
+                "name":  {"type": "string"},
+                "value": {"type": "string"}
+              }
+            }
+          }
         }
       }
     }
@@ -147,24 +231,35 @@ func decoyUserPrompt(app string, routes []Route, marks []string) string {
 	return b.String()
 }
 
+// ErrNoUsableDecoys reports a model reply that arrived but produced no decoy
+// worth serving: malformed JSON, a route outside the allowlist, a canary the
+// caller never supplied, or a body that failed the content gates. It is separate
+// from a provider failure so the screen can say which happened.
+var ErrNoUsableDecoys = errors.New("the model answered but no decoy passed Sentinel's checks")
+
 // parseDraft validates the model reply against the same allowlist it was given.
 // Anything malformed is dropped; if nothing survives the caller gets an error, so
 // a bad model response is visible in the UI instead of shipping an empty bundle.
+//
+// The model writes fields, never nested JSON: assembling the body here is what
+// keeps a reply from being cut off at a bare "{", and it keeps the number/string
+// decision in one place.
 func parseDraft(app string, routes []Route, marks []string, text string) ([]Decoy, error) {
 	raw := extractJSON(text)
 	if raw == "" {
-		return nil, fmt.Errorf("model reply contains no JSON object")
+		return nil, fmt.Errorf("%w: model reply contains no JSON object", ErrNoUsableDecoys)
 	}
 	var got struct {
 		Decoys []struct {
-			Route  string `json:"route"`
-			Kind   string `json:"kind"`
-			Body   string `json:"body"`
-			Canary string `json:"canary"`
+			Route  string       `json:"route"`
+			Kind   string       `json:"kind"`
+			Canary string       `json:"canary"`
+			Text   string       `json:"text"`
+			Fields []decoyField `json:"fields"`
 		} `json:"decoys"`
 	}
 	if err := json.Unmarshal([]byte(raw), &got); err != nil {
-		return nil, fmt.Errorf("model reply is not decoy JSON: %w", err)
+		return nil, fmt.Errorf("%w: model reply is not decoy JSON: %v", ErrNoUsableDecoys, err)
 	}
 
 	allowed := make([]string, 0, len(routes))
@@ -186,8 +281,8 @@ func parseDraft(app string, routes []Route, marks []string, text string) ([]Deco
 		}
 		route := strings.TrimSpace(d.Route)
 		kind := strings.TrimSpace(d.Kind)
-		body := strings.TrimSpace(d.Body)
 		canary := strings.TrimSpace(d.Canary)
+		body := decoyBody(kind, d.Text, d.Fields)
 
 		if !isDecoyKind(kind) || route == "" || body == "" || canary == "" {
 			continue
@@ -209,9 +304,61 @@ func parseDraft(app string, routes []Route, marks []string, text string) ([]Deco
 		out = append(out, Decoy{Route: route, Kind: kind, Body: body, Canary: canary})
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("model proposed no usable decoys inside the allowed routes")
+		return nil, fmt.Errorf("%w: no usable decoys inside the allowed routes", ErrNoUsableDecoys)
 	}
 	return out, nil
+}
+
+// decoyField is one model-supplied key/value pair; Sentinel assembles the JSON.
+type decoyField struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// decoyBody assembles the body the model described. A page is its text; an
+// endpoint or row is a compact JSON object in the model's field order, so the
+// model never has to write JSON inside a JSON string.
+func decoyBody(kind, text string, fields []decoyField) string {
+	if kind == DecoyPage {
+		return strings.TrimSpace(text)
+	}
+	var b strings.Builder
+	b.WriteByte('{')
+	wrote := false
+	for _, f := range fields {
+		name := strings.TrimSpace(f.Name)
+		if name == "" {
+			continue
+		}
+		if wrote {
+			b.WriteByte(',')
+		}
+		key, _ := json.Marshal(name)
+		b.Write(key)
+		b.WriteByte(':')
+		b.WriteString(jsonFieldValue(f.Value))
+		wrote = true
+	}
+	if !wrote {
+		return ""
+	}
+	b.WriteByte('}')
+	return b.String()
+}
+
+// jsonFieldValue renders one model-supplied value: a plain JSON number stays a
+// number (so a decoy price or id reads like the app's own data), everything else
+// is a JSON string.
+func jsonFieldValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v != "" {
+		var num float64
+		if err := json.Unmarshal([]byte(v), &num); err == nil {
+			return v
+		}
+	}
+	enc, _ := json.Marshal(v)
+	return string(enc)
 }
 
 // extractJSON tolerates a model that wraps the JSON in prose or a code fence even
@@ -494,14 +641,22 @@ func BuildFor(app string, routes []Route, decoys []Decoy, license, contact strin
 }
 
 // BuildWithHome is BuildFor with the app's real address for the honest files.
+// The honest tier has one generator (HonestFilesForApp, the one Fortify writes
+// into the app) so a bundle served by Perimeter and a file in the app's web root
+// cannot disagree about the licence, the contact or the canonical address.
 func BuildWithHome(app string, routes []Route, decoys []Decoy, license, contact, home string, now time.Time) Bundle {
 	_ = routes
 	return Bundle{
 		V:        1,
 		App:      app,
 		Rotation: RotationDate(now),
-		Files:    HonestFilesFor(app, license, contact, home),
-		Decoys:   decoys,
+		Files: HonestFilesForApp(HonestOptions{
+			App:          app,
+			License:      license,
+			Contact:      contact,
+			CanonicalURL: home,
+		}),
+		Decoys: decoys,
 	}
 }
 

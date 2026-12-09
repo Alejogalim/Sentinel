@@ -21,6 +21,10 @@ export type AppView = {
   /** What the honest files tell agents: the terms of use, and who to ask. */
   license?: string
   contact?: string
+  /** The URL the app's gateway serves, when one is connected. */
+  protectedUrl?: string
+  /** Whether a gateway is in front of this app: connected, pending or none. */
+  perimeter: 'connected' | 'pending' | 'none'
   created: string
 }
 
@@ -49,6 +53,8 @@ function toView(a: CoreApp): AppView {
     root: a.root,
     license: a.license,
     contact: a.contact,
+    protectedUrl: a.protectedUrl,
+    perimeter: a.perimeter ?? 'none',
     created: a.created,
   }
 }

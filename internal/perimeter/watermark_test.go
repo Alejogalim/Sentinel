@@ -1098,3 +1098,66 @@ func TestDecoyNeverRepeatsAPageID(t *testing.T) {
 		}
 	}
 }
+
+// TestSelftestHonestFileLeavesNoEvidence: a nonced probe reads the notice to
+// prove it is served, and must leave no ledger mark, no reference line and no
+// canary event of its own.
+func TestSelftestHonestFileLeavesNoEvidence(t *testing.T) {
+	g, bus, ledgerPath := watermarkGateway(t, testConfig("http://up.example"), nil, watermarkBundle())
+	ch, cancel := bus.Subscribe()
+	defer cancel()
+
+	rec := adminPost(g.Admin(), "/selftest/nonce", "")
+	var minted struct {
+		Nonce string `json:"nonce"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &minted); err != nil {
+		t.Fatalf("decode nonce: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://gw/AGENTS.md", nil)
+	req.Header.Set(selftestHeader, minted.Nonce)
+	probe := httptest.NewRecorder()
+	g.ServeHTTP(probe, req)
+	if probe.Code != http.StatusOK {
+		t.Fatalf("probe status %d", probe.Code)
+	}
+	if strings.Contains(probe.Body.String(), "## Reference") {
+		t.Fatalf("self-test probe got a reference line:\n%s", probe.Body.String())
+	}
+	for _, line := range readLedger(t, ledgerPath) {
+		if line.Type == "mark" {
+			t.Fatalf("self-test probe wrote a ledger mark: %+v", line)
+		}
+	}
+	if got := eventsOf(ch, events.KindCanaryServed); len(got) != 0 {
+		t.Fatalf("self-test probe emitted %d canary events: %+v", len(got), got)
+	}
+}
+
+// TestDecoyOnlyCounterMatchesServedDecoys: marks served also counts the honest
+// file reference, so the Maze number needs a decoy-only counter.
+func TestDecoyOnlyCounterMatchesServedDecoys(t *testing.T) {
+	honest, _, _ := watermarkGateway(t, testConfig("http://up.example"), nil, watermarkBundle())
+	withCookie(honest, "s_honest00000000", "http://gw/AGENTS.md")
+	clients, _ := clientsOf(t, honest, "?window=15m&all=1")
+	if len(clients) != 1 {
+		t.Fatalf("honest clients = %+v", clients)
+	}
+	if clients[0].HonestReads != 1 || clients[0].MarksServed != 1 || clients[0].DecoysServed != 0 {
+		t.Fatalf("honest read counted as a decoy: %+v", clients[0])
+	}
+
+	cfg := testConfig(watermarkUpstream(t).URL)
+	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 2, RecordsPerIPDay: 1000}
+	g, _, _ := watermarkGateway(t, cfg, nil, watermarkBundle())
+	withCookie(g, "s_trap0000000000", "http://gw/api/rows?page=1")
+	withCookie(g, "s_trap0000000000", "http://gw/materials/archive-2019")
+	clients, _ = clientsOf(t, g, "?window=15m&all=1")
+	if len(clients) != 1 {
+		t.Fatalf("decoy clients = %+v", clients)
+	}
+	if clients[0].DecoysServed != 1 || clients[0].MarksServed != 1 || clients[0].HonestReads != 0 {
+		t.Fatalf("decoy serve counted wrong: %+v", clients[0])
+	}
+}

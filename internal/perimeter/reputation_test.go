@@ -21,24 +21,24 @@ func TestReputationGraduatesByHowMuchItRecognises(t *testing.T) {
 	rep.Load([]ReputationEntry{repEntry(now, "s_known", 3, "h1", "opencode/1")}, now)
 
 	// Same session: the level it left at.
-	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", "", now); lvl != 3 {
+	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", now); lvl != 3 {
 		t.Fatalf("session match = %d, want 3", lvl)
 	}
 	// Same address and same client signature: at least level 2.
-	if lvl, _, _ := rep.Floor("s_new", "h1", "opencode/1", "", now); lvl < 2 {
+	if lvl, _, _ := rep.Floor("s_new", "h1", "opencode/1", now); lvl < 2 {
 		t.Fatalf("client match = %d, want at least 2", lvl)
 	}
 	// Same address, different client: level 1 and no more. An office or a mobile
 	// carrier must not be condemned because one of its users was a copier.
-	if lvl, _, _ := rep.Floor("s_new", "h1", "Mozilla/5.0 Chrome/124", "", now); lvl != 1 {
+	if lvl, _, _ := rep.Floor("s_new", "h1", "Mozilla/5.0 Chrome/124", now); lvl != 1 {
 		t.Fatalf("address match = %d, want exactly 1", lvl)
 	}
 	// Nothing shared: nothing remembered.
-	if lvl, _, _ := rep.Floor("s_new", "h2", "opencode/1", "", now); lvl != 0 {
+	if lvl, _, _ := rep.Floor("s_new", "h2", "opencode/1", now); lvl != 0 {
 		t.Fatalf("unknown client = %d, want 0", lvl)
 	}
 	// A user agent is only half a signature: no address, no match.
-	if lvl, _, _ := rep.Floor("s_new", "", "opencode/1", "", now); lvl != 0 {
+	if lvl, _, _ := rep.Floor("s_new", "", "opencode/1", now); lvl != 0 {
 		t.Fatalf("user agent alone = %d, want 0", lvl)
 	}
 }
@@ -49,20 +49,20 @@ func TestReputationForgivesSilenceAndExpires(t *testing.T) {
 	rep.Load([]ReputationEntry{repEntry(now.Add(-3*24*time.Hour), "s_known", 3, "h1", "opencode/1")}, now)
 
 	// Three quiet days forgive three levels: there is nothing left to hold.
-	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", "", now); lvl != 0 {
+	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", now); lvl != 0 {
 		t.Fatalf("after 3 quiet days = %d, want 0", lvl)
 	}
 
 	// One quiet day forgives exactly one level.
 	rep.Load([]ReputationEntry{repEntry(now.Add(-24*time.Hour), "s_known_2", 3, "h2", "opencode/1")}, now)
-	if lvl, _, _ := rep.Floor("s_known", "h2", "opencode/1", "", now); lvl != 2 {
+	if lvl, _, _ := rep.Floor("s_known", "h2", "opencode/1", now); lvl != 2 {
 		t.Fatalf("after 1 quiet day = %d, want 2", lvl)
 	}
 
 	// Past the age, the entry is gone even if its level had not decayed.
 	old := repEntry(now.Add(-8*24*time.Hour), "s_known_3", 3, "h3", "opencode/1")
 	rep.Load([]ReputationEntry{old}, now)
-	if lvl, _, _ := rep.Floor("s_known", "h3", "opencode/1", "", now); lvl != 0 {
+	if lvl, _, _ := rep.Floor("s_known", "h3", "opencode/1", now); lvl != 0 {
 		t.Fatalf("expired entry = %d, want 0", lvl)
 	}
 }
@@ -73,14 +73,14 @@ func TestReputationAllowClearsEverythingForAnAddress(t *testing.T) {
 	rep.Load([]ReputationEntry{repEntry(now, "s_known", 3, "h1", "opencode/1")}, now)
 	rep.Allow("h1", now.Add(time.Hour))
 
-	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", "", now); lvl != 0 {
+	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", now); lvl != 0 {
 		t.Fatalf("allowed address still floors at %d", lvl)
 	}
 	if n := rep.Len(); n != 0 {
 		t.Fatalf("entries after allow = %d, want none for that address", n)
 	}
 	// The allowlist expires like everything else.
-	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", "", now.Add(2*time.Hour)); lvl != 0 {
+	if lvl, _, _ := rep.Floor("s_known", "h1", "opencode/1", now.Add(2*time.Hour)); lvl != 0 {
 		t.Fatalf("expired allowlist still floors at %d", lvl)
 	}
 }
@@ -151,7 +151,7 @@ func TestAdminAllowReturnsTheHash(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("allow = %d", res.StatusCode)
 	}
-	if lvl, _, _ := g.rep.Floor("s_x", g.hashIP("203.0.113.9"), "opencode/1", "", time.Now()); lvl != 0 {
+	if lvl, _, _ := g.rep.Floor("s_x", g.hashIP("203.0.113.9"), "opencode/1", time.Now()); lvl != 0 {
 		t.Fatalf("allowed address floors at %d", lvl)
 	}
 }

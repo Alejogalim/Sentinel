@@ -215,11 +215,19 @@ export function Dragnet({
     setChoice(c)
     setActionError(null)
     try {
-      const res = await api.agentLaunchMany(
-        appId,
-        { all: true },
-        { agent: c.agent, model: c.model.trim() || undefined },
-      )
+      // The launcher routes on the stable ids the core lists as pending
+      // ("D-" plus the fingerprint), not the report's display ids.
+      const pending = await api.agentPending(appId)
+      const ids = pending.items.filter((i) => i.section === 'dragnet').map((i) => i.id)
+      if (ids.length === 0) {
+        setActionError('Nothing is open for this app right now. Scan again to hand it over.')
+        return
+      }
+      const res = await api.agentLaunch(appId, {
+        items: ids,
+        agent: c.agent,
+        model: c.model.trim() || undefined,
+      })
       if (appId !== selectedRef.current) return
       if (!res.launched) {
         setActionError('No terminal opened. Install a terminal the app can use, then try again.')
@@ -478,9 +486,6 @@ export function Dragnet({
               appId={selected}
               hasFolder={hasFolder}
               enabled={status === 'online'}
-              agents={agents}
-              choice={choice}
-              onChoice={setChoice}
               onToast={pushToast}
             />
           )}

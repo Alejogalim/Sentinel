@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ScanSearch } from 'lucide-react'
 import {
-  api,
-  type AgentsResponse,
+  type AgentLaunchResult,
   type CarbonItem,
   type CarbonJob,
   type CarbonPlan,
@@ -12,7 +11,7 @@ import { useAppSelection } from '../lib/appSelection'
 import { useApps } from '../lib/useApps'
 import { providerLabel, useAIStatus } from '../lib/useAIStatus'
 import { useAgentChoice } from '../lib/useAgentChoice'
-import { AgentLaunch } from '../components/carbon/AgentLaunch'
+import { AgentLaunch } from '../components/agent/AgentLaunch'
 import {
   AnalysisWaiting,
   clearAnalysis,
@@ -20,7 +19,6 @@ import {
   saveAnalysis,
   type AnalysisStart,
 } from '../components/carbon/AnalysisWaiting'
-import type { AgentChoice } from '../components/dragnet/NextStep'
 import { Button } from '../components/ui/button'
 import { ExposureHero } from '../components/carbon/ExposureHero'
 import { JobStepper } from '../components/carbon/JobStepper'
@@ -28,7 +26,7 @@ import { OriginNote } from '../components/carbon/OriginNote'
 import { PlanItemCard } from '../components/carbon/PlanItemCard'
 import { ResultsPanel } from '../components/carbon/ResultsPanel'
 import { ScanConsentDialog } from '../components/carbon/ScanConsentDialog'
-import { readCarbonProblem, useCarbon, type CarbonProblem } from '../components/carbon/useCarbon'
+import { useCarbon, type CarbonProblem } from '../components/carbon/useCarbon'
 import { jobProblem } from '../components/carbon/format'
 import { cn } from '../lib/utils'
 
@@ -85,6 +83,7 @@ function JobStoppedNote({ job, onRetry }: { job: CarbonJob; onRetry: () => void 
 }
 
 function EmptyState({
+  appId,
   appName,
   providerLine,
   sentLine,
@@ -93,12 +92,9 @@ function EmptyState({
   checkingModel,
   problem,
   onScan,
-  agents,
-  choice,
-  analyzeBusy,
-  onChoice,
-  onAnalyze,
+  onAnalyzed,
 }: {
+  appId: number
   appName: string
   providerLine: string
   sentLine: string
@@ -109,11 +105,8 @@ function EmptyState({
   checkingModel: boolean
   problem: CarbonProblem | null
   onScan: () => void
-  agents: AgentsResponse | null
-  choice: AgentChoice | null
-  analyzeBusy: boolean
-  onChoice: (c: AgentChoice) => void
-  onAnalyze: (c: AgentChoice) => void
+  /** The analysis session really started: the screen waits for its plan. */
+  onAnalyzed: (result: AgentLaunchResult) => void
 }) {
   return (
     <section className="mx-auto max-w-[720px] py-10 text-center min-[720px]:py-16">
@@ -149,6 +142,8 @@ function EmptyState({
 
         <div className="flex flex-col items-center gap-2.5 min-[720px]:px-6">
           <AgentLaunch
+            appId={appId}
+            analyze
             label="Analyze with my agent"
             variant="secondary"
             placement="up"
@@ -156,12 +151,7 @@ function EmptyState({
             dense
             wide
             size="lg"
-            agents={agents}
-            choice={choice}
-            disabled={false}
-            busy={analyzeBusy}
-            onChoice={onChoice}
-            onLaunch={onAnalyze}
+            onLaunched={onAnalyzed}
           />
           <p className="max-w-[38ch] text-[11px] leading-relaxed text-ash">
             Your agent reads the whole project with the model you choose; it takes a few minutes and
@@ -253,20 +243,17 @@ export function Carbon({ status }: { status: CoreStatus }) {
   const app = apps.find((a) => a.id === selectedId) ?? null
   const carbon = useCarbon(app?.id ?? null, status)
   const ai = useAIStatus(status)
-  const { choice, setChoice, agents } = useAgentChoice()
+  const { agents, choice, setChoice } = useAgentChoice()
 
   const [consentOpen, setConsentOpen] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   /** Set after a launch: the calm panel that tells the user the agent has it. */
   const [launched, setLaunched] = useState<{ ids: string[] } | null>(null)
-  const [launchProblem, setLaunchProblem] = useState<CarbonProblem | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const consented = useRef(false)
-  const launching = useRef(false)
   /** False until the first app fetch settles, so the screen never flashes "add an app". */
   const [appsChecked, setAppsChecked] = useState(false)
   const sawAppsLoading = useRef(false)
-  const [launchBusy, setLaunchBusy] = useState(false)
   /** The ids the last verification was asked about, for a retry after an error. */
   const verifyIds = useRef<string[]>([])
   /**
@@ -274,8 +261,6 @@ export function Carbon({ status }: { status: CoreStatus }) {
    * an app or tab switch does not lose it. Null when nothing is being waited on.
    */
   const [analysis, setAnalysis] = useState<AnalysisStart | null>(null)
-  const [analyzeBusy, setAnalyzeBusy] = useState(false)
-  const analyzing = useRef(false)
 
   const plan = carbon.plan
   const planKey = plan ? `${plan.appId}:${plan.created}` : null
@@ -300,7 +285,6 @@ export function Carbon({ status }: { status: CoreStatus }) {
   // The analysis wait is per app, so it is restored from this app's own slot.
   useEffect(() => {
     setLaunched(null)
-    setLaunchProblem(null)
     setConsentOpen(false)
     consented.current = false
     verifyIds.current = []
@@ -372,7 +356,6 @@ export function Carbon({ status }: { status: CoreStatus }) {
 
   function requestScan() {
     if (!app) return
-    setLaunchProblem(null)
     if (cloud && !consented.current) {
       setConsentOpen(true)
       return
@@ -401,36 +384,11 @@ export function Carbon({ status }: { status: CoreStatus }) {
     })
   }
 
-  async function harden(c: AgentChoice) {
-    if (!app || !plan || launching.current) return
-    const ids = [...selected]
-    if (ids.length === 0) return
-    launching.current = true
-    setLaunchBusy(true)
-    setLaunchProblem(null)
-    setChoice(c)
-    try {
-      const result = await api.carbonAgentLaunch(app.id, {
-        agent: c.agent,
-        model: c.model || undefined,
-        hardeningIds: ids,
-      })
-      if (!result.launched) {
-        setLaunchProblem({
-          message: 'Your agent did not start.',
-          hint: 'Open Settings to check the terminal, then try again. Nothing was written to your app.',
-          unavailable: false,
-        })
-        return
-      }
-      setLaunched({ ids })
-      setAnnouncement(`Your agent is working in ${result.terminal || 'a terminal'}.`)
-    } catch (e) {
-      setLaunchProblem(readCarbonProblem(e))
-    } finally {
-      launching.current = false
-      setLaunchBusy(false)
-    }
+  /** The agent started on the selected plan items: show it working until Check runs. */
+  function agentWorking(result: AgentLaunchResult) {
+    if (!app || appIdRef.current !== app.id) return
+    setLaunched({ ids: [...selected] })
+    setAnnouncement(`Your agent is working in ${result.terminal || 'a terminal'}.`)
   }
 
   function toggleItem(id: string, checked: boolean) {
@@ -443,47 +401,20 @@ export function Carbon({ status }: { status: CoreStatus }) {
   }
 
   /**
-   * Hands the analysis to the user's own agent: Sentinel opens a terminal with
-   * the brief and the MCP tool, and this screen waits for the plan that call
-   * writes. Nothing in the app folder is touched, so there is nothing to undo.
+   * The analysis session really started: keep waiting for the plan it writes.
+   * The wait belongs to the app it was started on, even if the user moved away.
    */
-  async function analyze(c: AgentChoice) {
-    if (!app || analyzing.current) return
-    analyzing.current = true
-    setAnalyzeBusy(true)
-    setLaunchProblem(null)
-    setChoice(c)
+  function analyzed(result: AgentLaunchResult) {
+    if (!app) return
     const start: AnalysisStart = {
-      agent: c.agent,
-      model: c.model,
+      agent: result.agent,
+      model: result.model ?? '',
       startedAt: new Date().toISOString(),
     }
-    const launchedAppID = app.id
-    try {
-      const result = await api.carbonAgentLaunch(launchedAppID, {
-        agent: c.agent,
-        model: c.model || undefined,
-        analyze: true,
-      })
-      if (!result.launched) {
-        setLaunchProblem({
-          message: 'Your agent did not start.',
-          hint: 'Open Settings to check the terminal, then try again. Nothing was written to your app.',
-          unavailable: false,
-        })
-        return
-      }
-      // The wait belongs to the app it was started on, even if the user moved away.
-      saveAnalysis(launchedAppID, start)
-      if (appIdRef.current !== launchedAppID) return
-      setAnalysis(start)
-      setAnnouncement(`Your agent is analyzing ${app.name} in ${result.terminal || 'a terminal'}.`)
-    } catch (e) {
-      if (appIdRef.current === launchedAppID) setLaunchProblem(readCarbonProblem(e))
-    } finally {
-      analyzing.current = false
-      setAnalyzeBusy(false)
-    }
+    saveAnalysis(app.id, start)
+    if (appIdRef.current !== app.id) return
+    setAnalysis(start)
+    setAnnouncement(`Your agent is analyzing ${app.name} in ${result.terminal || 'a terminal'}.`)
   }
 
   /**
@@ -551,7 +482,7 @@ export function Carbon({ status }: { status: CoreStatus }) {
     // stepper follows the measure job.
     content = (
       <AnalysisWaiting
-        appId={app.id}
+        appId={app?.id ?? 0}
         appName={app.name}
         start={analysis}
         agents={agents}
@@ -602,19 +533,16 @@ export function Carbon({ status }: { status: CoreStatus }) {
   } else if (!plan) {
     content = (
       <EmptyState
+        appId={app?.id ?? 0}
         appName={app.name}
         providerLine={providerLine}
         sentLine={sentLine}
         scanTag={scanKind}
         scanning={carbon.starting === 'scan'}
         checkingModel={ai.state === 'checking'}
-        problem={carbon.actionError ?? launchProblem}
+        problem={carbon.actionError}
         onScan={requestScan}
-        agents={agents}
-        choice={choice}
-        analyzeBusy={analyzeBusy}
-        onChoice={setChoice}
-        onAnalyze={(c) => void analyze(c)}
+        onAnalyzed={analyzed}
       />
     )
   } else {
@@ -635,9 +563,8 @@ export function Carbon({ status }: { status: CoreStatus }) {
 
         {carbon.problem && <ProblemNote problem={carbon.problem} />}
         {carbon.actionError && <ProblemNote problem={carbon.actionError} />}
-        {launchProblem && <ProblemNote problem={launchProblem} />}
 
-        <div className={carbon.problem || carbon.actionError || launchProblem || erroredJob ? 'mt-5' : ''}>
+        <div className={carbon.problem || carbon.actionError || erroredJob ? 'mt-5' : ''}>
           {verify ? (
             <ResultsPanel before={before} verify={verify} history={carbon.measurements} />
           ) : (
@@ -729,23 +656,26 @@ export function Carbon({ status }: { status: CoreStatus }) {
                   </Button>
                 ) : plan.items.length > 0 ? (
                   <AgentLaunch
+                    appId={app?.id ?? 0}
                     agents={agents}
                     choice={choice}
-                    disabled={selected.size === 0}
-                    busy={launchBusy}
                     onChoice={setChoice}
-                    onLaunch={(c) => void harden(c)}
+                    items={[...selected]}
+                    label="Harden with my agent"
+                    disabled={selected.size === 0}
+                    onLaunched={agentWorking}
                   />
                 ) : null}
                 <AgentLaunch
-                  label="Re-analyze with my agent"
-                  variant="secondary"
+                  appId={app?.id ?? 0}
                   agents={agents}
                   choice={choice}
-                  disabled={carbon.starting !== null || launchBusy}
-                  busy={analyzeBusy}
                   onChoice={setChoice}
-                  onLaunch={(c) => void analyze(c)}
+                  analyze
+                  label="Re-analyze with my agent"
+                  variant="secondary"
+                  disabled={carbon.starting !== null}
+                  onLaunched={analyzed}
                 />
                 <Button variant="secondary" onClick={rescan} disabled={carbon.starting !== null}>
                   Rescan

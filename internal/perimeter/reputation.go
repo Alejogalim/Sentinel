@@ -34,7 +34,6 @@ type ReputationEntry struct {
 	Session  string    `json:"session"`
 	IPHash   string    `json:"ipHash,omitempty"`
 	UA       string    `json:"ua,omitempty"`
-	TLSFP    string    `json:"tls,omitempty"`
 	Level    int       `json:"level"`
 	Risk     float64   `json:"risk,omitempty"`
 	Records  int       `json:"records,omitempty"`
@@ -73,17 +72,10 @@ func (r *Reputation) Enabled() bool { return r != nil && r.maxAge > 0 }
 
 // clientKey joins the address hash and the user agent. It is the "same client"
 // signal: both halves must be present, because either alone is too weak.
-func clientKey(ipHash, ua, tlsfp string) string {
+func clientKey(ipHash, ua string) string {
 	ua = strings.ToLower(strings.TrimSpace(ua))
 	if ipHash == "" || ua == "" {
 		return ""
-	}
-	// The handshake fingerprint makes the signature harder to wear: the same
-	// address and the same claimed browser, with a different TLS stack, is a
-	// different client. A client with no fingerprint (plain HTTP) keeps the old
-	// two-part key.
-	if tlsfp != "" {
-		return ipHash + "|" + ua + "|" + tlsfp
 	}
 	return ipHash + "|" + ua
 }
@@ -138,7 +130,7 @@ func (r *Reputation) Remember(e ReputationEntry, now time.Time) {
 
 func (r *Reputation) rememberLocked(e ReputationEntry) {
 	r.byID[e.Session] = e
-	if k := clientKey(e.IPHash, e.UA, e.TLSFP); k != "" {
+	if k := clientKey(e.IPHash, e.UA); k != "" {
 		if old, ok := r.byClient[k]; !ok || !e.LastSeen.Before(old.LastSeen) {
 			r.byClient[k] = e
 		}
@@ -154,7 +146,7 @@ func (r *Reputation) rememberLocked(e ReputationEntry) {
 // session match keeps its decayed level; the same address *and* user agent is
 // worth at least level 2; the address alone is worth level 1 and no more.
 // An allowlisted address is worth nothing at all.
-func (r *Reputation) Floor(session, ipHash, ua, tlsfp string, now time.Time) (level int, reason string, signals []string) {
+func (r *Reputation) Floor(session, ipHash, ua string, now time.Time) (level int, reason string, signals []string) {
 	if !r.Enabled() {
 		return 0, "", nil
 	}
@@ -171,7 +163,7 @@ func (r *Reputation) Floor(session, ipHash, ua, tlsfp string, now time.Time) (le
 			return l, "returning session: seen before at level " + itoa(e.Level), []string{"reputation"}
 		}
 	}
-	if k := clientKey(ipHash, ua, tlsfp); k != "" {
+	if k := clientKey(ipHash, ua); k != "" {
 		if e, ok := r.byClient[k]; ok && !r.expired(e, now) {
 			// Forgiveness applies before the floor: a client that has been quiet
 			// long enough is forgotten, not promoted back to level 2.
@@ -212,6 +204,34 @@ func (r *Reputation) Allow(ipHash string, until time.Time) {
 	for k, e := range r.byID {
 		if e.IPHash == ipHash {
 			delete(r.byID, k)
+		}
+	}
+}
+
+// Forget erases what the memory holds about an address and, when ids are given,
+// those sessions. It is what POST /forget calls: a false positive must stop
+// costing the client its level as soon as the operator says so.
+func (r *Reputation) Forget(ipHash string, sessions ...string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range sessions {
+		delete(r.byID, id)
+	}
+	if ipHash != "" {
+		delete(r.byAddr, ipHash)
+		delete(r.allowed, ipHash)
+		for k, e := range r.byClient {
+			if e.IPHash == ipHash {
+				delete(r.byClient, k)
+			}
+		}
+		for k, e := range r.byID {
+			if e.IPHash == ipHash {
+				delete(r.byID, k)
+			}
 		}
 	}
 }

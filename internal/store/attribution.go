@@ -156,15 +156,16 @@ func (s *Store) AttributionForApp(ctx context.Context, appID int64, limit int) (
 // SaveAttributionEvent records one gateway event. It is best-effort by the
 // caller's choice: an event is a hint about what happened, and losing one must
 // never fail the request it describes.
-func (s *Store) SaveAttributionEvent(ctx context.Context, ts time.Time, session, kind, path, reason string, risk float64, level int) error {
+func (s *Store) SaveAttributionEvent(ctx context.Context, ts time.Time, session, client, kind, path, reason string, risk float64, level int) error {
 	switch kind {
-	case "request", "score", "ladder", "decoy_hit", "canary_served", "tarpit":
+	case "request", "score", "ladder", "decoy_hit", "canary_served", "tarpit", "attack",
+		"stopped", "allowed", "forgotten", "upstream_down", "upstream_up":
 	default:
 		return fmt.Errorf("store: unknown attribution event %q", kind)
 	}
 	_, err := s.DB.ExecContext(ctx,
-		`INSERT INTO events (ts, session, kind, path, risk, level, reason) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		formatTime(ts), session, kind, path, risk, level, reason)
+		`INSERT INTO events (ts, session, client, kind, path, risk, level, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		formatTime(ts), session, client, kind, path, risk, level, reason)
 	if err != nil {
 		return fmt.Errorf("store: save attribution event: %w", err)
 	}

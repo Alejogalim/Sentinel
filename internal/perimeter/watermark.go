@@ -52,7 +52,7 @@ func newBodyOrders(info *reqInfo) *bodyOrders {
 	return &bodyOrders{
 		session: info.id,
 		info:    info,
-		meta:    ledgerMeta{IPHash: info.ipHash, UA: info.ua, TLS: info.tlsfp, Path: info.path},
+		meta:    ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path},
 		orders:  map[string][]string{},
 	}
 }
@@ -279,7 +279,7 @@ func (g *Gateway) decoyRows(info *reqInfo, cfg Config) []decoyRow {
 	}
 	mark := g.sessionMark(info.id)
 	var out []decoyRow
-	for _, d := range g.CurrentBundle().Decoys {
+	for _, d := range g.servedBundle().Decoys {
 		if d.Kind != "row" || d.Canary == "" || d.Body == "" {
 			continue
 		}
@@ -380,8 +380,14 @@ func (g *Gateway) decoyObject(src []byte, sample, array *jsonNode, ctx *bodyOrde
 // noteDecoyRowServed records a served decoy row: the ledger keeps the mark and the exact identity
 // value the row carried, and the event is published once per session per canary.
 func (g *Gateway) noteDecoyRowServed(info *reqInfo, canary, mark, served string) {
+	// A self-test probe proves the ladder; it must leave no ledger mark and
+	// publish no canary event, or the evidence would be about Sentinel itself.
+	if g.isSelftest(info.id) {
+		return
+	}
 	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark, served)
 	first := false
+	now := time.Now()
 	g.mark(info.id, func(s *session) {
 		if s.canaries == nil {
 			s.canaries = make(map[string]bool)
@@ -390,9 +396,14 @@ func (g *Gateway) noteDecoyRowServed(info *reqInfo, canary, mark, served string)
 			s.canaries[canary] = true
 			first = true
 		}
+		if !s.selftest {
+			g.activity.marks(now)
+			g.clientMarkLocked(s.client, canary, served, info.path, now)
+			g.decoyServedLocked(s.client)
+		}
 	})
 	if first {
-		g.publish(events.Event{TS: time.Now(), Session: info.id, Kind: events.KindCanaryServed,
+		g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindCanaryServed,
 			Path: info.path, Risk: 1, Level: info.level, Reason: canary})
 	}
 }
@@ -594,9 +605,15 @@ func (g *Gateway) sortedPlacement(src []byte, array *jsonNode, key string, ids [
 // noteDecoyServed records a served decoy page or honest-file reference: the ledger keeps the
 // mark, and the event is published once per session per canary. A page or a reference line
 // carries "<canary>-<MARK8>", so it has no separate served id.
-func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string) {
-	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, TLS: info.tlsfp, Path: info.path}, info.id, canary, mark, "")
+func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string, decoy bool) {
+	// A self-test probe proves the ladder; it must leave no ledger mark and
+	// publish no canary event, or the evidence would be about Sentinel itself.
+	if g.isSelftest(info.id) {
+		return
+	}
+	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark, "")
 	first := false
+	now := time.Now()
 	g.mark(info.id, func(s *session) {
 		if s.canaries == nil {
 			s.canaries = make(map[string]bool)
@@ -605,9 +622,16 @@ func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string) {
 			s.canaries[canary] = true
 			first = true
 		}
+		if !s.selftest {
+			g.activity.marks(now)
+			g.clientMarkLocked(s.client, canary, "", info.path, now)
+			if decoy {
+				g.decoyServedLocked(s.client)
+			}
+		}
 	})
 	if first {
-		g.publish(events.Event{TS: time.Now(), Session: info.id, Kind: events.KindCanaryServed,
+		g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindCanaryServed,
 			Path: info.path, Risk: 1, Level: info.level, Reason: canary})
 	}
 }

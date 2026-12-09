@@ -288,6 +288,25 @@ function Shell({
     }))
   }
 
+  // Perimeter's setup, client drawer and Fortify card live in different groups.
+  // They ask the shell to move with one event rather than threading callbacks
+  // through every screen in between. Both parts are checked against this table.
+  useEffect(() => {
+    function onNavigate(e: Event) {
+      const detail = (e as CustomEvent<{ group?: unknown; sub?: unknown }>).detail
+      if (!detail || typeof detail.group !== 'string') return
+      if (!GROUP_IDS.has(detail.group as GroupId)) return
+      const nextGroup = detail.group as GroupId
+      const nextSub =
+        typeof detail.sub === 'string' && isSub(nextGroup, detail.sub)
+          ? (detail.sub as SubId)
+          : undefined
+      goTo(nextGroup, nextSub)
+    }
+    window.addEventListener('sentinel:navigate', onNavigate)
+    return () => window.removeEventListener('sentinel:navigate', onNavigate)
+  }, [])
+
   /** Follows an old flat screen id (Posture's buttons still speak that language). */
   function goToScreen(id: string) {
     const hit = LEGACY[id]
@@ -376,9 +395,7 @@ function Shell({
       )}
       {group === 'fortify' && sub === 'tripwire' && <Tripwire apps={apps} status={core.status} />}
       {group === 'fortify' && sub === 'carbon' && <Carbon status={core.status} />}
-      {group === 'live' && sub === 'perimeter' && (
-        <Monitor onOpenMaze={() => goTo('live', 'maze')} />
-      )}
+      {group === 'live' && sub === 'perimeter' && <Monitor />}
       {group === 'live' && sub === 'maze' && <Maze apps={apps} status={core.status} />}
       {group === 'copies' && sub === 'nightscope' && (
         <Nightscope

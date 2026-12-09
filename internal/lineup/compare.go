@@ -126,7 +126,7 @@ func nodesOf(shots []stepShot) []a11yNode {
 // when it has one, every JSON/HTML body the browser received, and the text each
 // page rendered. The three are concatenated per source so a hit keeps the
 // file name or step it came from.
-func decodeSuspect(root string, shots []stepShot, canaries []string, ledger string) (TripwireEvidence, error) {
+func decodeSuspect(root string, shots []stepShot, canaries, ledgers []string) (TripwireEvidence, error) {
 	var hits []tripwire.Hit
 	var sessionsList, candidateList []tripwire.SessionMatch
 	var skipFiles []string
@@ -142,7 +142,7 @@ func decodeSuspect(root string, shots []stepShot, canaries []string, ledger stri
 	// found" would be a clean bill of health for a folder nobody read.
 	var folderErr error
 	if strings.TrimSpace(root) != "" {
-		if d, err := tripwire.DecodePath(root, canaries, ledger); err != nil {
+		if d, err := tripwire.DecodePathLedgers(root, canaries, ledgers); err != nil {
 			folderErr = err
 		} else {
 			merge(d)
@@ -152,13 +152,13 @@ func decodeSuspect(root string, shots []stepShot, canaries []string, ledger stri
 	for i, shot := range shots {
 		for j, body := range shot.responses {
 			where := fmt.Sprintf("response step %d #%d", i+1, j+1)
-			if d, err := tripwire.Decode(bytes.NewReader(body), canaries, ledger); err == nil {
+			if d, err := tripwire.DecodeLedgers(bytes.NewReader(body), canaries, ledgers); err == nil {
 				merge(renameHits(d, where))
 			}
 		}
 		if shot.text != "" {
 			where := fmt.Sprintf("page text step %d", i+1)
-			if d, err := tripwire.Decode(strings.NewReader(shot.text), canaries, ledger); err == nil {
+			if d, err := tripwire.DecodeLedgers(strings.NewReader(shot.text), canaries, ledgers); err == nil {
 				merge(renameHits(d, where))
 			}
 		}

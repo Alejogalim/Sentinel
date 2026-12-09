@@ -20,12 +20,21 @@ const (
 	KindCanaryServed Kind = "canary_served"
 	KindTarpit       Kind = "tarpit"
 	KindAttack       Kind = "attack"
+	// KindStopped: a client or session hit a records budget and was refused or
+	// tarpitted; published once per crossing.
+	KindStopped      Kind = "stopped"
+	KindAllowed      Kind = "allowed"
+	KindForgotten    Kind = "forgotten"
+	KindUpstreamDown Kind = "upstream_down"
+	KindUpstreamUp   Kind = "upstream_up"
 )
 
 // Event is one Perimeter event, as streamed over SSE (WORKFLOW.md contract).
+// Client is the grouped client id (ip hash + user agent) when known.
 type Event struct {
 	TS      time.Time `json:"ts"`
 	Session string    `json:"session"`
+	Client  string    `json:"client,omitempty"`
 	Kind    Kind      `json:"kind"`
 	Path    string    `json:"path,omitempty"`
 	Risk    float64   `json:"risk"`
