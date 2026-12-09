@@ -64,10 +64,6 @@ export function Posture({
     }
   }, [selected, status])
 
-  useEffect(() => {
-    void load()
-  }, [load])
-
   const defenseLive =
     perimeter?.connected && perimeter.status
       ? `Last 15 min: ${perimeter.status.last15m.requests} requests · ${perimeter.status.last15m.records} records · ${perimeter.status.last15m.stopped} stopped · ${perimeter.status.last15m.marks} marks`

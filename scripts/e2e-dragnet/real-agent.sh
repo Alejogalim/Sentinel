@@ -76,7 +76,8 @@ check "automatic fixes lowered exposure" $([ "$E1" -lt "$E0" ] && echo 1 || echo
 # The agent works from the fix branch the product created.
 BR=$(cd "$FX" && git rev-parse --abbrev-ref HEAD); echo "branch: $BR"
 
-LAUNCH=$(api POST /api/dragnet/agent/launch "{\"appId\":$APP,\"all\":true,\"agent\":\"claude\",\"model\":\"$MODEL\"}")
+ITEMS=$(echo "$R1" | jq -c '[.findings[] | select(.accepted != true and .fp != null and .fp != "") | "D-" + .fp]')
+LAUNCH=$(api POST /api/agent/launch "{\"appId\":$APP,\"items\":$ITEMS,\"agent\":\"claude\",\"model\":\"$MODEL\"}")
 echo "launch: $(echo "$LAUNCH" | jq -c .)"
 check "launch route started the agent" $([ "$(echo "$LAUNCH" | jq -r .launched)" = true ] && echo 1 || echo 0)
 

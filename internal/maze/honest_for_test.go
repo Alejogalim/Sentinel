@@ -217,3 +217,20 @@ func TestHonestFilesForPointerFollowsSkip(t *testing.T) {
 		t.Fatalf("robots.txt still points at the skipped AGENTS.md:\n%s", skipped)
 	}
 }
+
+// TestHonestFilesForNoPublicAddress: with no address to name, the files say so
+// plainly instead of inventing a placeholder host.
+func TestHonestFilesForNoPublicAddress(t *testing.T) {
+	files := HonestFilesForApp(HonestOptions{App: "Tradequote"})
+	for name, body := range files {
+		if strings.Contains(body, ".example.com") {
+			t.Fatalf("%s names a made-up host:\n%s", name, body)
+		}
+	}
+	if !strings.Contains(files["AGENTS.md"], "no public address") {
+		t.Fatalf("AGENTS.md does not say there is no public address:\n%s", files["AGENTS.md"])
+	}
+	if !strings.Contains(files["llms.txt"], "no public address") {
+		t.Fatalf("llms.txt does not say there is no public address:\n%s", files["llms.txt"])
+	}
+}

@@ -29,7 +29,9 @@ const mcpInstructions = "Sentinel, one install. Read the apps, their posture, th
 	"robots trap. They are not findings and are never scored. preview_fix and apply_fix take their ids, and apply_fix writes " +
 	"code only for M-trap: publishing the trap's signed content is a person's action in Sentinel, never a tool's. " +
 	"submit_hardening_plan stores the hardening plan a Carbon analysis produced, with the same gates as the cloud scan, " +
-	"and starts its measurement; it changes no file. No tool sends source to a cloud model. The session has a call budget."
+	"and starts its measurement; it changes no file. maze_status reads what Maze published, whether Perimeter serves that " +
+	"same signed bundle, the honest files the protected URL answers, and whether the repo leaks a trap or hidden Unicode. " +
+	"No tool sends source to a cloud model. The session has a call budget."
 
 // runMCPCLI handles `sentinel-vantage mcp`: the Sentinel tools and resources
 // over MCP on stdio, so any agent that speaks MCP can read the findings and the

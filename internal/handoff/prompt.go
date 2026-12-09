@@ -19,6 +19,10 @@ type PromptInput struct {
 	AppName string
 	Folder  string // absolute source folder
 	Finding dragnet.Finding
+	// Embedded writes the body of a combined hand-off instead of a standalone
+	// report: the combined header owns the app, the branch and the commits, so
+	// this brief leaves those out and starts at what Sentinel found.
+	Embedded bool
 }
 
 // BuildPrompt is the markdown report the agent starts from: what Sentinel found,
@@ -36,11 +40,16 @@ func BuildPrompt(in PromptInput) string {
 	fence := strings.Repeat("`", max(3, longestBacktickRun(in.Finding.Evidence)+1))
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Fix a Sentinel finding: %s\n\n", item.Title)
-	fmt.Fprintf(&b, "Sentinel found a leak in the app %q (appId %d). Fix it in the folder below and prove the fix with Sentinel.\n\n", in.AppName, in.AppID)
-	fmt.Fprintf(&b, "- Folder: %s\n", in.Folder)
-	fmt.Fprintf(&b, "- Item: %s\n", item.ItemID)
-	fmt.Fprintf(&b, "- Finding: %s\n\n", in.Finding.ID)
+	if !in.Embedded {
+		fmt.Fprintf(&b, "# Fix a Sentinel finding: %s\n\n", item.Title)
+		fmt.Fprintf(&b, "Sentinel found a leak in the app %q (appId %d). Fix it in the folder below and prove the fix with Sentinel.\n\n", in.AppName, in.AppID)
+		fmt.Fprintf(&b, "- Folder: %s\n", in.Folder)
+		fmt.Fprintf(&b, "- Item: %s\n", item.ItemID)
+		fmt.Fprintf(&b, "- Finding: %s\n\n", in.Finding.ID)
+	} else {
+		fmt.Fprintf(&b, "- Item: %s\n", item.ItemID)
+		fmt.Fprintf(&b, "- Finding: %s\n\n", in.Finding.ID)
+	}
 	b.WriteString("## What Sentinel found\n")
 	fmt.Fprintf(&b, "- Title: %s\n", item.Title)
 	fmt.Fprintf(&b, "- Severity: %s\n", in.Finding.Severity)
@@ -52,16 +61,19 @@ func BuildPrompt(in PromptInput) string {
 	b.WriteString("## Sentinel's suggested direction\n")
 	b.WriteString(direction + "\n\n")
 	b.WriteString("## Rules\n")
-	b.WriteString("1. Work only inside the folder above. Do not change files outside it.\n")
-	fmt.Fprintf(&b, "2. If the folder is a git repo, create and switch to the branch `sentinel/agent-%s` right before your first edit, not earlier. Leave no empty branch behind if you end up changing nothing.\n", item.ItemID)
-	b.WriteString("3. Make the smallest change that removes the leak. Keep the app building and behaving the same.\n")
-	b.WriteString("4. Do not edit test expectations. Do not disable or weaken the Sentinel scanner.\n")
-	b.WriteString("5. Do not print or commit secret values.\n")
-	fmt.Fprintf(&b, "6. When the fix is done, call the Sentinel MCP tool `verify_fix` with appId %d and itemId %q.\n", in.AppID, item.ItemID)
-	b.WriteString("7. Read the verdict. `closed` means the leak is gone. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times in total. `needs_human` means stop and report it.\n")
-	b.WriteString("8. Finish by stating what changed and the verdict from `verify_fix`.\n")
-	b.WriteString("9. If the Sentinel MCP tools are not available in this session, say so and tell the user to press Rescan in Sentinel instead.\n")
-	fmt.Fprintf(&b, "10. First confirm the finding is real: find the code it describes in the folder. Sentinel's detectors are heuristics and can be wrong. A false positive is one of these after a real search: the code is not in the folder; the file at the location only declares data shapes or calls its own API and holds no business rule; the match is in tooling, a test or a fixture that does not ship; or the value is a public-by-design key. For a false positive, make no edit and call the Sentinel MCP tool `dismiss_finding` with appId %d, itemId %q and a reason of 20 to 300 characters that names what you searched and why it is not a leak. Then stop on this finding: do not call `verify_fix` for it. Never dismiss to avoid hard work: a real leak stays open and you fix it, and a finding you are unsure about stays open; report it with what you searched. Do not remove product features, screens or data to satisfy a heuristic, and do not weaken the scanner. A person can restore a dismissed finding in Sentinel.\n", in.AppID, item.ItemID)
+	rule := ruleNumber(&b)
+	rule("Work only inside the folder above. Do not change files outside it.\n")
+	if !in.Embedded {
+		rule("If the folder is a git repo, create and switch to the branch `sentinel/agent-%s` right before your first edit, not earlier. Leave no empty branch behind if you end up changing nothing.\n", item.ItemID)
+	}
+	rule("Make the smallest change that removes the leak. Keep the app building and behaving the same.\n")
+	rule("Do not edit test expectations. Do not disable or weaken the Sentinel scanner.\n")
+	rule("Do not print or commit secret values.\n")
+	rule("When the fix is done, call the Sentinel MCP tool `verify_fix` with appId %d and itemId %q.\n", in.AppID, item.ItemID)
+	rule("Read the verdict. `closed` means the leak is gone. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times in total. `needs_human` means stop and report it.\n")
+	rule("Finish by stating what changed and the verdict from `verify_fix`.\n")
+	rule("If the Sentinel MCP tools are not available in this session, say so and tell the user to press Rescan in Sentinel instead.\n")
+	rule("First confirm the finding is real: find the code it describes in the folder. Sentinel's detectors are heuristics and can be wrong. A false positive is one of these after a real search: the code is not in the folder; the file at the location only declares data shapes or calls its own API and holds no business rule; the match is in tooling, a test or a fixture that does not ship; or the value is a public-by-design key. For a false positive, make no edit and call the Sentinel MCP tool `dismiss_finding` with appId %d, itemId %q and a reason of 20 to 300 characters that names what you searched and why it is not a leak. Then stop on this finding: do not call `verify_fix` for it. Never dismiss to avoid hard work: a real leak stays open and you fix it, and a finding you are unsure about stays open; report it with what you searched. Do not remove product features, screens or data to satisfy a heuristic, and do not weaken the scanner. A person can restore a dismissed finding in Sentinel.\n", in.AppID, item.ItemID)
 	if s := secretsSection([]dragnet.Finding{in.Finding}); s != "" {
 		b.WriteString("\n" + s)
 	}
@@ -83,6 +95,18 @@ func longestBacktickRun(s string) int {
 	return best
 }
 
+// ruleNumber returns a writer that prefixes each rule it is given with the next
+// number. A brief embedded in a combined hand-off leaves out the rules the
+// combined header owns, and the remaining rules stay numbered in order.
+func ruleNumber(b *strings.Builder) func(format string, args ...any) {
+	n := 0
+	return func(format string, args ...any) {
+		n++
+		fmt.Fprintf(b, "%d. ", n)
+		fmt.Fprintf(b, format, args...)
+	}
+}
+
 // MaxBatchFindings caps one batch report so the agent's context stays usable.
 const MaxBatchFindings = 40
 
@@ -94,6 +118,9 @@ type BatchPromptInput struct {
 	Findings []dragnet.Finding
 	Omitted  int       // findings left out by CapBatch
 	Started  time.Time // names the fix branch; zero means now
+	// Embedded writes the body of a combined hand-off: the combined header
+	// owns the app, the branch and the commits, so this brief leaves them out.
+	Embedded bool
 }
 
 // CapBatch keeps the worst MaxBatchFindings findings, most severe first, and
@@ -123,14 +150,18 @@ func BuildBatchPrompt(in BatchPromptInput) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Fix %d Sentinel findings\n\n", len(in.Findings))
-	fmt.Fprintf(&b, "Sentinel found %d leaks in the app %q (appId %d). Fix them in the folder below, one at a time, and prove each fix with Sentinel.\n", len(in.Findings), in.AppName, in.AppID)
-	if in.Omitted > 0 {
-		fmt.Fprintf(&b, "Sentinel left out %d lower-severity findings from this report; they stay open for a later run.\n", in.Omitted)
+	if !in.Embedded {
+		fmt.Fprintf(&b, "# Fix %d Sentinel findings\n\n", len(in.Findings))
+		fmt.Fprintf(&b, "Sentinel found %d leaks in the app %q (appId %d). Fix them in the folder below, one at a time, and prove each fix with Sentinel.\n", len(in.Findings), in.AppName, in.AppID)
+		if in.Omitted > 0 {
+			fmt.Fprintf(&b, "Sentinel left out %d lower-severity findings from this report; they stay open for a later run.\n", in.Omitted)
+		}
+		b.WriteString("\n")
+		fmt.Fprintf(&b, "- Folder: %s\n", in.Folder)
+		fmt.Fprintf(&b, "- Branch (only if the folder is a git repo): `%s`\n\n", branch)
+	} else if in.Omitted > 0 {
+		fmt.Fprintf(&b, "Sentinel left out %d lower-severity findings from this report; they stay open for a later run.\n\n", in.Omitted)
 	}
-	b.WriteString("\n")
-	fmt.Fprintf(&b, "- Folder: %s\n", in.Folder)
-	fmt.Fprintf(&b, "- Branch (only if the folder is a git repo): `%s`\n\n", branch)
 
 	b.WriteString("## Findings, worst first\n\n")
 	b.WriteString("| # | Severity | Title | Location | Finding | Item |\n|---|---|---|---|---|---|\n")
@@ -160,17 +191,20 @@ func BuildBatchPrompt(in BatchPromptInput) string {
 
 	b.WriteString(secretsSection(in.Findings))
 	b.WriteString("## Rules\n")
-	b.WriteString("1. Work only inside the folder above. Do not change files outside it.\n")
-	b.WriteString("2. Work the findings in the order listed. Each one gets its own check and its own verdict.\n")
-	fmt.Fprintf(&b, "3. If the folder is a git repo, create and switch to the branch `%s` right before your first edit, not earlier, and keep every fix on it. Leave no empty branch behind if you end up changing nothing.\n", branch)
-	b.WriteString("4. If the folder is a git repo and was clean when you started, commit each fixed finding on its own with the message `sentinel: <finding title>`. If it was not clean, make no commits; leave the changes in the working tree and say so.\n")
-	fmt.Fprintf(&b, "5. Confirm each finding is real first: find the code it describes in the folder. Sentinel's detectors are heuristics and can be wrong. A false positive is one of these after a real search: the code is not in the folder; the file only declares data shapes or calls an API and holds no business rule; the match is in tooling, a test or a fixture that does not ship; or the value is a public-by-design key. For a false positive, make no edit, do not call `verify_fix`, and call the Sentinel MCP tool `dismiss_finding` with appId %d, that finding's item id and a reason of 20 to 300 characters that names what you searched and why it is not a leak. Never dismiss to avoid hard work: a real leak stays open and you fix it, and a finding you are unsure about stays open; report it with what you searched.\n", in.AppID)
-	b.WriteString("6. Make the smallest change that removes each leak, at the flagged location. Keep the app building and behaving the same. Do not remove product features, screens or data to satisfy a heuristic.\n")
-	fmt.Fprintf(&b, "7. After each fix, call the Sentinel MCP tool `verify_fix` with appId %d and that finding's item id. Read the verdict. `closed` means the leak is gone. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times per finding. `needs_human` means stop that finding and report it.\n", in.AppID)
-	b.WriteString("8. Do not edit test expectations. Do not disable or weaken the Sentinel scanner.\n")
-	b.WriteString("9. Do not print or commit secret values.\n")
-	b.WriteString("10. If the Sentinel MCP tools are not available in this session, say so and tell the user to press Rescan in Sentinel instead.\n")
-	b.WriteString("11. Finish with one table: finding, what changed (or why it was skipped), and the verdict (`closed`, `still_open`, `needs_human`, `false positive` for a finding you dismissed with `dismiss_finding`, or `not attempted`).\n")
+	rule := ruleNumber(&b)
+	rule("Work only inside the folder above. Do not change files outside it.\n")
+	rule("Work the findings in the order listed. Each one gets its own check and its own verdict.\n")
+	if !in.Embedded {
+		rule("If the folder is a git repo, create and switch to the branch `%s` right before your first edit, not earlier, and keep every fix on it. Leave no empty branch behind if you end up changing nothing.\n", branch)
+		rule("If the folder is a git repo and was clean when you started, commit each fixed finding on its own with the message `sentinel: <finding title>`. If it was not clean, make no commits; leave the changes in the working tree and say so.\n")
+	}
+	rule("Confirm each finding is real first: find the code it describes in the folder. Sentinel's detectors are heuristics and can be wrong. A false positive is one of these after a real search: the code is not in the folder; the file only declares data shapes or calls an API and holds no business rule; the match is in tooling, a test or a fixture that does not ship; or the value is a public-by-design key. For a false positive, make no edit, do not call `verify_fix`, and call the Sentinel MCP tool `dismiss_finding` with appId %d, that finding's item id and a reason of 20 to 300 characters that names what you searched and why it is not a leak. Never dismiss to avoid hard work: a real leak stays open and you fix it, and a finding you are unsure about stays open; report it with what you searched.\n", in.AppID)
+	rule("Make the smallest change that removes each leak, at the flagged location. Keep the app building and behaving the same. Do not remove product features, screens or data to satisfy a heuristic.\n")
+	rule("After each fix, call the Sentinel MCP tool `verify_fix` with appId %d and that finding's item id. Read the verdict. `closed` means the leak is gone. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times per finding. `needs_human` means stop that finding and report it.\n", in.AppID)
+	rule("Do not edit test expectations. Do not disable or weaken the Sentinel scanner.\n")
+	rule("Do not print or commit secret values.\n")
+	rule("If the Sentinel MCP tools are not available in this session, say so and tell the user to press Rescan in Sentinel instead.\n")
+	rule("Finish with one table: finding, what changed (or why it was skipped), and the verdict (`closed`, `still_open`, `needs_human`, `false positive` for a finding you dismissed with `dismiss_finding`, or `not attempted`).\n")
 	return b.String()
 }
 
@@ -250,6 +284,9 @@ type ProtectionInput struct {
 	// install has no key: a stack with no generator still needs the spec, and the
 	// spec names the key as the one Sentinel holds.
 	PublicKey ed25519.PublicKey
+	// Embedded writes the body of a combined hand-off: the combined header owns
+	// the app, the branch and the commits, so this brief leaves them out.
+	Embedded bool
 }
 
 // BuildProtectionPrompt is the markdown report a coding agent starts from when the
@@ -270,11 +307,13 @@ func BuildProtectionPrompt(in ProtectionInput) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Add %d Sentinel protection%s to %s\n\n", len(in.Items), plural(len(in.Items), "", "s"), in.AppName)
-	fmt.Fprintf(&b, "These are protections, not findings: nothing here is scored, and none of it is a leak. Add them so copying the app costs more and so a copy can be traced back to this one. Work them in the order listed and prove each one with Sentinel.\n\n")
-	fmt.Fprintf(&b, "- App: %s (appId %d)\n", in.AppName, in.AppID)
-	fmt.Fprintf(&b, "- Folder: %s\n", in.Folder)
-	fmt.Fprintf(&b, "- Branch (only if the folder is a git repo): `%s`\n\n", branch)
+	if !in.Embedded {
+		fmt.Fprintf(&b, "# Add %d Sentinel protection%s to %s\n\n", len(in.Items), plural(len(in.Items), "", "s"), in.AppName)
+		fmt.Fprintf(&b, "These are protections, not findings: nothing here is scored, and none of it is a leak. Add them so copying the app costs more and so a copy can be traced back to this one. Work them in the order listed and prove each one with Sentinel.\n\n")
+		fmt.Fprintf(&b, "- App: %s (appId %d)\n", in.AppName, in.AppID)
+		fmt.Fprintf(&b, "- Folder: %s\n", in.Folder)
+		fmt.Fprintf(&b, "- Branch (only if the folder is a git repo): `%s`\n\n", branch)
+	}
 
 	b.WriteString("## The app Sentinel sees\n\n")
 	b.WriteString(profileSection(in.Profile))
@@ -308,17 +347,20 @@ func BuildProtectionPrompt(in ProtectionInput) string {
 	}
 
 	b.WriteString("## Rules\n")
-	b.WriteString("1. Work only inside the folder above. Do not change files outside it.\n")
-	fmt.Fprintf(&b, "2. If the folder is a git repo, create and switch to the branch `%s` right before your first edit, not earlier, and keep every protection on it. Leave no empty branch behind if you end up changing nothing.\n", branch)
-	b.WriteString("3. Never put `AGENTS.md` at the repository root; it goes only in the detected public web root (skip it when that is the repo root). `llms.txt` and `robots.txt` may go at the root.\n")
-	b.WriteString("4. Never overwrite a file the owner wrote. A file that exists without the visible line `Generated by Sentinel for <app>.` is theirs: leave it alone and say so.\n")
-	b.WriteString("5. Never commit `.sentinel/`. The trap content carries the marks Sentinel later searches for, and this repository may be public; it is git-ignored on purpose and ships with the server, not with the source.\n")
-	b.WriteString("6. Never link the trap prefix from any page, sitemap or navigation. Nothing Sentinel writes is hidden, but it must not be advertised either.\n")
-	b.WriteString("7. Never publish trap content yourself. Do not write `.sentinel/trap.json` or its signature: signing is a person's action in Sentinel, and content an agent signs is content no human reviewed.\n")
-	fmt.Fprintf(&b, "8. When a protection is in place, call the Sentinel MCP tool `verify_fix` with appId %d and that item's id. Read the verdict. `closed` means it is in place. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times in total. `closed_source_only` (T-canaries with no build) means every mark is in the source but nothing proved it ships. `cannot_verify` means stop and report it.\n", in.AppID)
-	b.WriteString("9. `M-trap` stays `still_open` until a person publishes its content in Sentinel: the code alone serves nothing. Report that as done-pending-publish, not as a failure.\n")
-	b.WriteString("10. If the Sentinel MCP tools are not available in this session, say so and tell the user to press the matching button in Sentinel instead.\n")
-	b.WriteString("11. Finish with one table: protection, what changed, and the verdict (`closed`, `still_open`, `cannot_verify`, or `skipped` with the reason).\n")
+	rule := ruleNumber(&b)
+	rule("Work only inside the folder above. Do not change files outside it.\n")
+	if !in.Embedded {
+		rule("If the folder is a git repo, create and switch to the branch `%s` right before your first edit, not earlier, and keep every protection on it. Leave no empty branch behind if you end up changing nothing.\n", branch)
+	}
+	rule("Never put `AGENTS.md` at the repository root; it goes only in the detected public web root (skip it when that is the repo root). `llms.txt` and `robots.txt` may go at the root.\n")
+	rule("Never overwrite a file the owner wrote. A file that exists without the visible line `Generated by Sentinel for <app>.` is theirs: leave it alone and say so.\n")
+	rule("Never commit `.sentinel/`. The trap content carries the marks Sentinel later searches for, and this repository may be public; it is git-ignored on purpose and ships with the server, not with the source.\n")
+	rule("Never link the trap prefix from any page, sitemap or navigation. Nothing Sentinel writes is hidden, but it must not be advertised either.\n")
+	rule("Never publish trap content yourself. Do not write `.sentinel/trap.json` or its signature: signing is a person's action in Sentinel, and content an agent signs is content no human reviewed.\n")
+	rule("When a protection is in place, call the Sentinel MCP tool `verify_fix` with appId %d and that item's id. Read the verdict. `closed` means it is in place. `still_open` means read its detail, fix it, and call `verify_fix` again; try at most 3 times in total. `closed_source_only` (T-canaries with no build) means every mark is in the source but nothing proved it ships. `cannot_verify` means stop and report it.\n", in.AppID)
+	rule("`M-trap` stays `still_open` until a person publishes its content in Sentinel: the code alone serves nothing. Report that as done-pending-publish, not as a failure.\n")
+	rule("If the Sentinel MCP tools are not available in this session, say so and tell the user to press the matching button in Sentinel instead.\n")
+	rule("Finish with one table: protection, what changed, and the verdict (`closed`, `still_open`, `cannot_verify`, or `skipped` with the reason).\n")
 	return b.String()
 }
 

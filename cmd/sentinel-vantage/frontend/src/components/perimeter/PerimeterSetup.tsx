@@ -7,6 +7,7 @@ import {
 } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
 import { hasNativePicker, pickFolder } from '../../lib/pickFolder'
+import { AgentLaunch } from '../agent/AgentLaunch'
 import { Button } from '../ui/button'
 import { problemOf } from './format'
 
@@ -23,6 +24,7 @@ export function PerimeterSetup({
   appId,
   appName,
   appUrl,
+  hasFolder,
   overview,
   onChanged,
   onSelfTest,
@@ -32,6 +34,8 @@ export function PerimeterSetup({
   appId: number
   appName: string
   appUrl?: string
+  /** The app's source folder: without one the agent has nothing to write into. */
+  hasFolder: boolean
   overview: PerimeterOverview
   onChanged: () => void
   onSelfTest: () => void
@@ -159,6 +163,28 @@ export function PerimeterSetup({
         Perimeter runs next to your app on its server. Sentinel writes the package, you start it
         with Docker, then Sentinel connects to it over a pinned certificate.
       </p>
+
+      <div className="mt-3 border border-seam/60 bg-void px-3 py-3">
+        <p className="max-w-[70ch] text-[12px] leading-[1.55] text-ash">
+          Or hand the gateway config to your own coding agent: it writes the file into the app's
+          folder, and you still start it on the server and connect it below.
+        </p>
+        <div className="mt-2">
+          <AgentLaunch
+            appId={appId}
+            items={['P-perimeter']}
+            label="Put it in front with my agent"
+            size="sm"
+            align="start"
+            disabled={!hasFolder}
+          />
+          {!hasFolder && (
+            <p className="mt-1.5 text-[11px] leading-relaxed text-ash">
+              Add {appName}’s source folder on the Apps screen to let your agent do this.
+            </p>
+          )}
+        </div>
+      </div>
 
       {/* Step 1 */}
       <div className="mt-4 border-t border-seam/60 pt-4">

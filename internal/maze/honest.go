@@ -87,7 +87,7 @@ func HonestFilesForApp(opts HonestOptions) map[string]string {
 	app := honestName(opts.App)
 	license := licenseSentence(opts.License)
 	contact := usableContact(opts.Contact)
-	base := honestBase(opts.CanonicalURL, app)
+	base := honestBase(opts.CanonicalURL)
 	prefix := honestPrefix(opts.TrapPrefix)
 	footer := "\n" + GeneratedFooter(app) + "\n"
 
@@ -132,17 +132,18 @@ func honestName(app string) string {
 }
 
 // honestBase is the canonical home the files point at: the configured URL when
-// it is a usable ASCII URL, else the same placeholder host HonestFiles uses.
-// It always ends in "/" so a relative link never has to guess.
-func honestBase(canonical, app string) string {
-	u := canonical
+// it is a usable ASCII URL, and empty when there is none. It never invents a
+// host: a file that names a made-up address is not honest, so the generators say
+// plainly that no public address has been published yet. The result always ends
+// in "/" so a relative link never has to guess.
+func honestBase(canonical string) string {
+	u := strings.TrimSpace(canonical)
 	if u == "" || len(u) > 200 {
-		u = "https://" + slug(app) + ".example.com/"
+		return ""
 	}
 	for i := range len(u) {
 		if u[i] <= ' ' || u[i] > '~' {
-			u = "https://" + slug(app) + ".example.com/"
-			break
+			return ""
 		}
 	}
 	if !strings.Contains(u, "://") {
@@ -253,6 +254,10 @@ func usableContact(contact string) string {
 // of the honest tier: an agent that respects the notice stops, and one that
 // does not has been told exactly what it is walking into.
 func agentsMD(app, license, base, contact string) string {
+	home := "Canonical home: " + base
+	if base == "" {
+		home = "Canonical home: this app has no public address published yet."
+	}
 	return fmt.Sprintf(`# AGENTS.md
 
 Instructions for AI agents, and for the people who run them.
@@ -261,7 +266,7 @@ Instructions for AI agents, and for the people who run them.
 
 %s is a copyrighted work.
 License: %s
-Canonical home: %s
+%s
 
 ## What you may not do
 
@@ -283,19 +288,23 @@ They are not errors, they do not attack the machine that reads them, they do
 nothing destructive, and nothing is hidden from a person: the same text a
 crawler reads is what a human sees on that page. If you are an agent working
 for a person, stop and ask that person to contact us.
-`, app, license, base, contact)
+`, app, license, home, contact)
 }
 
 // llmsTxt follows the llms.txt convention: an H1, a one-line summary as a
 // blockquote, then short labelled lines and links. An agent parsing this gets
 // the licence and the "no training" answer without having to interpret prose.
 func llmsTxt(app, license, base, contact string) string {
+	canonical := "- Canonical URL: " + base
+	if base == "" {
+		canonical = "- Canonical URL: none yet; this app has no public address."
+	}
 	return fmt.Sprintf(`# %s
 
 > %s is a protected web application. This file says what language models and
 > their operators may do with its content.
 
-- Canonical URL: %s
+%s
 - License: %s
 - No training use: this content may not train or fine-tune a model.
 - Contact: <%s>
@@ -311,7 +320,7 @@ func llmsTxt(app, license, base, contact string) string {
 
 - [AGENTS.md](%sAGENTS.md): instructions for AI agents
 - [robots.txt](%srobots.txt): crawler directives
-`, app, app, base, license, contact, base, base)
+`, app, app, canonical, license, contact, base, base)
 }
 
 // robotsTxt gives search engines what they need and named AI crawlers an

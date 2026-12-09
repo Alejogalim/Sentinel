@@ -35,6 +35,8 @@ export type CoreApp = {
 /** One leak, per the WORKFLOW.md finding contract. */
 export type Finding = {
   id: string
+  /** The stable fingerprint: item ids are "D-" plus this, not the display id. */
+  fp?: string
   severity: 'critical' | 'high' | 'medium' | 'low'
   category:
     | 'secret'
@@ -205,20 +207,43 @@ export type AgentsResponse = {
   agents: AgentInfo[]
 }
 
+/** The sections that change the user's code, in the order the launcher uses. */
+export type PendingSection = 'perimeter' | 'dragnet' | 'carbon' | 'tripwire' | 'maze' | 'build'
+
+/** One thing still to do for an app, from GET /api/agent/pending. */
+export type PendingItem = {
+  id: string
+  section: PendingSection
+  title: string
+  status: string
+}
+
 /**
- * What POST /api/dragnet/agent/launch reports. A dry run returns no `launched`
- * and no `dir`; it returns the report `prompt` for the user to copy instead.
+ * What POST /api/agent/launch reports. A dry run returns no `launched` and no
+ * `dir`; it returns the report `prompt` for the user to copy instead.
  */
 export type AgentLaunchResult = {
   launched: boolean
-  agent: string
+  agent: AgentInfo['id']
   /** Empty or absent means the agent's own default model. */
   model?: string
   dir?: string
   terminal?: string
   prompt?: string
-  /** How many findings the report covers (1 for a single finding). */
+  /** How many items the report covers (1 for a single item). */
   count?: number
+  /** The sections the session touches, in the order they appear in the report. */
+  sections?: PendingSection[]
+}
+
+/** The launcher's request: exactly one of `items` (non-empty) or `analyze`. */
+export type AgentLaunchOptions = {
+  items?: string[]
+  /** A read-only session: the agent writes the plan itself through the MCP tool. */
+  analyze?: boolean
+  agent: AgentInfo['id']
+  model?: string
+  dryRun?: boolean
 }
 
 /** One stored scan of an app, oldest first in GET /api/dragnet/history. `score` is hardening (100 - exposure); `model` 1 rows have no exposure. */
@@ -548,6 +573,8 @@ export type MazeProblem = {
   field: string
   rule: string
   detail: string
+  /** The offending text or value, shown only behind the technical-details disclosure. */
+  raw?: string
   severity: 'block' | 'warn'
 }
 
@@ -562,6 +589,46 @@ export type MazeApproval = {
   bundle: MazeBundle
   problems: MazeProblem[]
   approved: boolean
+}
+
+/** One tracked file that names a trap route or a canary. */
+export type MazeLeak = { file: string; line: number; what: string }
+
+/** What GET /api/maze/status answers: one app's published content, gateway and results. */
+export type MazeStatus = {
+  perimeter: {
+    connected: boolean
+    publicUrl?: string
+    /** When the bundle Perimeter is serving now was signed. */
+    servingSignedAt?: string
+    /** True when the gateway is serving the newest bundle Sentinel signed. */
+    match: boolean
+  }
+  /** Null before the first publish. */
+  published: {
+    signedAt: string
+    ageDays: number
+    honest: number
+    traps: number
+  } | null
+  repo: {
+    /** False when the app has no source folder to read. */
+    checked: boolean
+    /** False when only part of the repo could be read; missing on cores before the field. */
+    complete?: boolean
+    /** Why the check was partial, in a sentence written for the person. */
+    reason?: string
+    leaks: MazeLeak[]
+    sentinelIgnored: boolean
+  }
+  served: { path: string; status: number; ok: boolean }[]
+  results: {
+    honestReads: number
+    trapsServed: number
+    flaggedSessions: number
+    /** When the counts started. */
+    since: string
+  }
 }
 
 /** Every kind Tripwire generates. Older cores only send the four code kinds. */
@@ -1931,28 +1998,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId, findingId, ...opts }),
     }),
-  // The launcher routes are newer than the shell: a core built before them answers
-  // 404 (and an unfinished one 501). AgentFixDialog shows that inline.
+  // The agent routes are newer than the shell: a core built before them answers
+  // 404 (and an unfinished one 501). Callers show that inline.
   agents: () => request<AgentsResponse>('/api/agents'),
-  agentLaunch: (
-    appId: number,
-    findingId: string,
-    opts: { agent: AgentInfo['id']; model?: string; dryRun?: boolean },
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
+  /** One session with the user's own coding agent: `items`, or `analyze: true`. */
+  agentLaunch: (appId: number, opts: AgentLaunchOptions) =>
+    request<AgentLaunchResult>('/api/agent/launch', {
       method: 'POST',
-      body: JSON.stringify({ appId, findingId, ...opts }),
+      body: JSON.stringify({
+        appId,
+        agent: opts.agent,
+        ...(opts.items && opts.items.length > 0 ? { items: opts.items } : {}),
+        ...(opts.analyze ? { analyze: true } : {}),
+        ...(opts.model?.trim() ? { model: opts.model.trim() } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+      }),
     }),
-  /** One report for many findings: `findingIds`, or `all` for every open finding. */
-  agentLaunchMany: (
-    appId: number,
-    scope: { findingIds?: string[]; all?: boolean },
-    opts: { agent: AgentInfo['id']; model?: string; dryRun?: boolean },
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
-      method: 'POST',
-      body: JSON.stringify({ appId, ...scope, ...opts }),
-    }),
+  /** Every change this app still needs, grouped by section by the caller. */
+  agentPending: (appId: number) =>
+    request<{ items: PendingItem[] }>(`/api/agent/pending?appId=${appId}`),
   dragnetHistory: (appId: number, limit = 30) =>
     request<ScanPoint[]>(`/api/dragnet/history?appId=${appId}&limit=${limit}`),
   dragnetApplyAll: (appId: number, opts?: { branch?: boolean }) =>
@@ -2018,17 +2082,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ appId }),
     }),
-  /** Hands the selected protections to the user's own coding agent. */
-  agentLaunchProtections: (
-    appId: number,
-    ids: string[],
-    agent: AgentInfo['id'],
-    model?: string,
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
-      method: 'POST',
-      body: JSON.stringify({ appId, protectionIds: ids, agent, model: model?.trim() || undefined }),
-    }),
   // Witness routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Witness.tsx shows both inline as "not in
   // this build yet", so the screen never disappears behind an error.
@@ -2085,6 +2138,8 @@ export const api = {
     }),
   // 404 here is the normal state before the first approval, not an error.
   mazeBundle: (appId: number) => request<MazeBundle>(`/api/maze/bundle?appId=${appId}`),
+  /** One read for the whole screen: gateway, published content, repo leaks, served checks and results. */
+  mazeStatus: (appId: number) => request<MazeStatus>(`/api/maze/status?appId=${appId}`),
   // Tripwire routes are newer than the shell: a core built before them answers
   // 404 (and an unfinished one 501). Tripwire.tsx says so inline instead of
   // failing the screen.
@@ -2220,32 +2275,6 @@ export const api = {
     request<CarbonMeasurement[]>(`/api/carbon/measurements?appId=${appId}`),
   carbonVerifyResult: (appId: number) =>
     request<CarbonVerifyResult>(`/api/carbon/verify?appId=${appId}`),
-  /**
-   * Hands the selected hardening items to the user's own agent in a terminal.
-   * `analyze: true` is the other scope: the agent writes the plan itself and
-   * submits it through the Sentinel MCP tool; `dryRun` answers with the prompt.
-   */
-  carbonAgentLaunch: (
-    appId: number,
-    opts: {
-      agent: AgentInfo['id']
-      model?: string
-      hardeningIds?: string[]
-      analyze?: boolean
-      dryRun?: boolean
-    },
-  ) =>
-    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
-      method: 'POST',
-      body: JSON.stringify({
-        appId,
-        hardeningIds: opts.hardeningIds ?? [],
-        agent: opts.agent,
-        ...(opts.model ? { model: opts.model } : {}),
-        ...(opts.analyze ? { analyze: true } : {}),
-        ...(opts.dryRun ? { dryRun: true } : {}),
-      }),
-    }),
 
 
   // Vantage routes are newer than the shell: a core built before them answers

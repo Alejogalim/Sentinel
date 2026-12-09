@@ -73,8 +73,13 @@ func registerFortifyRoutes(mux *http.ServeMux, st *store.Store, loadAISettings f
 			return
 		}
 		canonical := strings.TrimSpace(body.CanonicalURL)
-		contact := strings.TrimSpace(body.Contact)
-		license := strings.TrimSpace(body.License)
+		license, contact, err := normalizeTerms(body.License, body.Contact)
+		if err != nil {
+			if !writeTermsError(w, err) {
+				writeError(w, http.StatusUnprocessableEntity, err)
+			}
+			return
+		}
 		// Every value is written verbatim into a plain ASCII file an agent reads,
 		// so the form is validated with the same rule the writer applies.
 		if !protect.UsableCanonicalURL(canonical) {

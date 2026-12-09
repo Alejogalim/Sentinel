@@ -154,7 +154,32 @@ func (e *mcpEnv) tools() []mcp.Tool {
 			InputSchema: schema(`{"appId":{"type":"integer","minimum":1},"maxItems":{"type":"integer","minimum":1,"maximum":25}}`, []string{"appId"}),
 			Call:        e.toolFixPlan,
 		},
+		{
+			Name:        "maze_status",
+			Description: "What Maze published for an app and what is happening now: whether Perimeter serves the same signed bundle, the honest files the protected public URL answers, whether the app's git-tracked files leak a trap route or a canary or hidden Unicode, and the real honest reads, traps served and flagged sessions from Perimeter. Read-only; the checks carry a self-test nonce so they never score as a copier or a reader.",
+			InputSchema: schema(`{"appId":{"type":"integer","minimum":1}}`, []string{"appId"}),
+			Call:        e.toolMazeStatus,
+		},
 	}
+}
+
+// toolMazeStatus calls the core's own status route, so the tool and the Maze
+// screen always answer from the same reads.
+func (e *mcpEnv) toolMazeStatus(ctx context.Context, args json.RawMessage) (any, error) {
+	var a struct {
+		AppID int64 `json:"appId"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if _, err := e.app(ctx, a.AppID); err != nil {
+		return nil, err
+	}
+	var out mazeStatus
+	if err := e.call(ctx, http.MethodGet, fmt.Sprintf("/api/maze/status?appId=%d", a.AppID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // setupTools are the tools added after the fix tools: registering an app, the

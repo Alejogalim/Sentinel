@@ -81,6 +81,7 @@ type perimeterClientInfo struct {
 	LastPath     string                  `json:"lastPath"`
 	TopPaths     []perimeterPathCount    `json:"topPaths"`
 	MarksServed  int                     `json:"marksServed"`
+	HonestReads  int                     `json:"honestReads"`
 	Attacks      int                     `json:"attacks"`
 	Policy       string                  `json:"policy"`
 	AllowedUntil string                  `json:"allowedUntil"`

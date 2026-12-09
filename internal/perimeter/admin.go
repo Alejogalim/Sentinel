@@ -214,8 +214,9 @@ func (g *Gateway) serveStatus(w http.ResponseWriter, r *http.Request) {
 		when := last
 		lastPtr = &when
 	}
+	bundle := g.servedBundle()
 	writeJSON(w, http.StatusOK, statusBody{
-		App:           statusApp(cfg, g.bundle),
+		App:           statusApp(cfg, bundle),
 		Listen:        cfg.Listen,
 		Upstream:      cfg.Upstream,
 		PublicURL:     public,
@@ -223,7 +224,7 @@ func (g *Gateway) serveStatus(w http.ResponseWriter, r *http.Request) {
 		Version:       Version,
 		UpstreamUp:    up,
 		LastRequestAt: lastPtr,
-		Bundle:        bundleStatus(cfg, g.bundle),
+		Bundle:        bundleStatus(cfg, bundle),
 		Model: statusModel{
 			N:      g.model.N,
 			AUC:    g.model.AUC,
@@ -257,7 +258,11 @@ func bundleStatus(cfg Config, b Bundle) statusBundle {
 		source = "honest-only"
 	}
 	signed := ""
-	if day, err := time.Parse("2006-01-02", strings.TrimSpace(b.Rotation)); err == nil {
+	if at, err := time.Parse(time.RFC3339, strings.TrimSpace(b.SignedAt)); err == nil {
+		signed = at.UTC().Format(time.RFC3339)
+	} else if day, err := time.Parse("2006-01-02", strings.TrimSpace(b.Rotation)); err == nil {
+		// Older bundles carry only the day they belong to. A screen still gets
+		// a date; new bundles carry the exact signing moment.
 		signed = day.UTC().Format(time.RFC3339)
 	}
 	return statusBundle{

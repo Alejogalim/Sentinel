@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Alejogalim/sentinel/internal/perimeter"
+	"github.com/Alejogalim/sentinel/internal/store"
 )
 
 // isolateHome points HOME at a temp dir, so the maze directory and the Vouch key
@@ -26,10 +28,11 @@ func isolateHome(t *testing.T) string {
 // protectUpstream is the upstream the protect tests front.
 const protectUpstream = "http://127.0.0.1:8080"
 
-// TestProtectPreviewApplyVerifyCloses walks protect on a folder app: the preview
-// names sentinel/perimeter.yaml, the self-check loads it, apply writes it in
-// place, and verify_fix closes only for the upstream that was written.
-func TestMCPProtectPreviewApplyVerifyCloses(t *testing.T) {
+// TestProtectPreviewApplyVerify is the file half of P-perimeter: the preview
+// names sentinel/perimeter.yaml, the self-check loads it, and apply writes it in
+// place. verify_fix does not close on the file alone: with no gateway in front
+// of the app it stays open, and says what is missing.
+func TestMCPProtectPreviewApplyVerify(t *testing.T) {
 	isolateHome(t)
 	f := newWriteFixture(t)
 
@@ -79,16 +82,78 @@ func TestMCPProtectPreviewApplyVerifyCloses(t *testing.T) {
 	}
 
 	v := f.callTool(t, "verify_fix", map[string]any{"appId": f.app.ID, "itemId": "P-perimeter", "upstream": protectUpstream})
-	if v.isError || v.structured["verdict"] != "closed" || v.structured["status"] != "verified" {
-		t.Fatalf("verify = %s, want closed and verified", v.raw)
+	detail, _ := v.structured["detail"].(string)
+	if v.isError || v.structured["verdict"] != "still_open" || !strings.Contains(detail, "not connected") {
+		t.Fatalf("verify with no gateway = %s, want still_open naming the missing connection", v.raw)
 	}
+	t.Logf("MEASURE: protect self-check loads=%v upstream=%v, verify=%s (%s)", check["loads"], check["upstream"], v.structured["verdict"], detail)
+}
 
-	// A different upstream does not close it, and the same diff is not applied twice.
-	other := f.callTool(t, "verify_fix", map[string]any{"appId": f.app.ID, "itemId": "P-perimeter", "upstream": "http://127.0.0.1:9090"})
-	if other.isError || other.structured["verdict"] != "still_open" {
-		t.Fatalf("verify for another upstream = %s, want still_open", other.raw)
+// TestVerifyPerimeterClosesAfterTheSelfTestPasses: the gateway answers, Sentinel's
+// scripted client goes through it, and the gateway reports that client stopped.
+// That is the only way P-perimeter closes.
+func TestMCPVerifyPerimeterClosesAfterTheSelfTestPasses(t *testing.T) {
+	isolateHome(t)
+	f := newWriteFixture(t)
+	gw, srv := newFakeGateway(t, "")
+	gw.clients = []perimeterClientInfo{{
+		ID: "selftest00000001", UA: selftestUA, UALabel: "Chrome 131", State: "stopped",
+		Records: 48, Budget: 300, MarksServed: 2, Why: []string{"records budget"},
+	}}
+	remoteTarget(t, f.env.st, f.app.ID, srv.URL, "", "")
+
+	v := f.callTool(t, "verify_fix", map[string]any{"appId": f.app.ID, "itemId": "P-perimeter"})
+	if v.isError || v.structured["verdict"] != "closed" || v.structured["status"] != "verified" {
+		t.Fatalf("verify through a healthy gateway = %s, want closed and verified", v.raw)
 	}
-	t.Logf("MEASURE: protect self-check loads=%v upstream=%v, verify=%s", check["loads"], check["upstream"], v.structured["verdict"])
+	rows, err := f.env.st.LedgerFor(context.Background(), f.app.ID, itemPerimeter)
+	if err != nil || len(rows) == 0 || rows[len(rows)-1].Verdict != "closed" {
+		t.Fatalf("the passing verdict was not recorded: rows=%+v err=%v", rows, err)
+	}
+}
+
+// TestVerifyPerimeterNamesABypass: the gateway answers, but the app's own public
+// address answers without its marker, so a copier can skip Perimeter. The
+// verdict stays open and quotes what the scripted client saw.
+func TestMCPVerifyPerimeterNamesABypass(t *testing.T) {
+	isolateHome(t)
+	f := newWriteFixture(t)
+	gw, srv := newFakeGateway(t, "")
+	gw.clients = []perimeterClientInfo{{
+		ID: "selftest00000001", UA: selftestUA, State: "stopped",
+		Records: 48, Why: []string{"records budget"},
+	}}
+	bypass := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>the app itself</html>"))
+	}))
+	t.Cleanup(bypass.Close)
+	if _, err := f.env.st.UpdateApp(context.Background(), f.app.ID, store.AppPatch{URL: &bypass.URL}); err != nil {
+		t.Fatal(err)
+	}
+	remoteTarget(t, f.env.st, f.app.ID, srv.URL, "", "")
+
+	v := f.callTool(t, "verify_fix", map[string]any{"appId": f.app.ID, "itemId": "P-perimeter"})
+	detail, _ := v.structured["detail"].(string)
+	if v.isError || v.structured["verdict"] != "still_open" || !strings.Contains(detail, "without going through Perimeter") {
+		t.Fatalf("verify with a bypass = %s, want still_open naming the bypass", v.raw)
+	}
+}
+
+// TestVerifyPerimeterSaysWhenTheSelfTestCannotRun: a connected gateway with no
+// public address leaves the test nothing to walk. The verdict is open and names
+// the one missing fact rather than claiming a pass.
+func TestMCPVerifyPerimeterSaysWhenTheSelfTestCannotRun(t *testing.T) {
+	isolateHome(t)
+	f := newWriteFixture(t)
+	gw, srv := newFakeGateway(t, "")
+	gw.publicURL = ""
+	remoteTarget(t, f.env.st, f.app.ID, srv.URL, "", "")
+
+	v := f.callTool(t, "verify_fix", map[string]any{"appId": f.app.ID, "itemId": "P-perimeter"})
+	detail, _ := v.structured["detail"].(string)
+	if v.isError || v.structured["verdict"] != "still_open" || !strings.Contains(detail, "public URL") {
+		t.Fatalf("verify without a public URL = %s, want still_open naming the public URL", v.raw)
+	}
 }
 
 // TestProtectRefusesABadUpstream: a missing, malformed or non-http upstream is
@@ -176,9 +241,6 @@ func TestMCPProtectKeepsTheHomeDirectoryOutOfTheRepo(t *testing.T) {
 	}
 	if strings.Contains(string(written), home) {
 		t.Fatalf("the repo file carries the home directory:\n%s", written)
-	}
-	if v := f.callTool(t, "verify_fix", map[string]any{"appId": f.app.ID, "itemId": "P-perimeter", "upstream": protectUpstream}); v.structured["verdict"] != "closed" {
-		t.Fatalf("verify = %s, want closed", v.raw)
 	}
 }
 

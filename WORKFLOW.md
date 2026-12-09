@@ -158,24 +158,26 @@ POST   /api/dragnet/fix/plan { appId } -> { fixes:[{findingId,title,kind,path,fi
 GET    /api/dragnet/history?appId=&limit= -> [ { scannedAt, score, findings, critical, high, medium, low } ]   oldest first, one row per stored report
                                          verify_fix (every item kind) ends with a fresh scan stored the same way, so the screen and the score follow the folder.
 GET    /api/agents                       -> { terminal:{found,name}, agents:[{id:"claude|codex|opencode",name,installed,models[]}] }
-POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? | protectionIds? | hardeningIds? | analyze? } -> { launched, agent, model, dir, terminal, prompt?, count? }
-                                         exactly one of findingId / findingIds[] / all:true / protectionIds[] / hardeningIds[] / analyze:true (400 otherwise);
-                                         protectionIds hands Fortify's protections over instead of findings: the prompt carries the profile,
-                                         each item's files and state, and the full middleware spec for an agent_only M-trap. An id not in the
-                                         plan is a 404. When T-canaries is among the ids the prompt also carries a Tripwire marks section:
-                                         every stored value verbatim (one per line), its kind, its placement, the per-kind shipping rule,
-                                         the prohibitions, "values must appear exactly, never paraphrased", and the loop
-                                         verify_fix {itemId:"T-canaries", build:true} in at most 3 rounds ending in a
-                                         mark | file:line | how it ships | verdict table. Only the automatic kinds can be written by
-                                         Sentinel; the agent places the rest. many findings = one report, most
-                                         severe first, fixed one by one with verify_fix after each, on branch sentinel/agent-<appId>-<UTC time>
-                                         hardeningIds hands Carbon's stored hardening plan over instead: the prompt carries the app
-                                         profile, the crown jewels, each item's why, evidence (file:line), steps, files and risk note,
-                                         and the rules: branch sentinel/carbon-<UTC>, one commit per item `sentinel: <title>`, never
-                                         weaken auth, CSP or security headers, no debugProtection/selfDefending/domainLock, never
-                                         obfuscate vendor code, keep behaviour and existing tests identical, verify_fix after each item
-                                         at most 3 times, and `git revert <sha>` when its detail starts "BROKE THE APP:". It ends in an
-                                         item | commit | verdict table. An id not in the stored plan is a 404; no plan is a 409.
+POST   /api/agent/launch { appId, items?[], analyze?, agent, model?, dryRun? } -> { launched, agent, model, dir, terminal, prompt?, count?, sections[] }
+                                         exactly one of items[] (non-empty, deduped) or analyze:true, else 400 "choose items or analyze";
+                                         agent and model are validated before anything else. Every id routes by prefix: D-* a stored
+                                         Dragnet finding (matched by its D-<fingerprint> item id), C-* a Carbon stored-plan item, T-canaries
+                                         a Tripwire protection, M-honest / M-trap Maze protections, H-build the production build, P-perimeter
+                                         the Perimeter gateway. An id with no known prefix is a 400 naming it; a known prefix that is not in
+                                         its plan is a 404 (no Carbon plan yet is a 409).
+                                         One section returns that section's own report: one finding BuildPrompt, several BuildBatchPrompt
+                                         (worst first, one report, branch sentinel/agent-<appId>-<UTC time>); protections
+                                         BuildProtectionPrompt with the profile, each item's files and state, the full middleware spec for an
+                                         agent_only M-trap, and — when T-canaries is included — every stored mark verbatim, its kind,
+                                         placement and shipping rule plus the verify_fix {itemId:"T-canaries", build:true} loop in at most 3
+                                         rounds ending in a mark | file:line | how it ships | verdict table; Carbon BuildHardeningPrompt with
+                                         the profile, crown jewels, evidence, steps, files, risk note and the branch sentinel/carbon-<UTC>,
+                                         one-commit-per-item and git-revert rules; Perimeter BuildPerimeterPrompt with upstream, public URL,
+                                         the exact MCP calls and the human deploy steps; H-build the build-config brief.
+                                         Several sections return one handoff.BuildCombinedPrompt document: one header and one set of session
+                                         rules, then "## Part N — <section>" per section with its own brief and its own Sentinel verify step,
+                                         and one final report table. `sections` names them in report order: perimeter, dragnet, carbon,
+                                         tripwire, maze, build.
                                          analyze:true hands the ANALYSIS itself to the agent: the prompt is the app's Carbon brief
                                          (handoff.BuildAnalysisPrompt) — the goal, what to read in the whole project, the detected
                                          profile and crown-jewel hints, the full catalog with strength/risk, the theater Sentinel
@@ -185,11 +187,19 @@ POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | f
                                          and "Your plan is in Sentinel → Fortify → Carbon" as the finish line. Sentinel validates,
                                          stores and measures it exactly as the cloud scan's own plan is validated, stored and measured.
                                          Fix with agent: opens a terminal in the app's folder and starts the chosen coding agent
-                                         with a report of the finding and the Sentinel MCP server (`sentinel-vantage mcp --write <folder>`).
-                                         dryRun launches nothing and returns the report as `prompt`. 400 unknown agent / bad model,
-                                         404 finding not in the app's report or protection/hardening item not in the plan,
-                                         409 no folder / no hardening plan / agent not installed / no terminal.
+                                         with the report and the Sentinel MCP server (`sentinel-vantage mcp --write <folder>`; analyze
+                                         attaches it read-only, so no tool can change a file). dryRun launches nothing and returns the
+                                         report as `prompt`. 400 unknown agent / bad model / unknown item; 404 app or an item not in its
+                                         plan; 409 no folder / no Carbon plan / agent not installed / no terminal.
                                          $SENTINEL_TERMINAL overrides the terminal command (the script path is appended).
+GET    /api/agent/pending?appId=         -> { items:[{id,section,title,status}] }   section ∈ dragnet|tripwire|carbon|maze|perimeter|build
+                                         every change the app still needs, read from each section's stored state (never scanned, built or
+                                         written): P-perimeter unless a Perimeter target exists and the last self-test passed with no bypass;
+                                         every open Dragnet finding as D-<fingerprint>; Carbon plan items not verified/skipped; Fortify
+                                         protections not applied/present/not_applicable (T-canaries under tripwire, M-honest/M-trap under
+                                         maze); H-build when the root's Vite config still has something to harden. Order: perimeter, dragnet,
+                                         carbon, tripwire, maze, build. Posture's "Protect everything with my agent" hands this list to the
+                                         launcher.
 POST   /api/dragnet/dismiss { appId, findingId, reason?, source?:"user|agent" } -> { fingerprint, score, exposure, dismissed }
                                         "Not an issue": the finding leaves the stored report, the exposure is recomputed, and every
                                          later scan (core, MCP, verify) drops that fingerprint for this app. 404 unknown finding; 400 reason > 300.

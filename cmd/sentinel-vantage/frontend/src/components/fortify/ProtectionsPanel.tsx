@@ -3,7 +3,6 @@ import { ChevronDown } from 'lucide-react'
 import {
   api,
   CoreError,
-  type AgentsResponse,
   type FortifyApplyResult,
   type FortifyPlan,
   type FortifyProfile,
@@ -15,8 +14,7 @@ import {
   type TrapPublish,
 } from '../../lib/api'
 import { cn } from '../../lib/utils'
-import type { AgentChoice } from '../dragnet/NextStep'
-import { AgentLaunchButton } from '../AgentLaunchButton'
+import { AgentLaunch } from '../agent/AgentLaunch'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { ProtectionPreviewDialog } from './ProtectionPreviewDialog'
@@ -115,9 +113,6 @@ export function ProtectionsPanel({
   appId,
   hasFolder,
   enabled,
-  choice,
-  agents,
-  onChoice,
   onToast,
 }: {
   appId: number
@@ -125,9 +120,6 @@ export function ProtectionsPanel({
   hasFolder: boolean
   /** False while the core is offline: nothing is read. */
   enabled: boolean
-  agents: AgentsResponse | null
-  choice: AgentChoice | null
-  onChoice: (c: AgentChoice) => void
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
   const headingId = useId()
@@ -158,8 +150,6 @@ export function ProtectionsPanel({
   const seeded = useRef(false)
   /** The gateway in front of this app, or null when the core has no Perimeter routes. */
   const [perimeter, setPerimeter] = useState<PerimeterOverview | null>(null)
-
-  const launching = useRef(false)
 
   const seq = useRef(0)
 
@@ -334,28 +324,6 @@ export function ProtectionsPanel({
     await load()
   }
 
-  async function launchAgent(c: AgentChoice) {
-    const ids = handoff.map((i) => i.id)
-    if (ids.length === 0 || launching.current) return
-    launching.current = true
-    setActionProblem(null)
-    setResult(null)
-    try {
-      const res = await api.agentLaunchProtections(appId, ids, c.agent, c.model)
-      if (!res.launched) {
-        setActionProblem('No terminal opened. Install a terminal the app can use, then try again.')
-        return
-      }
-      onChoice(c)
-      onToast(`Opened a terminal in ${res.dir || 'the app folder'}`)
-      setResult(`Handed ${ids.length} ${ids.length === 1 ? 'protection' : 'protections'} to your agent.`)
-    } catch (e) {
-      setActionProblem(problemOf(e))
-    } finally {
-      launching.current = false
-    }
-  }
-
   function openPreview(item: ProtectionItem) {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setPreviewFor(item)
@@ -473,7 +441,7 @@ export function ProtectionsPanel({
             })}
           </ul>
 
-          <PerimeterCard overview={perimeter} onOpen={() => navigateTo('live', 'perimeter')} />
+          <PerimeterCard appId={appId} overview={perimeter} onOpen={() => navigateTo('live', 'perimeter')} />
 
           {!hasFolder && (
             <p className="mt-3 text-[12px] text-ash">
@@ -516,13 +484,20 @@ export function ProtectionsPanel({
                     ? 'Applying…'
                     : `Apply selected${applicable.length > 0 ? ` (${applicable.length})` : ''}`}
                 </Button>
-                <AgentLaunchButton
-                  agents={agents}
-                  choice={choice}
+                <AgentLaunch
+                  appId={appId}
+                  items={handoff.map((i) => i.id)}
+                  label="Hand to agent"
                   disabled={handoff.length === 0}
-                  onChoice={onChoice}
-                  onLaunch={(c) => void launchAgent(c)}
-                  pickerLabel="Change the agent and model for protections"
+                  onLaunched={(res) => {
+                    setActionProblem(null)
+                    onToast(`Opened a terminal in ${res.dir || 'the app folder'}`)
+                    setResult(
+                      `Handed ${handoff.length} ${
+                        handoff.length === 1 ? 'protection' : 'protections'
+                      } to your agent.`,
+                    )
+                  }}
                 />
               </div>
             </div>
@@ -575,9 +550,11 @@ export function ProtectionsPanel({
 
 /** The fourth protection: the one that needs a server, offered last so files come first. */
 function PerimeterCard({
+  appId,
   overview,
   onOpen,
 }: {
+  appId: number
   overview: PerimeterOverview | null
   onOpen: () => void
 }) {
@@ -601,8 +578,9 @@ function PerimeterCard({
   }
 
   const test = overview.lastSelftest?.result
-  const done = overview.connected && test?.pass === true
   const bypass = Boolean(test?.bypass) || overview.needsYou.some((n) => n.kind === 'bypass')
+  const done = overview.connected && test?.pass === true && !bypass
+  const offerAgent = !done && !bypass
   const tone = done ? 'verdigris' : bypass ? 'ember' : overview.connected ? 'gold' : 'ash'
   const label = done ? 'Done' : bypass ? 'Bypass found' : overview.connected ? 'Connected' : 'Not set up'
   const detail = done
@@ -622,9 +600,20 @@ function PerimeterCard({
         </Badge>
       </div>
       <p className="mt-1 text-[12px] leading-[1.55] text-ash">{detail}</p>
-      <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={onOpen}>
-        Open Perimeter
-      </Button>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {offerAgent && (
+          <AgentLaunch
+            appId={appId}
+            items={['P-perimeter']}
+            label="Put it in front with my agent"
+            size="sm"
+            align="start"
+          />
+        )}
+        <Button type="button" variant="ghost" size="sm" onClick={onOpen}>
+          Open Perimeter
+        </Button>
+      </div>
     </div>
   )
 }

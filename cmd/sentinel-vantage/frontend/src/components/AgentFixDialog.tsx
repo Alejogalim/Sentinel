@@ -127,10 +127,18 @@ export function AgentFixDialog({
   const picked: AgentInfo | undefined = info?.agents.find((a) => a.id === agent)
   const modelText = model.trim()
   const modelOk = modelText === '' || MODEL_PATTERN.test(modelText)
+  /** The launcher's id for this finding: "D-" plus its fingerprint, not the display id. */
+  const itemID = finding?.fp ? `D-${finding.fp}` : null
   const canLaunch = Boolean(
-    finding && info?.terminal.found && picked?.installed && modelOk && !launched && busy === null,
+    finding &&
+      itemID &&
+      info?.terminal.found &&
+      picked?.installed &&
+      modelOk &&
+      !launched &&
+      busy === null,
   )
-  const canCopy = Boolean(finding && picked && modelOk && busy === null)
+  const canCopy = Boolean(finding && itemID && picked && modelOk && busy === null)
 
   function changeOpen(next: boolean) {
     // A launch or copy in flight must finish before the dialog goes away.
@@ -151,11 +159,12 @@ export function AgentFixDialog({
   }
 
   async function launch() {
-    if (!finding || !picked || !canLaunch) return
+    if (!finding || !itemID || !picked || !canLaunch) return
     setBusy('launch')
     setLaunchError(null)
     try {
-      const res = await api.agentLaunch(appId, finding.id, {
+      const res = await api.agentLaunch(appId, {
+        items: [itemID],
         agent: picked.id,
         model: modelText || undefined,
       })
@@ -169,12 +178,13 @@ export function AgentFixDialog({
   }
 
   async function copyReport() {
-    if (!finding || !picked || !canCopy) return
+    if (!finding || !itemID || !picked || !canCopy) return
     setBusy('copy')
     setCopyError(null)
     setCopied(false)
     try {
-      const res = await api.agentLaunch(appId, finding.id, {
+      const res = await api.agentLaunch(appId, {
+        items: [itemID],
         agent: picked.id,
         model: modelText || undefined,
         dryRun: true,
@@ -208,6 +218,11 @@ export function AgentFixDialog({
             <span className="uppercase tracking-widest">{finding.severity}</span>
             <span aria-hidden>·</span>
             <span className="font-mono text-ivory">{shortLocation(finding)}</span>
+          </p>
+        )}
+        {finding && !itemID && (
+          <p role="note" className="mt-3 text-[13px] leading-relaxed text-gold">
+            This report has no stable id yet. Scan again, then hand this finding over.
           </p>
         )}
 

@@ -17,9 +17,13 @@ import (
 
 // Bundle is the signed maze.bundle.json from the WORKFLOW.md contract.
 type Bundle struct {
-	V         int               `json:"v"`
-	App       string            `json:"app"`
-	Rotation  string            `json:"rotation"`
+	V        int    `json:"v"`
+	App      string `json:"app"`
+	Rotation string `json:"rotation"`
+	// SignedAt is the real moment Approve signed this bundle. Rotation is only
+	// the day it belongs to, so a screen that says "published 2 days ago" needs
+	// the exact time rather than midnight.
+	SignedAt  string            `json:"signedAt,omitempty"`
 	Files     map[string]string `json:"files"`
 	Decoys    []Decoy           `json:"decoys"`
 	Signature string            `json:"signature"`
@@ -34,11 +38,14 @@ type Decoy struct {
 }
 
 // Problem is one reason a draft may not ship. Severity is "block" for anything
-// that could harm a reader or a machine, "warn" for things worth seeing.
+// that could harm a reader or a machine, "warn" for things worth seeing. Detail
+// is the plain sentence a person reads; Raw keeps the technical error for the
+// disclosure, so the screen never has to show a rule name to explain a fallback.
 type Problem struct {
 	Field    string `json:"field"`
 	Rule     string `json:"rule"`
 	Detail   string `json:"detail"`
+	Raw      string `json:"raw,omitempty"`
 	Severity string `json:"severity"`
 }
 
@@ -56,6 +63,7 @@ func Blocking(ps []Problem) bool {
 // The bundle is signed, not encrypted: a copier can read it, which is the point.
 func Sign(b Bundle, key ed25519.PrivateKey) (Bundle, error) {
 	b.Signature = ""
+	b.SignedAt = time.Now().UTC().Format(time.RFC3339)
 	body, err := canonical(b)
 	if err != nil {
 		return b, err
@@ -89,9 +97,10 @@ func canonical(b Bundle) ([]byte, error) {
 		V        int               `json:"v"`
 		App      string            `json:"app"`
 		Rotation string            `json:"rotation"`
+		SignedAt string            `json:"signedAt,omitempty"`
 		Files    map[string]string `json:"files"`
 		Decoys   []Decoy           `json:"decoys"`
-	}{b.V, b.App, b.Rotation, b.Files, b.Decoys})
+	}{b.V, b.App, b.Rotation, b.SignedAt, b.Files, b.Decoys})
 }
 
 // RotationDate is the day a bundle belongs to. Rotation is daily so Maze content

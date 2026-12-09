@@ -934,3 +934,76 @@ func TestActivityWindows(t *testing.T) {
 		}
 	}
 }
+
+// TestFlaggedSessionsCountsSessions: two sessions behind one grouped client (the
+// same address and User-Agent) count as two flagged sessions, not one client.
+func TestFlaggedSessionsCountsSessions(t *testing.T) {
+	cfg := testConfig(testUpstream(t).URL)
+	cfg.Budget = Budget{CookielessPer10m: 1000, CookielessDataPer10m: 1000, RecordsPerSession: 1000, RecordsPerIPDay: 1000}
+	g := testGateway(t, cfg, &Model{B: 5})
+
+	// Each cookie-less request opens a session; the second scored request of a
+	// session is what crosses level 1.
+	start := func(page string) *http.Cookie {
+		return firstCookie(t, do(g, http.MethodGet, "http://gw/api/materials?page="+page))
+	}
+	first := start("1")
+	second := start("2")
+	doAs(g, first, http.MethodGet, "http://gw/api/materials?page=3")
+	doAs(g, second, http.MethodGet, "http://gw/api/materials?page=4")
+
+	clients, _ := clientsOf(t, g, "?window=15m&all=1")
+	if len(clients) != 1 {
+		t.Fatalf("clients = %+v, want one grouped client", clients)
+	}
+	if clients[0].Sessions != 2 || clients[0].FlaggedSessions != 2 {
+		t.Fatalf("flagged sessions = %+v, want 2 of 2 sessions", clients[0])
+	}
+
+	// A second request on a session already counted does not count it again.
+	doAs(g, first, http.MethodGet, "http://gw/api/materials?page=5")
+	clients, _ = clientsOf(t, g, "?window=15m&all=1")
+	if clients[0].FlaggedSessions != 2 {
+		t.Fatalf("a repeat request recounted a session: %+v", clients[0])
+	}
+}
+
+// TestClientCountersSurviveRestart: honest reads and the two new counters are
+// written to the durable state and merged back on start.
+func TestClientCountersSurviveRestart(t *testing.T) {
+	cfg := testConfig(testUpstream(t).URL)
+	g := testGateway(t, cfg, nil)
+	sink := &stateRecordingSink{}
+	g.SetSink(sink)
+
+	g.ServeHTTP(httptest.NewRecorder(), browserHeaders(httptest.NewRequest(http.MethodGet, "http://gw/AGENTS.md", nil)))
+
+	sink.mu.Lock()
+	states := append([]StateRecord(nil), sink.states...)
+	sink.mu.Unlock()
+	var clientID string
+	for _, rec := range states {
+		if rec.Kind == StateClient && rec.HonestReads > 0 {
+			clientID = rec.ID
+		}
+	}
+	if clientID == "" {
+		t.Fatalf("no client state with honest reads was saved: %+v", states)
+	}
+
+	restored := testGateway(t, cfg, nil)
+	restored.SetSink(nil)
+	restored.RestoreState(append(states, StateRecord{
+		Kind: StateClient, ID: "flag-counter", DecoysServed: 2, FlaggedSessions: 1,
+	}), time.Now())
+	restored.mu.Lock()
+	c := restored.clients[clientID]
+	flagged := restored.clients["flag-counter"]
+	restored.mu.Unlock()
+	if c == nil || c.HonestReads != 1 {
+		t.Fatalf("honest reads after restart = %+v", c)
+	}
+	if flagged == nil || flagged.DecoysServed != 2 || flagged.FlaggedSessions != 1 {
+		t.Fatalf("new counters after restart = %+v", flagged)
+	}
+}

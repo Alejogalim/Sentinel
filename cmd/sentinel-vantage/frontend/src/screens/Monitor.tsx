@@ -501,6 +501,7 @@ export function Monitor() {
                   appId={selectedId ?? 0}
                   appName={appName}
                   appUrl={app?.url}
+                  hasFolder={Boolean(app?.hasFolder)}
                   overview={overview}
                   onChanged={() => void loadOverview()}
                   onSelfTest={() => void runSelfTest()}

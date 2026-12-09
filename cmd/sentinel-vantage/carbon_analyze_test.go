@@ -30,14 +30,14 @@ func TestAgentLaunchAnalyzeDryRunPrompt(t *testing.T) {
 	app := carbonTestApp(t, st)
 
 	// Two scopes are still one scope: 400, and no prompt.
-	res, payload := call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
-		"appId": app.ID, "agent": "claude", "analyze": true, "findingId": "F-001", "dryRun": true,
+	res, payload := call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
+		"appId": app.ID, "agent": "claude", "analyze": true, "items": []string{"M-honest"}, "dryRun": true,
 	})
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("analyze plus a finding = %d (%s), want 400", res.StatusCode, payload)
 	}
 
-	res, payload = call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
+	res, payload = call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
 		"appId": app.ID, "agent": "claude", "model": "sonnet", "analyze": true, "dryRun": true,
 	})
 	if res.StatusCode != http.StatusOK {
@@ -92,7 +92,7 @@ func TestAgentLaunchAnalyzeNeedsFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, payload := call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
+	res, payload := call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
 		"appId": app.ID, "agent": "claude", "analyze": true, "dryRun": true,
 	})
 	if res.StatusCode != http.StatusConflict {
@@ -287,7 +287,7 @@ func TestMCPSubmitHardeningPlanCapsSubmissions(t *testing.T) {
 func TestAnalysisPromptExampleIsValidJSON(t *testing.T) {
 	core, st := newCore(t)
 	app := carbonTestApp(t, st)
-	res, payload := call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
+	res, payload := call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
 		"appId": app.ID, "agent": "codex", "analyze": true, "dryRun": true,
 	})
 	if res.StatusCode != http.StatusOK {
@@ -372,7 +372,7 @@ func TestAgentLaunchAnalyzeStartsAReadOnlySession(t *testing.T) {
 	t.Setenv("SENTINEL_TERMINAL", "faketerm")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	res, payload := call(t, core, http.MethodPost, "/api/dragnet/agent/launch", map[string]any{
+	res, payload := call(t, core, http.MethodPost, "/api/agent/launch", map[string]any{
 		"appId": app.ID, "agent": "claude", "model": "sonnet", "analyze": true,
 	})
 	if res.StatusCode != http.StatusOK {

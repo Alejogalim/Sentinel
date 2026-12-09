@@ -89,7 +89,7 @@ func runServe(args []string) {
 			bundle = b
 			log.Printf("perimeter: maze bundle %s (discovered)", p)
 		} else {
-			bundle = perimeter.HonestOnlyBundle(cfg.App, os.Getenv("SENTINEL_MAZE_CONTACT"))
+			bundle = perimeter.HonestOnlyBundleFor(cfg.App, os.Getenv("SENTINEL_MAZE_CONTACT"), cfg.PublicURL)
 			log.Printf("perimeter: honest notices only: %v (set PERIMETER_APP and approve a bundle in Vantage to serve decoys)", derr)
 		}
 	}
@@ -116,6 +116,10 @@ func runServe(args []string) {
 	if *cfgPath != "" {
 		gw.SetConfigPath(*cfgPath)
 	}
+
+	// A republished bundle is picked up without a restart: the operator approves
+	// in Vantage, and the gateway verifies and swaps the file on its own.
+	go gw.WatchBundle(context.Background(), perimeter.DefaultMazeDir(), cfg.MazeBundle, cfg.App, 0)
 
 	// Durable attribution. A store that cannot be opened is a warning, not a
 	// failure: the gateway still protects the app, it just cannot prove later

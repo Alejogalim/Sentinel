@@ -79,6 +79,15 @@ func TestBundleBuildSaveLoadApprove(t *testing.T) {
 	if loaded.Signature != signed.Signature || loaded.App != signed.App || loaded.Rotation != signed.Rotation {
 		t.Errorf("Load changed the bundle: %+v", loaded)
 	}
+	if signed.SignedAt == "" {
+		t.Error("Approve did not record the real signing time")
+	}
+	if _, err := time.Parse(time.RFC3339, signed.SignedAt); err != nil {
+		t.Errorf("signedAt = %q, want RFC3339: %v", signed.SignedAt, err)
+	}
+	if loaded.SignedAt != signed.SignedAt {
+		t.Errorf("Load lost signedAt: %q vs %q", loaded.SignedAt, signed.SignedAt)
+	}
 	if err := VerifyBundle(loaded, pub); err != nil {
 		t.Fatalf("VerifyBundle after round trip: %v", err)
 	}
@@ -206,5 +215,37 @@ func TestBundleJSONShape(t *testing.T) {
 		if _, ok := got[key]; !ok {
 			t.Errorf("bundle JSON lacks %q: %s", key, raw)
 		}
+	}
+}
+
+// The bundle served by Perimeter uses the same honest-file generator Fortify
+// writes into the app: the canonical address is the public one, robots.txt names
+// no private path, and both carry the visible footer a later run can recognise.
+func TestBuildUsesTheFortifyHonestGenerator(t *testing.T) {
+	b := BuildWithHome("Tradequote", tradequoteRoutes(), nil,
+		"All rights reserved.", "legal@tradequote.example.org",
+		"https://tradequote.example.org/app", time.Now())
+
+	if len(b.Files) != 3 {
+		t.Fatalf("honest files = %d, want 3", len(b.Files))
+	}
+	robots := b.Files["robots.txt"]
+	for _, private := range []string{"/admin", "/debug", "/internal"} {
+		if strings.Contains(robots, private) {
+			t.Errorf("robots.txt names the private path %s:\n%s", private, robots)
+		}
+	}
+	if !strings.Contains(robots, "# "+GeneratedFooter("Tradequote")) {
+		t.Errorf("robots.txt has no generated footer:\n%s", robots)
+	}
+	llms := b.Files["llms.txt"]
+	if !strings.Contains(llms, "https://tradequote.example.org/app/") {
+		t.Errorf("llms.txt does not name the public canonical address:\n%s", llms)
+	}
+	if !strings.Contains(llms, GeneratedFooter("Tradequote")) {
+		t.Errorf("llms.txt has no generated footer:\n%s", llms)
+	}
+	if !strings.Contains(b.Files["AGENTS.md"], "<legal@tradequote.example.org>") {
+		t.Errorf("AGENTS.md does not name the contact:\n%s", b.Files["AGENTS.md"])
 	}
 }

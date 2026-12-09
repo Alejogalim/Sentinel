@@ -41,6 +41,7 @@ type Bundle struct {
 	V         int               `json:"v"`
 	App       string            `json:"app"`
 	Rotation  string            `json:"rotation"`
+	SignedAt  string            `json:"signedAt,omitempty"`
 	Files     map[string]string `json:"files"` // "AGENTS.md", "llms.txt", "robots.txt"
 	Decoys    []Decoy           `json:"decoys"`
 	Signature string            `json:"signature"`
@@ -187,8 +188,16 @@ func DiscoverBundle(dir, app string) (Bundle, string, error) {
 // licence notices and crawler directives, and no decoys at all. It is never
 // signed, because nothing is being trusted: it contains no decoy for a flagged
 // session to receive. An empty app reads as "this app"; an empty contact as
-// maze.Contact.
+// maze.Contact; an empty canonical keeps the placeholder host.
 func HonestOnlyBundle(app, contact string) Bundle {
+	return HonestOnlyBundleFor(app, contact, "")
+}
+
+// HonestOnlyBundleFor is HonestOnlyBundle with the address visitors actually
+// reach: the public/protected URL, never the private upstream. The honest files
+// come from the same generator Fortify writes, so the notices served here and the
+// files in the app's web root read the same.
+func HonestOnlyBundleFor(app, contact, canonical string) Bundle {
 	app = strings.TrimSpace(app)
 	if app == "" {
 		app = "this app"
@@ -200,7 +209,12 @@ func HonestOnlyBundle(app, contact string) Bundle {
 		V:        1,
 		App:      app,
 		Rotation: "honest-only",
-		Files:    maze.HonestFilesWithContact(app, honestLicense, contact),
+		Files: maze.HonestFilesForApp(maze.HonestOptions{
+			App:          app,
+			License:      honestLicense,
+			Contact:      contact,
+			CanonicalURL: canonical,
+		}),
 	}
 }
 
@@ -242,7 +256,7 @@ func LoadBundle(path string) (Bundle, error) {
 	}
 
 	mazeBundle := maze.Bundle{
-		V: bundle.V, App: bundle.App, Rotation: bundle.Rotation,
+		V: bundle.V, App: bundle.App, Rotation: bundle.Rotation, SignedAt: bundle.SignedAt,
 		Files: bundle.Files, Signature: bundle.Signature,
 		Decoys: make([]maze.Decoy, 0, len(bundle.Decoys)),
 	}

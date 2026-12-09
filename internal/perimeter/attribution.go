@@ -66,24 +66,27 @@ const stateRetention = 7 * 24 * time.Hour
 // rolling-day count and pin. It is deliberately flat so one sink method can
 // carry all three.
 type StateRecord struct {
-	Kind         string
-	ID           string
-	Client       string
-	IPHash       string
-	UA           string
-	Level        int
-	Hard         bool
-	Records      int
-	Stopped      bool
-	MarksServed  int
-	Attacks      int
-	Sessions     int
-	Signals      []string
-	RecordsSince time.Time
-	PinUntil     time.Time
-	AllowedUntil time.Time
-	FirstSeen    time.Time
-	LastSeen     time.Time
+	Kind            string
+	ID              string
+	Client          string
+	IPHash          string
+	UA              string
+	Level           int
+	Hard            bool
+	Records         int
+	Stopped         bool
+	MarksServed     int
+	HonestReads     int
+	DecoysServed    int
+	FlaggedSessions int
+	Attacks         int
+	Sessions        int
+	Signals         []string
+	RecordsSince    time.Time
+	PinUntil        time.Time
+	AllowedUntil    time.Time
+	FirstSeen       time.Time
+	LastSeen        time.Time
 }
 
 // ForgetTarget names what POST /forget erases from durable state.
@@ -316,8 +319,10 @@ func (g *Gateway) saveStateFor(id string, now time.Time) {
 		}
 		if c := g.clients[s.client]; c != nil {
 			if c.stateAt.IsZero() || now.Sub(c.stateAt) >= attributionEvery ||
-				c.Records != c.stateRecords || c.Level != c.stateLevel || c.Stopped != c.stateStopped {
+				c.Records != c.stateRecords || c.Level != c.stateLevel || c.Stopped != c.stateStopped ||
+				c.HonestReads != c.stateHonest || c.DecoysServed != c.stateDecoys || c.FlaggedSessions != c.stateFlagged {
 				c.stateAt, c.stateRecords, c.stateLevel, c.stateStopped = now, c.Records, c.Level, c.Stopped
+				c.stateHonest, c.stateDecoys, c.stateFlagged = c.HonestReads, c.DecoysServed, c.FlaggedSessions
 				recs = append(recs, clientStateRecord(c))
 			}
 		}
@@ -351,6 +356,7 @@ func clientStateRecord(c *clientState) StateRecord {
 		Kind: StateClient, ID: c.ID, Client: c.ID, IPHash: c.IPHash, UA: c.UA,
 		Level: c.Level, Records: c.Records, Stopped: c.Stopped,
 		MarksServed: c.MarksServed, Attacks: c.Attacks, Sessions: c.Sessions,
+		HonestReads: c.HonestReads, DecoysServed: c.DecoysServed, FlaggedSessions: c.FlaggedSessions,
 		Signals: signals, AllowedUntil: c.AllowedUntil,
 		FirstSeen: c.FirstSeen, LastSeen: c.LastSeen,
 	}

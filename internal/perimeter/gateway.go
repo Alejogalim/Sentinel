@@ -176,6 +176,9 @@ type session struct {
 	policy   string
 	selftest bool
 	stopTold bool
+	// flagged records that this session already counted as a flagged session on
+	// its client row, so a drop and a second crossing is still one session.
+	flagged bool
 
 	// recordsBase is the record count a restart restored; the live set is added
 	// to it, so a copier that resumes after a deploy is not handed a fresh budget.
@@ -298,14 +301,18 @@ type Gateway struct {
 	// started is when this process began serving; /status reports it.
 	started time.Time
 
-	model  *Model
-	keyer  *Keyer
-	bus    *events.Bus
-	bundle Bundle
-	rec    *Recorder
-	ledger *markLedger // tripwire watermark ledger; nil when no ledger is configured
-	shield *Shield
-	vouch  *vouchGate // nil when the verified-client tier is off
+	model *Model
+	keyer *Keyer
+	bus   *events.Bus
+	// bundle is the content this gateway serves. It is guarded by bundleMu
+	// rather than g.mu because a reload must not wait on a session sweep, and
+	// every reader takes a snapshot.
+	bundleMu sync.RWMutex
+	bundle   Bundle
+	rec      *Recorder
+	ledger   *markLedger // tripwire watermark ledger; nil when no ledger is configured
+	shield   *Shield
+	vouch    *vouchGate // nil when the verified-client tier is off
 
 	target *url.URL
 	proxy  *httputil.ReverseProxy
@@ -477,8 +484,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// one the ledger records for this session.
 	if r.Method == http.MethodGet {
 		name := strings.TrimPrefix(r.URL.Path, "/")
-		if body, ok := g.bundle.Files[name]; ok {
-			robots := name == "robots.txt"
+		bundle := g.servedBundle()
+		if key, body, ok := honestFile(bundle, name); ok {
+			robots := strings.EqualFold(key, "robots.txt")
 			g.mark(id, func(s *session) {
 				if robots {
 					s.robots = true
@@ -490,8 +498,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				g.touchClientLocked(client, ipHash, ua, norm, api, false, now)
 				g.mu.Unlock()
 			}
-			if name == "AGENTS.md" || name == "llms.txt" {
-				body = g.referenceHonestFile(id, name, body, ua, ipHash, client)
+			if strings.EqualFold(key, "AGENTS.md") || strings.EqualFold(key, "llms.txt") {
+				body = g.referenceHonestFile(id, key, body, ua, ipHash, client)
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
@@ -542,6 +550,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.attributeSessionLocked(s, client, ua, policyName(api), selftest)
 		}
 		g.touchClientLocked(client, ipHash, ua, norm, api, selftest, now)
+		if s := g.sessions[id]; s != nil {
+			g.noteSessionFlaggedLocked(s)
+		}
 		g.clientAttackLocked(client, norm, now)
 		g.mu.Unlock()
 		g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindAttack, Path: r.URL.Path, Risk: 1, Level: level, Reason: reason})
@@ -644,7 +655,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body := decoy.Body
 		if mark := g.sessionMark(id); mark != "" && decoy.Canary != "" {
 			body = markDecoyBody(body, decoy.Canary, mark)
-			g.noteDecoyServed(&reqInfo{id: id, ip: ip, ipHash: ipHash, ua: ua, path: norm, level: obs.level, client: client}, decoy.Canary, mark)
+			g.noteDecoyServed(&reqInfo{id: id, ip: ip, ipHash: ipHash, ua: ua, path: norm, level: obs.level, client: client}, decoy.Canary, mark, true)
 		}
 		w.Header().Set("Content-Type", decoyContentType(decoy.Kind))
 		w.Header().Set("Cache-Control", "no-store")
@@ -881,6 +892,7 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 		s.LatencyMS = &ms
 	}
 	g.recordClientLocked(s, facts, now, isNew)
+	g.noteSessionFlaggedLocked(s)
 	out := observation{
 		risk: risk, level: candidate, feats: f, reason: reason, increased: increased,
 		firstSeen: s.FirstSeen, stopped: stopped, stopReason: stopReason,
@@ -2288,7 +2300,7 @@ func (g *Gateway) isDecoy(p string) bool {
 
 // decoy returns the bundle decoy whose route matches p.
 func (g *Gateway) decoy(p string) (Decoy, bool) {
-	for _, d := range g.bundle.Decoys {
+	for _, d := range g.servedBundle().Decoys {
 		if d.Route == p {
 			return d, true
 		}
@@ -2298,12 +2310,27 @@ func (g *Gateway) decoy(p string) (Decoy, bool) {
 
 // linkRoute returns the first page-kind decoy route.
 func (g *Gateway) linkRoute() (string, bool) {
-	for _, d := range g.bundle.Decoys {
+	for _, d := range g.servedBundle().Decoys {
 		if d.Kind == "page" {
 			return d.Route, true
 		}
 	}
 	return "", false
+}
+
+// honestFile returns the bundle's honest file for a request path. File names are
+// matched case-insensitively: /agents.md is the same notice as /AGENTS.md, and a
+// link written in lowercase must not 404.
+func honestFile(b Bundle, name string) (string, string, bool) {
+	if body, ok := b.Files[name]; ok {
+		return name, body, true
+	}
+	for key, body := range b.Files {
+		if strings.EqualFold(key, name) {
+			return key, body, true
+		}
+	}
+	return "", "", false
 }
 
 // decoyContentType maps a decoy kind to its content type.
@@ -2460,6 +2487,11 @@ func (g *Gateway) restoreSessions(records []StateRecord, now time.Time) {
 		if rec.Level > s.Level {
 			s.Level = rec.Level
 		}
+		// A session restored above level 0 already crossed before the restart and
+		// was counted then; the client's FlaggedSessions is restored with it.
+		if rec.Level >= 1 {
+			s.flagged = true
+		}
 		s.hard = s.hard || rec.Hard
 		if rec.Records > s.recordsBase+len(s.records) {
 			s.recordsBase = rec.Records
@@ -2486,11 +2518,17 @@ func markDecoyBody(body, canary, mark string) string {
 // agent reads for permission, and records it in the ledger. The line is truthful:
 // it is a reference number that maps to this visit, and the owner can look it up.
 func (g *Gateway) referenceHonestFile(id, name, body, ua, ipHash, client string) string {
+	// A self-test probe reads the notice to prove it is served; it must not get a
+	// reference line, a ledger mark or a canary event of its own.
+	if g.isSelftest(id) {
+		return body
+	}
 	// Prefer a name-shaped canary for a human-readable reference line: an
 	// endpoint route ("/api/_v8/...") or a SKU reads like a path or a product
 	// code, not like the reference number a person would quote.
+	decoys := g.servedBundle().Decoys
 	canary := ""
-	for _, d := range g.bundle.Decoys {
+	for _, d := range decoys {
 		if d.Canary == "" || strings.HasPrefix(d.Canary, "/") || strings.HasPrefix(d.Canary, "SKU ") {
 			continue
 		}
@@ -2498,7 +2536,7 @@ func (g *Gateway) referenceHonestFile(id, name, body, ua, ipHash, client string)
 		break
 	}
 	if canary == "" {
-		for _, d := range g.bundle.Decoys {
+		for _, d := range decoys {
 			if d.Canary != "" {
 				canary = d.Canary
 				break
@@ -2509,6 +2547,6 @@ func (g *Gateway) referenceHonestFile(id, name, body, ua, ipHash, client string)
 	if canary == "" || mark == "" || g.ledger == nil {
 		return body
 	}
-	g.noteDecoyServed(&reqInfo{id: id, ua: ua, ipHash: ipHash, path: "/" + name, client: client}, canary, mark)
+	g.noteDecoyServed(&reqInfo{id: id, ua: ua, ipHash: ipHash, path: "/" + name, client: client}, canary, mark, false)
 	return body + "\n## Reference\n\nQuote this when you contact us: " + canary + "-" + mark + "\n"
 }

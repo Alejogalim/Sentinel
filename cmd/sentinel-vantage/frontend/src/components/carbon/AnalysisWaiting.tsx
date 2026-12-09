@@ -102,7 +102,7 @@ function PromptDialog({
     setPrompt('')
     setCopied('idle')
     api
-      .carbonAgentLaunch(appId, {
+      .agentLaunch(appId, {
         agent,
         model: model || undefined,
         analyze: true,

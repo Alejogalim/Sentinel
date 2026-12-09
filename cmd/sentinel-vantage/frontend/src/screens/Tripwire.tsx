@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   api,
   CoreError,
+  type AgentLaunchResult,
   type Canary,
   type MarkCheck,
   type TripwireApply,
@@ -11,9 +12,8 @@ import {
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
 import { useAppSelection } from '../lib/appSelection'
-import { useAgentChoice } from '../lib/useAgentChoice'
 import { useSettings } from '../lib/useSettings'
-import { AgentLaunchButton } from '../components/AgentLaunchButton'
+import { AgentLaunch } from '../components/agent/AgentLaunch'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -131,7 +131,6 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
   const { selectedId: selected } = useAppSelection()
   const app = apps.find((a) => a.id === selected)
   const hasFolder = Boolean(app?.root)
-  const { choice, setChoice, agents } = useAgentChoice()
   // The install's own AI consent setting, read the way Dragnet's scan reads it:
   // the core runs a hosted model only for a request carrying consent while that
   // setting allows cloud calls. Pressing Generate is the request; the setting is
@@ -165,10 +164,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
   /** Set when the marks were written but the branch is not checked out yet. */
   const [checkStale, setCheckStale] = useState(false)
 
-  const [launching, setLaunching] = useState(false)
-  const [launchProblem, setLaunchProblem] = useState<Problem | null>(null)
-  const [launched, setLaunched] = useState<string | null>(null)
-  const launchingRef = useRef(false)
+  const [launched, setLaunched] = useState(false)
 
   /** One sentence per action for screen readers; the visible panels say the rest. */
   const [announcement, setAnnouncement] = useState('')
@@ -194,8 +190,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
     setCheckMissing(false)
     setCheckStale(false)
     setApplied(null)
-    setLaunchProblem(null)
-    setLaunched(null)
+    setLaunched(false)
     setConfirmRegenerate(false)
     setAnnouncement('')
   }, [selected])
@@ -262,8 +257,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
       setCheckResult(null)
       setCheckProblem(null)
       setCheckStale(false)
-      setLaunched(null)
-      setLaunchProblem(null)
+      setLaunched(false)
       setCanariesProblem(null)
       setAnnouncement(
         `${next.length} ${next.length === 1 ? 'mark' : 'marks'} ${regenerate ? 'written' : 'ready'}.`,
@@ -314,42 +308,14 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
     }
   }
 
-  async function inject(
-    picked: { agent: 'claude' | 'codex' | 'opencode'; model: string },
-  ) {
-    if (selected === null || launchingRef.current || canaries.length === 0) return
-    const appId = selected
-    launchingRef.current = true
-    setLaunching(true)
-    setLaunchProblem(null)
-    setLaunched(null)
-    try {
-      const res = await api.agentLaunchProtections(appId, ['T-canaries'], picked.agent, picked.model)
-      if (appId !== selectedRef.current) return
-      if (!res.launched) {
-        setLaunchProblem({
-          message: 'No terminal opened.',
-          hint: 'Install a terminal the app can use, then try again. Nothing was written.',
-        })
-        return
-      }
-      setChoice(picked)
-      setLaunched(`Opened a terminal in ${res.dir || 'the app folder'}.`)
-      // The agent edits the tree from here on, so a count measured before it
-      // started is no longer this app's count. Check again when it is done.
-      setCheckResult(null)
-      setCheckProblem(null)
-      setCheckStale(false)
-      setAnnouncement('Handed your marks to your agent.')
-    } catch (e) {
-      if (appId === selectedRef.current) {
-        setLaunchProblem(readProblem(e))
-        setAnnouncement('The agent could not be started.')
-      }
-    } finally {
-      launchingRef.current = false
-      setLaunching(false)
-    }
+  /** The agent really started: the tree can change from here, so an old check is stale. */
+  function injected(result: AgentLaunchResult) {
+    if (selected !== selectedRef.current) return
+    setLaunched(true)
+    setCheckResult(null)
+    setCheckProblem(null)
+    setCheckStale(false)
+    setAnnouncement(`Handed your marks to your agent in ${result.terminal || 'a terminal'}.`)
   }
 
   const hasCanaries = canaries.length > 0
@@ -483,21 +449,17 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
           step={3}
           title="Put them in your app"
           description="Your agent places every mark where it ships. Sentinel can place the code, style and page-tag marks itself."
-          done={Boolean(applied) || launched !== null}
+          done={Boolean(applied) || launched}
           action={
             <div className="flex flex-col items-end gap-1">
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <AgentLaunchButton
-                  agents={agents}
-                  choice={choice}
+                <AgentLaunch
+                  appId={selected ?? 0}
+                  items={['T-canaries']}
                   variant="primary"
                   label="Inject with your agent"
-                  pickerLabel="Change the agent and model for your marks"
-                  disabled={
-                    status !== 'online' || !hasCanaries || !hasFolder || launching
-                  }
-                  onChoice={setChoice}
-                  onLaunch={(c) => void inject(c)}
+                  disabled={status !== 'online' || selected === null || !hasCanaries || !hasFolder}
+                  onLaunched={injected}
                 />
                 <Button
                   variant="secondary"
@@ -522,16 +484,6 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
                   Add the source folder on Apps to put marks in the code.
                 </p>
               )}
-              {launching && (
-                <p role="status" className="text-[11px] text-ash">
-                  Opening a terminal…
-                </p>
-              )}
-              {launched && (
-                <p role="status" className="text-[11px] text-verdigris">
-                  {launched}
-                </p>
-              )}
             </div>
           }
         >
@@ -545,8 +497,6 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
                 <span className="text-ivory">Apply automatically</span> covers {AUTO_KINDS} The rest
                 needs your agent.
               </p>
-
-              {launchProblem && <ErrorNote error={launchProblem} />}
 
               {applied && (
                 <div

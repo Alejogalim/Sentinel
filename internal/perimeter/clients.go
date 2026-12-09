@@ -45,25 +45,28 @@ type PathCount struct {
 // Client is the grouped identity /clients reports: every session that shared an
 // address hash and a User-Agent. Its JSON is the contract's Client body.
 type Client struct {
-	ID           string      `json:"id"`
-	IPHash       string      `json:"ipHash,omitempty"`
-	UA           string      `json:"ua,omitempty"`
-	UALabel      string      `json:"uaLabel"`
-	State        string      `json:"state"`
-	Level        int         `json:"level"`
-	Why          []string    `json:"why"`
-	FirstSeen    time.Time   `json:"firstSeen"`
-	LastSeen     time.Time   `json:"lastSeen"`
-	Requests     int         `json:"requests"`
-	Sessions     int         `json:"sessions"`
-	Records      int         `json:"records"`
-	Budget       int         `json:"budget"`
-	LastPath     string      `json:"lastPath,omitempty"`
-	TopPaths     []PathCount `json:"topPaths"`
-	MarksServed  int         `json:"marksServed"`
-	Attacks      int         `json:"attacks"`
-	Policy       string      `json:"policy"`
-	AllowedUntil *time.Time  `json:"allowedUntil,omitempty"`
+	ID              string      `json:"id"`
+	IPHash          string      `json:"ipHash,omitempty"`
+	UA              string      `json:"ua,omitempty"`
+	UALabel         string      `json:"uaLabel"`
+	State           string      `json:"state"`
+	Level           int         `json:"level"`
+	Why             []string    `json:"why"`
+	FirstSeen       time.Time   `json:"firstSeen"`
+	LastSeen        time.Time   `json:"lastSeen"`
+	Requests        int         `json:"requests"`
+	Sessions        int         `json:"sessions"`
+	Records         int         `json:"records"`
+	Budget          int         `json:"budget"`
+	LastPath        string      `json:"lastPath,omitempty"`
+	TopPaths        []PathCount `json:"topPaths"`
+	MarksServed     int         `json:"marksServed"`
+	HonestReads     int         `json:"honestReads"`
+	DecoysServed    int         `json:"decoysServed"`
+	FlaggedSessions int         `json:"flaggedSessions"`
+	Attacks         int         `json:"attacks"`
+	Policy          string      `json:"policy"`
+	AllowedUntil    *time.Time  `json:"allowedUntil,omitempty"`
 }
 
 // clientTimeline is one line of a client's detail timeline.
@@ -87,27 +90,30 @@ type clientMark struct {
 // what the sessions alone cannot answer cheaply (requests, top paths, marks,
 // attacks) and carries what must survive a restart (level, hard flag, records).
 type clientState struct {
-	ID           string
-	IPHash       string
-	UA           string
-	FirstSeen    time.Time
-	LastSeen     time.Time
-	Requests     int
-	Sessions     int
-	SelfTests    int
-	Records      int
-	MarksServed  int
-	Attacks      int
-	Level        int
-	Stopped      bool
-	LastPath     string
-	Policy       string
-	AllowedUntil time.Time
-	Paths        map[string]int
-	Timeline     []clientTimeline
-	Marks        []clientMark
-	signals      map[string]struct{}
-	live         map[string]struct{}
+	ID              string
+	IPHash          string
+	UA              string
+	FirstSeen       time.Time
+	LastSeen        time.Time
+	Requests        int
+	Sessions        int
+	SelfTests       int
+	Records         int
+	MarksServed     int
+	HonestReads     int
+	DecoysServed    int
+	FlaggedSessions int
+	Attacks         int
+	Level           int
+	Stopped         bool
+	LastPath        string
+	Policy          string
+	AllowedUntil    time.Time
+	Paths           map[string]int
+	Timeline        []clientTimeline
+	Marks           []clientMark
+	signals         map[string]struct{}
+	live            map[string]struct{}
 
 	// stateAt throttles the durable copy of this row, like a session's
 	// persistedAt: a busy client writes at most every attributionEvery.
@@ -115,6 +121,9 @@ type clientState struct {
 	stateRecords int
 	stateLevel   int
 	stateStopped bool
+	stateHonest  int
+	stateDecoys  int
+	stateFlagged int
 }
 
 // clientID is the grouped identity of a client: hex(sha256(ipHash + "\x00" + UA))
@@ -325,6 +334,29 @@ func (g *Gateway) clientMarkLocked(clientID, canary, served, path string, now ti
 	c.Timeline = appendClientTimeline(c.Timeline, clientTimeline{TS: now, Kind: "canary_served", Path: path, Reason: canary})
 }
 
+// decoyServedLocked counts one decoy page or row handed to a real client. Marks
+// served also counts the reference line in the honest files, so Maze's trap
+// number needs its own counter. The caller holds g.mu.
+func (g *Gateway) decoyServedLocked(clientID string) {
+	if c := g.clients[clientID]; c != nil {
+		c.DecoysServed++
+	}
+}
+
+// noteSessionFlaggedLocked counts a session the first time it reaches level 1 or
+// above. The client row is a group (same address and User-Agent), so counting the
+// row's level would answer "how many clients", not "how many sessions". The
+// caller holds g.mu and has already stamped the session's client.
+func (g *Gateway) noteSessionFlaggedLocked(s *session) {
+	if s == nil || s.selftest || s.flagged || s.Level < 1 {
+		return
+	}
+	s.flagged = true
+	if c := g.clients[s.client]; c != nil {
+		c.FlaggedSessions++
+	}
+}
+
 // touchClientLocked counts one request the gateway answered without scoring (a
 // shield refusal or an honest file), creating the client row when this is the
 // first thing the client ever did. The caller holds g.mu.
@@ -346,8 +378,19 @@ func (g *Gateway) touchClientLocked(client, ipHash, ua, path string, api, selfte
 		if c.SelfTests == 0 && c.Sessions == 1 {
 			c.SelfTests = 1
 		}
+	} else if isHonestRead(path) {
+		// A real reader asking for the terms. Self-test probes are excluded so
+		// the number the Maze screen shows is not its own checks.
+		c.HonestReads++
 	}
 	return c
+}
+
+// isHonestRead reports whether path is one of the two notices an agent reads for
+// permission, rather than robots.txt (which every crawler and monitor fetches).
+func isHonestRead(path string) bool {
+	path = strings.TrimSpace(path)
+	return strings.EqualFold(path, "/AGENTS.md") || strings.EqualFold(path, "/llms.txt")
 }
 
 // clientAttackLocked counts one refused attack for a client.
@@ -541,24 +584,27 @@ func (g *Gateway) clientJSONLocked(c *clientState, now time.Time) Client {
 	}
 	why := clientWhy(signals, budget, records)
 	out := Client{
-		ID:          c.ID,
-		IPHash:      c.IPHash,
-		UA:          c.UA,
-		UALabel:     uaLabel(c.UA),
-		State:       state,
-		Level:       level,
-		Why:         why,
-		FirstSeen:   c.FirstSeen,
-		LastSeen:    c.LastSeen,
-		Requests:    c.Requests,
-		Sessions:    c.Sessions,
-		Records:     records,
-		Budget:      budget,
-		LastPath:    c.LastPath,
-		TopPaths:    top,
-		MarksServed: c.MarksServed,
-		Attacks:     c.Attacks,
-		Policy:      c.Policy,
+		ID:              c.ID,
+		IPHash:          c.IPHash,
+		UA:              c.UA,
+		UALabel:         uaLabel(c.UA),
+		State:           state,
+		Level:           level,
+		Why:             why,
+		FirstSeen:       c.FirstSeen,
+		LastSeen:        c.LastSeen,
+		Requests:        c.Requests,
+		Sessions:        c.Sessions,
+		Records:         records,
+		Budget:          budget,
+		LastPath:        c.LastPath,
+		TopPaths:        top,
+		MarksServed:     c.MarksServed,
+		HonestReads:     c.HonestReads,
+		DecoysServed:    c.DecoysServed,
+		FlaggedSessions: c.FlaggedSessions,
+		Attacks:         c.Attacks,
+		Policy:          c.Policy,
 	}
 	if !until.IsZero() {
 		u := until
@@ -968,6 +1014,15 @@ func (g *Gateway) restoreClients(records []StateRecord, now time.Time) {
 		}
 		if rec.MarksServed > c.MarksServed {
 			c.MarksServed = rec.MarksServed
+		}
+		if rec.HonestReads > c.HonestReads {
+			c.HonestReads = rec.HonestReads
+		}
+		if rec.DecoysServed > c.DecoysServed {
+			c.DecoysServed = rec.DecoysServed
+		}
+		if rec.FlaggedSessions > c.FlaggedSessions {
+			c.FlaggedSessions = rec.FlaggedSessions
 		}
 		if rec.Attacks > c.Attacks {
 			c.Attacks = rec.Attacks
