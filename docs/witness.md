@@ -15,50 +15,46 @@ It does **not** prove authorship, originality, or that a later copy came from
 you. A timestamp proves existence at a time. Attributing a copy is the Evidence
 pack's job; even that names a network, not a person.
 
-Nothing leaves the machine except the digest sent to the timestamp authority and
-Rekor, plus the witness public key and signature Rekor needs to verify the
-entry — never file contents. Paths, marks and times stay in the bundle.
+The timestamp authority and Rekor receive the digest; Rekor also receives the
+witness public key and signature — never file contents. Paths, marks and times
+stay in the bundle.
 
 ## The screen
 
-One row is one version, not one recording. Versions are grouped by the content
-fingerprint (`contentDigest`): a hash of file paths and hashes only, with no
-date, notes, or canary list. A new proof digest covers the recording time, so two
-recordings of identical files have different proof digests but stay one version.
-The row date is the latest recording; the detail lists every recording and which
-halves each carried.
+One row is one version, not one recording. Versions group by the content
+fingerprint (`contentDigest`): a hash of file paths and hashes only, no date,
+notes, or canary list. A new proof digest covers the recording time, so identical
+files recorded twice have different proof digests but stay one version. The row
+date is the latest recording; the detail lists each recording's halves.
 
 Status:
 
 - **Recorded** — both timestamp and log entry are stored, but this session has
-  no check result yet. Recording runs a check, so a fresh version usually moves
-  straight to Verified.
+  no check result yet.
 - **Verified** — the last check in this session recomputed the bundle digest,
   trusted the timestamp, and verified the log proof. The badge stays Verified
-  when the app later changes.
+  when the app changes.
 - **Incomplete** — the version's proof recording has no timestamp or no log
   entry. The detail says which.
-- **Proof problem** — a check ran and the bundle or one proof failed. The
-  problems list names what failed.
+- **Proof problem** — a check ran and the bundle or one proof failed.
 - **Changed since** — not a badge. After a check whose proof passes, if today's
   files/page no longer match, an amber line says "N files changed since this
   record" and names them. The proof still stands for the recorded version. If
   the app is gone, the line instead says "Files match: not compared" with the
   reason.
 
-A check answers three questions separately: **Files match** (today's files/page
-against the fingerprint), **Time signed** (token signature and chain), and
-**Public log** (inclusion proof and checkpoint). "Check again" reruns all three.
+A check answers three questions: **Files match** (today's files/page against the
+fingerprint), **Time signed** (token signature and chain), and **Public log**
+(inclusion proof and checkpoint). "Check again" reruns them.
 
-A Verified row offers **Receipt**, plain text for someone doubting the date:
+A Verified row offers **Receipt**, plain text for a reader doubting the date:
 recorded and signed time, fingerprint, authority, log entry, check time, and
 what it does and does not prove. It is not the proof file; send both.
 **Download proof file** saves the raw bundle JSON, which is what the CLI
 verifies.
 
-The detail shows the digest rule, TSA URL and anchor, Rekor UUID/index, file
-hashes, tracing marks (found at file:line, or declared but missing), snapshot
-notes, and every recording.
+The detail shows digest rule, TSA URL/anchor, Rekor UUID/index, file hashes,
+marks (file:line, or declared but missing), notes, and recordings.
 
 ## CLI
 
@@ -76,15 +72,15 @@ sentinel-vantage witness pack <file.zip>
 - `--root DIR` also hashes today's folder and reports paths that are new,
   changed, or removed. Use it for folder bundles.
 - `--url URL` also fetches today's page and compares its hash. Use it for URL
-  bundles; pass the matching kind.
+  bundles.
 - `--offline` skips the live log read; the log proof carried in the file is
   checked. A `--root` comparison hashes locally, but `--url` still fetches the
   page: use `--self --offline` for no network at all.
-- With no flags, verify is already proof-only.
+- With no flags, verify is proof-only.
 - Exit 0 is `VERIFIED`. Exit 1 is `NOT VERIFIED`, or `PROOF VERIFIED — THE APP
   HAS CHANGED SINCE`. Exit 2 is a usage error (bad flags or arguments).
-- `witness pack <zip>` verifies an evidence pack from the zip alone: no store
-  and no network.
+- `witness pack <zip>` verifies an evidence pack from the zip alone: no store or
+  network.
 
 ## Bundle fields
 
@@ -121,18 +117,18 @@ proof is signed by the public log's pinned key.
 ## Evidence pack
 
 A pack answers a different question: who received marked bytes, and when. Build
-it from a folder, a URL, or pasted text. The suspect is decoded for Tripwire
-marks and joined to Perimeter sessions and the Witness bundle that proves the
-marks existed first.
+it from a folder, a URL, or pasted text. The suspect is decoded for Tripwire marks
+and joined to Perimeter sessions and the Witness bundle proving the marks
+existed first.
 
 A pack without a witness bundle can be internally consistent — files hash, the
-manifest is signed — but it proves no precedence. `ok` requires a verified
+manifest is signed — but it proves no precedence. `ok` also requires a verified
 embedded bundle, and that bundle must not be newer than the pack.
 
 To cite a specific record: in the UI use "Cite proof" (newest by default); the
 API accepts `bundleId`; the `witness evidence` CLI uses the newest stored bundle.
-The manifest records the cited digest, created and attested times, TSA/Rekor
-flags, missing canaries, and note count.
+The manifest records the cited digest, times, TSA/Rekor flags, missing canaries,
+and note count.
 
 ## Limits
 
@@ -141,7 +137,7 @@ flags, missing canaries, and note count.
   is accepted. A route or query change that serves the same body is invisible.
 - Legacy v1 bundles have an editable `created` date, as above. Its digest still
   passes, so the badge can say Verified; quote the token time and read any
-  problems. New records use v2.
+  problems.
 - Canary values appear in the bundle and in shared packs (manifest, decode
   results, ledger lines). Sharing a pack reveals your marks; a recipient can
   remove or plant them.
@@ -164,11 +160,16 @@ flags, missing canaries, and note count.
 
 ```sh
 make dev
-# Add demo/tradequote as an app, open Witness, click "Record this version".
+# Add demo/tradequote as a desktop app with folder $PWD/demo/tradequote,
+# open Witness, click "Record this version".
 ```
 
-1. Click **Check** → Verified; Files match, Time signed, and Public log are all
-   ok.
+Point the app at the checkout you are running. The shared SQLite store keeps
+roots as absolute paths; a root in another worktree witnesses that worktree, not
+the code in front of you. If the app has legacy v1 records, change a byte before
+recording to create a fresh v2 version, or use a new app.
+
+1. Click **Check** → Verified; Files match, Time signed, and Public log all ok.
 2. Flip one byte in the demo:
    `sed -i '' 's/0.07/0.08/' demo/tradequote/web/src/lib/pricing.ts`
 3. Click **Check again** → the proof is still Verified; the row says
@@ -178,11 +179,11 @@ make dev
    filename the receipt quotes.
 5. Verify from a terminal:
 
-```sh
-sentinel-vantage witness verify ~/Downloads/tradequote-2026-12-09.witness.json --self
-sentinel-vantage witness verify ~/Downloads/tradequote-2026-12-09.witness.json --root demo/tradequote
-```
+   ```sh
+   sentinel-vantage witness verify ~/Downloads/tradequote-2026-12-09.witness.json --self
+   sentinel-vantage witness verify ~/Downloads/tradequote-2026-12-09.witness.json --root demo/tradequote
+   ```
 
-The first must exit 0. The second must verify the proof (exit 1) and list the
-changed file. Add `--offline` to the first to show it needs no network. Restore
+The first must exit 0; the second must verify the proof (exit 1) and list the
+change. Add `--offline` to the first to show it needs no network. Restore
 the file before recording the version used in the demo.

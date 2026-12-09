@@ -13,6 +13,7 @@ import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
+import type { EventsState } from '../lib/useEvents'
 import { EvidencePanel } from '../components/EvidencePanel'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Badge } from '../components/ui/badge'
@@ -255,10 +256,12 @@ export function Witness({
   apps,
   status,
   onGoTo,
+  events,
 }: {
   apps: AppView[]
   status: CoreStatus
   onGoTo: (id: string) => void
+  events?: EventsState
 }) {
   const { selectedId: selected } = useAppSelection()
   const [bundles, setBundles] = useState<WitnessView[]>([])
@@ -322,6 +325,15 @@ export function Witness({
     if (selected === null || status !== 'online') return
     void loadList(selected)
   }, [selected, status, loadList])
+
+  // A scan can file an auto-snapshot in the background. The core publishes a
+  // witness event; refresh the selected timeline so the new version appears
+  // without the user guessing that Refresh is needed.
+  useEffect(() => {
+    if (selected === null || status !== 'online') return
+    if (events?.last?.session !== 'witness') return
+    void loadList(selected, true)
+  }, [events?.last, selected, status, loadList])
 
   async function runCheck(id: number) {
     if (selected === null || checking !== null) return

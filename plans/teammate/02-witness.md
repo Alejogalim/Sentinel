@@ -33,14 +33,16 @@ collapsing them, and the screen is built around versions rather than a timeline
 of every recording.
 
 **Screen.** Rows group recordings by `contentDigest` (paths and hashes only), so
-recording the same files twice stays one version; the proof digest still covers
-the recording time, which is why two recordings of one version have different
-proof digests. Status is one of Recorded (both halves stored, no check result
-yet), Verified (last check passed digest, timestamp and log), Incomplete (a half
-missing) or Proof problem (a check failed). A passing proof on changed content
-keeps Verified and adds a separate "N files changed since this record" line;
-the old record still describes the recorded version. The receipt is copyable
-plain text, and the proof download is the bundle JSON the CLI verifies.
+recording the same files twice stays one version; a new proof digest still
+covers the recording time, which is why two recordings of one version have
+different proof digests. The snapshot now matches Dragnet's target: a web app is
+recorded at its URL, a desktop app at its folder. Status is one of Recorded
+(both halves stored, no check result yet), Verified (last check passed digest,
+timestamp and log), Incomplete (a half missing) or Proof problem (a check
+failed). A passing proof on changed content keeps Verified and adds a separate
+"N files changed since this record" line; the old record still describes the
+recorded version. The receipt is copyable plain text, and the proof download is
+the bundle JSON the CLI verifies.
 
 **Proof split.** `witness.VerifyBundle` checks the proof file alone;
 `witness.CompareSubject` answers "do today's files match"; `witness.Verify`
@@ -57,19 +59,25 @@ sitings in the digest, so editing them fails; legacy v1 bundles still verify
 under the old rule and keep the editable-date limit. The TSA chain falls back
 FreeTSA → DigiCert → Sectigo and records the URL and anchor used.
 
+**Rekor checkpoint.** The Dec 6 note's "checkpoint signature is not checked" is
+stale: `verifyRekorOffline` checks the signed checkpoint against the pinned log
+key, with `SENTINEL_REKOR_PUBKEY` for a rotation. Revocation is still not
+checked.
+
 **Evidence.** Pack `ok` now requires a verified embedded witness bundle, and a
-bundle taken after the pack is rejected. The URL suspect is fixed: `decodeURL`
-fetches the page instead of treating the URL as a path (regression test
+bundle taken after the pack is rejected. The UI and API can cite a chosen proof
+(`bundleId`), not only the newest. The URL suspect is fixed: `decodeURL` fetches
+the page instead of treating the URL as a path (regression test
 `TestBuildFromAURLAttributesAMark`).
 
 **Stale claims corrected here.** Step 1's "URL + screenshots via chromedp" and
-"RFC 8785" are not what shipped: URL subjects hash one page body, take no
-screenshots, and the digest is sorted-key Go `encoding/json`, explicitly not RFC
-8785. Its checkbox stays for the folder/URL hashing and digest work it also
-describes. Step 3's `sigstore-go` is stale too: the entry is posted to Rekor's
-HTTP API directly and signed with Ed25519ph. Step 4's "FreeTSA's certificate" is
-now the embedded FreeTSA root or the OS store, and the "timeline view" is the
-versions list above.
+"RFC 8785" are not done and are not claimed: URL subjects hash one page body,
+take no screenshots, and the digest is sorted-key Go `encoding/json`, explicitly
+not RFC 8785. Its checkbox covers only the folder/URL hashing and digest work it
+also describes. Step 3's `sigstore-go` is stale too: the entry is posted to
+Rekor's HTTP API directly and signed with Ed25519ph. Step 4's "FreeTSA's
+certificate" is now the embedded FreeTSA root or the OS store, and the "timeline
+view" is the versions list described above.
 
 **Pass test now covers.** Record then verify with the network on and off; edit a
 v2 bundle date, note or canary siting → digest fails; edit one app file → proof
@@ -77,7 +85,9 @@ stays valid, the changed path is named, and the CLI exits 1 with `PROOF VERIFIED
 — THE APP HAS CHANGED SINCE`; edit `tsa.genTime` → time fails; legacy v1 still
 verifies; URL record; evidence pack without a witness (consistent, no
 precedence), with a tampered witness, and with a bundle newer than the pack; URL
-suspect. `go test ./internal/witness ./internal/evidence` passes; the
+suspect. The Dec 6 "flip a byte → digest false" result is superseded: the proof
+digest is over the recorded bundle, and today's file diff is the separate
+`changed` list. `go test ./internal/witness ./internal/evidence` passes; the
 `./cmd/sentinel-vantage` package still fails
 `TestAgentLaunchAnalyzeStartsAReadOnlySession` (Carbon agent handoff dirs), in the
 same Carbon/handoff area the Dec 8 handoff already lists as failing.

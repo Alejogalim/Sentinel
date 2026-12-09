@@ -389,7 +389,7 @@ function Shell({
       )}
       {group === 'copies' && sub === 'lineup' && <Lineup apps={apps} status={core.status} />}
       {group === 'copies' && sub === 'witness' && (
-        <Witness apps={apps} status={core.status} onGoTo={goToScreen} />
+        <Witness apps={apps} status={core.status} onGoTo={goToScreen} events={events} />
       )}
       {group === 'settings' && sub === 'general' && (
         <Settings
