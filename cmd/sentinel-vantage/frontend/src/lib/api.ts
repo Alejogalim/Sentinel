@@ -895,80 +895,6 @@ export type NightscopeSettingsUpdate = {
 /** What POST /api/nightscope/open-in-lineup returns: where Lineup should look. */
 export type NightscopeSuspect = { suspect: { root?: string; url?: string } }
 
-/**
- * One before/after row of the Carbon table, aggregated from the stored run
- * logs: the mean on the plain build, the mean on the hardened one, and the
- * per-run min/max so the noise is visible instead of implied.
- */
-export type CarbonRow = {
-  kind: 'go' | 'js'
-  target: string
-  /** Display name, e.g. "Binary size". */
-  metric: string
-  plain: number
-  hardened: number
-  /** All counted runs for the pair, both variants. */
-  n: number
-  plainN: number
-  hardenedN: number
-  unit: string
-  /** Which direction favours the defender: fewer names recovered, more tokens. */
-  better: 'lower' | 'higher'
-  plainMin: number
-  plainMax: number
-  hardenedMin: number
-  hardenedMax: number
-  /** JS: the model that did the reconstruction. Empty for Go. */
-  model?: string
-  /** The build tool on each side, part of the row's group key. */
-  plainTool?: string
-  hardenedTool?: string
-  /** JS: the token budget, and per-side runs that hit it (tokens out is then ≥). */
-  maxTokens?: number
-  plainCapped?: number
-  hardenedCapped?: number
-  /** Go: names and strings a dependencies-only build already contains. */
-  baselineExcluded?: number
-}
-
-/** One stored run log, compacted for the "what was measured" line. */
-export type CarbonRunBrief = {
-  kind: 'go' | 'js'
-  target: string
-  variant: 'plain' | 'hardened'
-  n: number
-  started: string
-  finished: string
-  seconds: number
-  tool: string
-  error?: string
-}
-
-/** GET /api/carbon/results and the answer POST /api/carbon/run gives back. */
-export type CarbonResults = {
-  /** Where the logs live on this machine. */
-  dir: string
-  rows: CarbonRow[]
-  /** Newest first, capped; `logs` is the full stored count. */
-  runs: CarbonRunBrief[]
-  logs: number
-  /** Runs that could not measure; they never move a row. */
-  errors: number
-  /** Set when a stored log file could not be read. */
-  warning?: string
-  /** Present after a run: how many logs this batch added. */
-  added?: number
-}
-
-export type CarbonRunInput = {
-  kind: 'go' | 'js'
-  /** For go, the package path to build; omit for Sentinel's own Perimeter. */
-  target?: string
-  runs?: number
-  /** Only a cloud model needs this; the core refuses without it. */
-  consent?: boolean
-}
-
 /* ---------------------------------------------------------------------------
  * Carbon v2: scan the selected app, harden it with the user's agent, verify.
  *
@@ -1989,16 +1915,6 @@ export const api = {
     request<NightscopeSuspect>('/api/nightscope/open-in-lineup', {
       method: 'POST',
       body: JSON.stringify({ hitId }),
-    }),
-
-  // Carbon routes are newer than the shell: a core built before them answers
-  // 404, and Carbon.tsx says so inline. Every number comes from the logs the
-  // core reads off disk, so the table survives a restart and reruns accumulate.
-  carbonResults: () => request<CarbonResults>('/api/carbon/results'),
-  carbonRun: (input: CarbonRunInput) =>
-    request<CarbonResults>('/api/carbon/run', {
-      method: 'POST',
-      body: JSON.stringify(input),
     }),
 
   // Carbon v2 routes. Long work is one job per app; every POST answers with the

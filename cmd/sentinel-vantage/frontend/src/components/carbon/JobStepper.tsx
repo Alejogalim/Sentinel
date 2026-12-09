@@ -167,7 +167,7 @@ export function JobStepper({
               {i < order.length - 1 && (
                 <span
                   aria-hidden
-                  className="absolute left-[7px] top-4 h-[calc(100%-0.75rem)] w-px bg-seam"
+                  className="absolute left-[7px] top-4 h-[calc(100%-0.75rem)] border-l border-seam"
                 />
               )}
               <StepDot done={done} current={isCurrent} failed={isFailed} running={running} />
@@ -203,7 +203,7 @@ export function JobStepper({
       </ol>
 
       {failed && problem && (
-        <div role="alert" className="mt-6 border border-ember/40 bg-basalt px-4 py-3">
+        <div role="alert" className="mt-6 border border-ember/40 px-4 py-3">
           <p className="text-sm text-ivory">{problem.message}</p>
           {problem.detail && (
             <details className="group mt-1.5">

@@ -24,7 +24,7 @@ function Meter({ row }: { row: ComponentRow }) {
         aria-valuemax={100}
         aria-valuenow={Math.round(width)}
         aria-valuetext={row.n}
-        className="mt-2.5 h-1 w-full overflow-hidden bg-raised"
+        className="mt-2.5 h-1 w-full overflow-hidden bg-ivory/10"
       >
         <div
           className="h-full bg-gold/80 transition-[width] duration-700 ease-out"
@@ -55,7 +55,7 @@ export function ExposureHero({
   const leaks = measurement?.leaks ?? []
 
   return (
-    <section aria-labelledby="carbon-exposure-title" className="border border-seam bg-basalt">
+    <section aria-labelledby="carbon-exposure-title" className="border border-seam">
       <h2 id="carbon-exposure-title" className="sr-only">
         Exposure
       </h2>

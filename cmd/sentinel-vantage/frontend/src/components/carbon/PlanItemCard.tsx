@@ -32,12 +32,7 @@ export function PlanItemCard({
   const detail = statusDetail || item.detail
 
   return (
-    <article
-      className={cn(
-        'border-b border-seam/70 px-4 py-7 transition-colors last:border-b-0 min-[720px]:px-5',
-        checked ? 'bg-basalt/60' : 'bg-transparent',
-      )}
-    >
+    <article className="border-b border-seam/70 px-4 py-7 last:border-b-0 min-[720px]:px-5">
       <div className="flex gap-4">
         <div className="flex w-5 shrink-0 flex-col items-center pt-0.5">
           <span aria-hidden className="font-mono text-[11px] leading-5 tabular-nums text-gold/70">

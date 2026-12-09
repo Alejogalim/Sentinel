@@ -11,7 +11,6 @@ import type { AgentChoice } from '../components/dragnet/NextStep'
 import { Button } from '../components/ui/button'
 import { ExposureHero } from '../components/carbon/ExposureHero'
 import { JobStepper } from '../components/carbon/JobStepper'
-import { LabBenchmark } from '../components/carbon/LabBenchmark'
 import { PlanItemCard } from '../components/carbon/PlanItemCard'
 import { ResultsPanel } from '../components/carbon/ResultsPanel'
 import { ScanConsentDialog } from '../components/carbon/ScanConsentDialog'
@@ -34,7 +33,7 @@ function ProblemNote({ problem }: { problem: CarbonProblem }) {
       role="alert"
       className={cn(
         'mt-5 border px-4 py-3',
-        problem.unavailable ? 'border-seam bg-basalt' : 'border-gold/40 bg-basalt',
+        problem.unavailable ? 'border-seam' : 'border-gold/40',
       )}
     >
       <p className={cn('text-sm', problem.unavailable ? 'text-ivory' : 'text-gold')}>
@@ -48,7 +47,7 @@ function ProblemNote({ problem }: { problem: CarbonProblem }) {
 function JobStoppedNote({ job, onRetry }: { job: CarbonJob; onRetry: () => void }) {
   const problem = jobProblem(job.error ?? '')
   return (
-    <div role="alert" className="mb-5 border border-ember/40 bg-basalt px-4 py-3">
+    <div role="alert" className="mb-5 border border-ember/40 px-4 py-3">
       <p className="text-sm text-ivory">{problem.message}</p>
       {problem.detail && (
         <details className="group mt-1.5">
@@ -128,7 +127,7 @@ function AgentWorking({
   return (
     <section
       role="status"
-      className="border border-gold/30 bg-basalt px-5 py-4 min-[720px]:flex min-[720px]:items-start min-[720px]:justify-between min-[720px]:gap-6"
+      className="border border-gold/30 px-5 py-4 min-[720px]:flex min-[720px]:items-start min-[720px]:justify-between min-[720px]:gap-6"
     >
       <div>
         <p className="flex items-center gap-2 text-sm text-ivory">
@@ -190,7 +189,7 @@ function OriginNote({ plan }: { plan: CarbonPlan }) {
 
 function RejectedDisclosure({ plan }: { plan: CarbonPlan }) {
   return (
-    <details className="group border border-seam bg-basalt">
+    <details className="group border border-seam">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 [&::-webkit-details-marker]:hidden">
         <span className="text-[13px] text-ivory">Why not just obfuscate everything?</span>
         <ChevronDown
@@ -567,8 +566,6 @@ export function Carbon({ status }: { status: CoreStatus }) {
       </p>
 
       {content}
-
-      <LabBenchmark status={status} />
 
       {showFooter && plan && (
         <>
