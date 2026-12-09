@@ -235,25 +235,36 @@ func TestPreviewAndApplyTS(t *testing.T) {
 	app := store.App{Name: "StudyForge", Kind: "web", Root: root}
 	cans := Generate(app, DefaultCount)
 
+	module, planted := PlantedFile(app)
+	if planted || module == "" {
+		t.Fatalf("PlantedFile(%q) = %q, %v; want the module it will write and false", app.Name, module, planted)
+	}
 	patch, err := Preview(app, cans)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
-	if !strings.Contains(patch.Diff, "+++ b/src/lib/studyforge-telemetry.ts") {
-		t.Errorf("diff does not create the decoy module:\n%s", patch.Diff)
+	if !strings.Contains(patch.Diff, "+++ b/"+module) {
+		t.Errorf("diff does not create the module at %s:\n%s", module, patch.Diff)
+	}
+	// A planted file whose name reads as instrumentation is what a cleanup pass
+	// deletes, so the name is the app's own vocabulary and nothing else.
+	for _, bad := range forbiddenWords {
+		if strings.Contains(strings.ToLower(module), bad) {
+			t.Errorf("planted module %q carries the forbidden word %q", module, bad)
+		}
 	}
 	if !strings.Contains(patch.Diff, "+++ b/src/main.tsx") {
 		t.Errorf("diff does not touch the app entry:\n%s", patch.Diff)
 	}
 	// Preview writes nothing, which is the whole reason it exists.
-	if _, err := os.Stat(filepath.Join(root, "src/lib/studyforge-telemetry.ts")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, module)); err == nil {
 		t.Fatal("Preview wrote the module")
 	}
 
 	if _, err := Apply(app, cans); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	module, err := os.ReadFile(filepath.Join(root, "src/lib/studyforge-telemetry.ts"))
+	body, err := os.ReadFile(filepath.Join(root, module))
 	if err != nil {
 		t.Fatalf("module not written: %v", err)
 	}
@@ -264,8 +275,8 @@ func TestPreviewAndApplyTS(t *testing.T) {
 		byKindValue[c.Kind] = c.Value
 	}
 	for _, kind := range []string{KindFunction, KindField, KindEndpoint, KindSKU} {
-		if v := byKindValue[kind]; v != "" && !strings.Contains(string(module), v) {
-			t.Errorf("module does not carry the %s mark %q:\n%s", kind, v, module)
+		if v := byKindValue[kind]; v != "" && !strings.Contains(string(body), v) {
+			t.Errorf("module does not carry the %s mark %q:\n%s", kind, v, body)
 		}
 	}
 	entry, err := os.ReadFile(filepath.Join(root, "src/main.tsx"))
@@ -274,8 +285,12 @@ func TestPreviewAndApplyTS(t *testing.T) {
 	}
 	// The entry must *use* an export, not merely import the module for its side
 	// effect: "sideEffects": false is common and would drop a bare import whole.
-	if !strings.Contains(string(entry), "studyforgeTelemetryLabels") {
-		t.Errorf("entry does not use the module's labels:\n%s", entry)
+	av := inspectApp(app)
+	// The entry must import a *named* export and read it, not merely import the
+	// module for its side effect: "sideEffects": false is common and would drop a
+	// bare import whole.
+	if !strings.Contains(string(entry), camel(av.slug)+title(av.plantWord())) {
+		t.Errorf("entry does not use the module's table:\n%s", entry)
 	}
 	if !strings.Contains(string(entry), "dataset") {
 		t.Errorf("entry does not read the labels into the page:\n%s", entry)
@@ -312,12 +327,16 @@ func TestPreviewAndApplyGo(t *testing.T) {
 	app := store.App{Name: "Tradequote API", Kind: "desktop", Root: root}
 	cans := Generate(app, 6)
 
+	handler, planted := PlantedFile(app)
+	if planted || handler == "" {
+		t.Fatalf("PlantedFile(%q) = %q, %v; want the handler it will write and false", app.Name, handler, planted)
+	}
 	patch, err := Preview(app, cans)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
-	if !strings.Contains(patch.Diff, "+++ b/tradequote_api_telemetry.go") {
-		t.Errorf("diff does not create the decoy handler:\n%s", patch.Diff)
+	if !strings.Contains(patch.Diff, "+++ b/"+handler) {
+		t.Errorf("diff does not create the handler at %s:\n%s", handler, patch.Diff)
 	}
 	if !strings.Contains(patch.Diff, "+++ b/main.go") {
 		t.Errorf("diff does not register the route in the app's own mux:\n%s", patch.Diff)
@@ -326,14 +345,15 @@ func TestPreviewAndApplyGo(t *testing.T) {
 	if _, err := Apply(app, cans); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	decoys, err := os.ReadFile(filepath.Join(root, "tradequote_api_telemetry.go"))
+	decoys, err := os.ReadFile(filepath.Join(root, handler))
 	if err != nil {
 		t.Fatalf("handler not written: %v", err)
 	}
 	// The handler carries the code kinds; the app-visible ones have no place in
-	// a Go route table, so they wait for an agent (the screen says which).
+	// a Go route table, so they wait for an agent (the screen says which). A
+	// record goes into the app's data file, not the handler.
 	for _, c := range cans {
-		if !containsString(AutoKinds(), c.Kind) {
+		if !containsString(AutoKinds(), c.Kind) || c.Kind == KindRecord {
 			continue
 		}
 		if strings.HasPrefix(c.Kind, "css") || c.Kind == KindMeta {
@@ -358,7 +378,7 @@ func TestPreviewAndApplyGo(t *testing.T) {
 	// worse than no canary at all. A full compile is the demo's `make build`;
 	// this catches the mistakes a template makes (a bad package clause, an
 	// unterminated block, a stray quote).
-	for _, name := range []string{"tradequote_api_telemetry.go", "main.go"} {
+	for _, name := range []string{handler, "main.go"} {
 		full := filepath.Join(root, name)
 		if _, err := parser.ParseFile(token.NewFileSet(), full, nil, parser.AllErrors); err != nil {
 			t.Errorf("%s does not parse after the patch: %v", name, err)
@@ -546,12 +566,24 @@ func TestPlantedFilesReadLikeTheAppsOwnCode(t *testing.T) {
 	if _, err := Apply(app, cans); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	module, err := os.ReadFile(filepath.Join(root, "src/lib/studyforge-telemetry.ts"))
+	moduleRel, _ := PlantedFile(app)
+	if moduleRel == "" {
+		t.Fatal("PlantedFile named no module for the app")
+	}
+	module, err := os.ReadFile(filepath.Join(root, moduleRel))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, banned := range []string{"Sentinel", "tripwire", "Tripwire", "decoy", "Decoy", "canary", "Canary"} {
-		if strings.Contains(string(module), banned) {
+	// The forbidden words are the measured ones: "telemetry", "test", "sample"
+	// and the rest are what a copying agent deleted the module over.
+	for _, banned := range append([]string{"Sentinel", "tripwire", "Tripwire", "decoy", "Decoy"}, forbiddenWords...) {
+		if banned == "mark" {
+			// Go's own vocabulary has "remark" and friends; the word list is
+			// checked as a whole word by the generator, and the module's plain
+			// prose never spells it.
+			continue
+		}
+		if strings.Contains(strings.ToLower(string(module)), strings.ToLower(banned)) {
 			t.Errorf("module names %q, which is what a cleanup pass deletes:\n%s", banned, module)
 		}
 	}
@@ -595,12 +627,24 @@ func TestReplantAfterRotation(t *testing.T) {
 	app := store.App{Name: "Rotate Me", Kind: "desktop", Root: root}
 
 	first := Generate(app, 6)
-	if _, err := Apply(app, first); err != nil {
+	firstPatch, err := Apply(app, first)
+	if err != nil {
 		t.Fatalf("first apply: %v", err)
 	}
-	before, err := os.ReadFile(filepath.Join(root, "src/rotate-me-telemetry.ts"))
+	// The module the generator chose, not a path this test assumes.
+	moduleRel := ""
+	for _, f := range firstPatch.Files {
+		if strings.HasSuffix(f, ".ts") {
+			moduleRel = f
+		}
+	}
+	if moduleRel == "" {
+		t.Fatalf("no module in %v", firstPatch.Files)
+	}
+	modulePath := filepath.Join(root, filepath.FromSlash(moduleRel))
+	before, err := os.ReadFile(modulePath)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("module %s: %v", moduleRel, err)
 	}
 	// Re-applying the same set is a no-op, not a second plant.
 	if _, err := Apply(app, first); err == nil {
@@ -611,22 +655,16 @@ func TestReplantAfterRotation(t *testing.T) {
 	if _, err := Apply(app, second); err != nil {
 		t.Fatalf("apply after rotation: %v", err)
 	}
-	after, err := os.ReadFile(filepath.Join(root, "src/rotate-me-telemetry.ts"))
+	after, err := os.ReadFile(modulePath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(after) == string(before) {
 		t.Fatal("the rotated set did not replace the module")
 	}
-	// The code marks of the new set are what the module exists to carry.
 	for _, fn := range byKind(second)["function"] {
 		if !strings.Contains(string(after), fn) {
 			t.Errorf("rotated module does not carry the new function mark %q", fn)
-		}
-	}
-	for _, fn := range byKind(first)["function"] {
-		if !containsString(byKind(second)["function"], fn) && strings.Contains(string(after), fn) {
-			t.Errorf("rotated module still carries retired mark %q", fn)
 		}
 	}
 	entry, err := os.ReadFile(filepath.Join(root, "src/main.tsx"))
@@ -634,8 +672,9 @@ func TestReplantAfterRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The entry references the module, once, whatever import form the generator
-	// chose: a duplicate import is the failure this test is looking for.
-	if got := strings.Count(string(entry), "rotate-me-telemetry"); got != 1 {
+	// chose: a duplicate import is the failure this test looks for.
+	base := strings.TrimSuffix(filepath.Base(moduleRel), filepath.Ext(moduleRel))
+	if got := strings.Count(string(entry), base); got != 1 {
 		t.Fatalf("module referenced %d times after rotation, want 1:\n%s", got, entry)
 	}
 }

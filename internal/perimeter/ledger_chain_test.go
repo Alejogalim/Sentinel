@@ -13,7 +13,7 @@ func writeSampleLedger(t *testing.T, path string) {
 	t.Helper()
 	l := newMarkLedger(path)
 	l.writeOrder(ledgerMeta{IPHash: "h1", UA: "opencode/1", Path: "/api/materials"}, "s_abc", "shape1", []string{"a", "b", "c"})
-	l.writeMark(ledgerMeta{IPHash: "h1", UA: "opencode/1", Path: "/api/materials"}, "s_abc", "resolveTenantLedgerAliasV7", "K7QW2ABC")
+	l.writeMark(ledgerMeta{IPHash: "h1", UA: "opencode/1", Path: "/api/materials"}, "s_abc", "resolveTenantLedgerAliasV7", "K7QW2ABC", "AD-10222-L")
 	l.writeServed(ledgerMeta{IPHash: "h1", UA: "opencode/1", Path: "/api/materials", BodySHA: "deadbeef", Status: 200, Records: 24}, "s_abc")
 }
 

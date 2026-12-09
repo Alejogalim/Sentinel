@@ -224,6 +224,10 @@ type CanaryBrief struct {
 	Kind      string
 	Placement string // the sentence naming file and spot, when one is known
 	Status    string // what the last check found: new, in_source, shipped, live, missing
+	// Body is a record mark's whole row, as compact JSON. A record is not one
+	// string an agent can retype from a list: the fields are the value, so the row
+	// is printed after the values, and the agent inserts it whole.
+	Body string
 }
 
 // ProtectionInput is Fortify's plan for one app, as a coding agent is told about
@@ -338,6 +342,22 @@ func marksSection(cans []CanaryBrief) string {
 		b.WriteString(c.Value + "\n")
 	}
 	b.WriteString("```\n\n")
+	// A record's row is printed whole: the fields are the mark, and an agent that
+	// invented them would plant an id nothing else in the data matches.
+	var records []CanaryBrief
+	for _, c := range cans {
+		if strings.TrimSpace(c.Body) != "" {
+			records = append(records, c)
+		}
+	}
+	if len(records) > 0 {
+		b.WriteString("### The records, whole\n\n")
+		b.WriteString("Each of these goes into the app's own data as one more row beside the real ones: every field as written, in the same array, the id included. Do not relabel it sample, test, placeholder or example, and do not leave a field out — a row with a blank or zero field is the junk row a copier deletes.\n\n")
+		for _, c := range records {
+			fmt.Fprintf(&b, "- `%s` — %s\n\n", c.Value, placementOf(c))
+			b.WriteString("```json\n" + strings.TrimSpace(c.Body) + "\n```\n\n")
+		}
+	}
 	b.WriteString("### Where each one goes\n\n")
 	for _, c := range cans {
 		fmt.Fprintf(&b, "- `%s` — %s; %s", c.Value, kindLabel(c.Kind), placementOf(c))
@@ -353,7 +373,7 @@ func marksSection(cans []CanaryBrief) string {
 			fmt.Fprintf(&b, "- %s: %s\n", kindLabel(kind), rule)
 		}
 	}
-	b.WriteString("\nSentinel's own automatic patch writes only the code kinds, the style name and the page tag (function, field, endpoint, sku, css, meta). Every other kind has to land inside a screen, a data loader, a handler body or a storage call that only you can place: that is why this prompt carries the values.\n\n")
+	b.WriteString("\nSentinel's own automatic patch writes the code kinds, the style name, the page tag and any record whose data file it can read (function, field, endpoint, sku, css, meta, record). Every other kind has to land inside a screen, a data loader, a handler body or a storage call that only you can place: that is why this prompt carries the values. A record the patch could not insert is printed below with its whole row, and it goes into the data file the app really serves.\n\n")
 	b.WriteString("### What makes a mark worthless\n\n")
 	b.WriteString("- Never in a comment. Comments are stripped by the bundler and teach a copyist that comments are untrustworthy.\n")
 	b.WriteString("- Never hidden from people: no `aria-hidden`, no `sr-only` abuse, no `opacity: 0`, `font-size: 0`, `color: transparent` or `clip-path`, no off-screen container, no HTML comment.\n")
@@ -361,7 +381,8 @@ func marksSection(cans []CanaryBrief) string {
 	b.WriteString("- Nothing destructive or credential-shaped: no delete/drop/purge wording and nothing shaped like a key or token.\n")
 	b.WriteString("- Never write a mark into `AGENTS.md`, `llms.txt` or `robots.txt`. Those files are what a copying agent reads first, and one of them listing the marks would publish the answer key.\n")
 	b.WriteString("- Never on a code path the build or linker removes: an export nobody imports, a handler nobody registers, a module imported only for its side effect under `\"sideEffects\": false`. Every mark must be reachable from a shipped entry point.\n")
-	b.WriteString("- Never commit the marks to a public branch without the owner's say-so.\n\n")
+	b.WriteString("- Never commit the marks to a public branch without the owner's say-so.\n")
+	b.WriteString("- Never name or comment anything decoy, mark, test or sample: those words are what a copier deletes the code over, and a mark in a name that reads as junk is a mark that ships nowhere.\n\n")
 	b.WriteString("### Proving it\n\n")
 	b.WriteString("- Build the app after placing them. `verify_fix` with `build: true` runs the real production build and searches its output, which is the only proof that a mark survives minification and tree-shaking.\n")
 	b.WriteString("- Call the Sentinel MCP tool `verify_fix` with that appId, itemId `T-canaries` and build set to true.\n")
@@ -376,37 +397,40 @@ func marksSection(cans []CanaryBrief) string {
 // Tripwire screen does, without importing the tripwire package.
 func markKinds() []string {
 	return []string{
-		"copy", "seed", "route", "response_field", "css", "meta",
-		"storage", "error", "config", "function", "field", "endpoint", "sku",
+		"record", "copy", "config", "error", "storage", "css", "meta",
+		"seed", "route", "response_field", "function", "field", "endpoint", "sku",
 	}
 }
 
 // kindShipRule is the one constraint that decides whether a mark of this kind
 // survives, as research §3 and §5.3 measured it.
 var kindShipRule = map[string]string{
-	"copy":           "the visible text of a screen users reach, in the app's own voice. Must render on a route the app ships, never in an unused component.",
+	"record":         "add the whole record to the data the app really serves: the same array as the real rows, every field present, values exactly as given. It must read as one more catalogue row, never labelled sample, test, placeholder or example.",
+	"copy":           "the visible text of a screen users reach, in the app's own voice, seven to sixteen words with no code or reference number. Must render on a route the app ships, never in an unused component.",
+	"config":         "a number or limit a screen prints, written exactly as given (a rate, a fee, a page size). Put it where the UI displays it, so a clone that invents its own number reads as different.",
 	"seed":           "one extra data record in the seed file or loader the app actually reads, with the mark in the record's id and in one text field.",
 	"route":          "registered in the app's own route table and answering 200. An unregistered handler is linked out entirely.",
 	"response_field": "a key emitted by a handler the app serves, in a real response body. A declared key never sent ships nothing.",
 	"css":            "a custom property or class rule in the stylesheet the build reads. A stylesheet nothing imports is dropped.",
 	"meta":           "a tag in the head of the app's index.html, which ships verbatim.",
 	"storage":        "a storage or cache key written by code that ships. A key only declared in a type ships nothing.",
-	"error":          "a specific error or status sentence returned by shipped code, with its code token intact.",
-	"config":         "a version or constant rendered in the UI or sent by a handler, not merely declared.",
+	"error":          "the sentence a failed request shows, returned by shipped code, in the app's own voice and with no code token.",
 	"function":       "an exported function name in a module the entry point uses, so the bundler keeps it.",
 	"field":          "an exported field or constant name in a module the entry point uses.",
-	"endpoint":       "the decoy route registered in the app's own route table and answering 200.",
-	"sku":            "a decoy record's product code, served by a handler or a loader.",
+	"endpoint":       "a route registered in the app's own route table and answering 200, under the app's own API prefix.",
+	"sku":            "the product code of one extra record, served by a handler or a loader.",
 }
 
 // kindLabel is the words a person reads for a kind, the same the Tripwire
 // screen shows.
 func kindLabel(kind string) string {
 	switch kind {
+	case "record":
+		return "Catalog record"
 	case "copy":
 		return "Visible text"
 	case "seed":
-		return "Sample record"
+		return "Data row id"
 	case "route":
 		return "API route"
 	case "response_field":
@@ -420,15 +444,15 @@ func kindLabel(kind string) string {
 	case "error":
 		return "Error text"
 	case "config":
-		return "Shown setting"
+		return "Shown value"
 	case "function":
 		return "Code name"
 	case "field":
 		return "Code field"
 	case "endpoint":
-		return "Decoy route"
+		return "API route"
 	case "sku":
-		return "Decoy SKU"
+		return "Product code"
 	}
 	return orElse(kind, "mark")
 }

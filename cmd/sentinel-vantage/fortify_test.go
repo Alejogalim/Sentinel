@@ -471,10 +471,9 @@ func TestFortifyApplyTCanariesGoesThroughTripwire(t *testing.T) {
 	// app-visible kinds (copy, seed, storage, error, config) are values an agent
 	// places inside a screen or a loader, so they are stored and handed to the
 	// agent, not written by this patch.
-	auto := map[string]bool{}
-	for _, k := range tripwire.AutoKinds() {
-		auto[k] = true
-	}
+	// Places answers per mark, not per kind: a mark whose kind the patch can place
+	// may still have nowhere to go in this app (a record with no JSON data file).
+	places := tripwire.Places(store.App{Name: app.Name, Kind: app.Kind, Root: root, URL: app.URL}, cans)
 	// The patch writes the module and the entry under src/, the style name into
 	// the shipped stylesheet and the page tag into index.html, so the search reads
 	// every file of the tree rather than src/ alone.
@@ -495,7 +494,7 @@ func TestFortifyApplyTCanariesGoesThroughTripwire(t *testing.T) {
 	headless := !strings.Contains(string(html), "<head")
 	planted, deferred := 0, 0
 	for _, c := range cans {
-		if !auto[c.Kind] {
+		if !places[c.Value] {
 			deferred++
 			continue
 		}

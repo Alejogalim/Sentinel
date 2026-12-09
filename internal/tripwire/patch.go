@@ -119,6 +119,45 @@ func buildFix(app store.App, cans []Canary) (dragnet.Fix, error) {
 	}, nil
 }
 
+// placesMark reports whether Preview/Apply writes this mark into the app without
+// an agent. It is the honest answer for the screen, the check's self-report and the
+// handoff prompt: a kind may be one the patch can place (AutoKinds) while this
+// particular app has nowhere for it, and a record needs a JSON data file the
+// patch can insert into.
+func placesMark(app store.App, c Canary) bool {
+	auto := false
+	for _, k := range autoKinds {
+		if k == c.Kind {
+			auto = true
+			break
+		}
+	}
+	if !auto {
+		return false
+	}
+	v := inspectApp(app)
+	if v.root == "" || v.lang == "" {
+		return false
+	}
+	switch c.Kind {
+	case KindCSS:
+		return v.stylesheet != ""
+	case KindMeta:
+		return v.indexHTML != ""
+	case KindRecord:
+		// A record is patch-placed only when the source is a JSON file the patch
+		// can rewrite: one drawn from a TS array literal is the agent's.
+		if strings.TrimSpace(c.Body) == "" {
+			return false
+		}
+		src, err := v.learnRecordSource()
+		return err == nil && src != nil && src.editable()
+	case KindFunction, KindField:
+		return v.helper != ""
+	}
+	return true
+}
+
 // readText reads a root-relative file and reports whether it exists.
 func readText(root, rel string) (string, bool) {
 	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
@@ -166,7 +205,7 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 	if err != nil {
 		return nil, err
 	}
-	tableName := camel(v.slug) + "TelemetryLabels"
+	tableName := camel(v.slug) + title(v.plantWord())
 
 	// A module that already carries every current mark has nothing to do. One
 	// that exists but carries retired marks is replaced: regenerating canaries
@@ -187,7 +226,7 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 		edits = append(edits, dragnet.Edit{Path: v.helper, After: tsModule(v, kinds), Create: true})
 	}
 	if !strings.Contains(entry, spec) {
-		edits = append(edits, dragnet.Edit{Path: v.entryFile, Before: entry, After: useModule(entry, spec, tableName)})
+		edits = append(edits, dragnet.Edit{Path: v.entryFile, Before: entry, After: useModule(entry, spec, tableName, camel(v.slug))})
 	}
 	// css: append the custom property and the class rule to the sheet the entry
 	// imports. A stylesheet the build does not read would plant nothing.
@@ -196,10 +235,18 @@ func planTS(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 			edits = append(edits, dragnet.Edit{
 				Path:   v.stylesheet,
 				Before: sheet,
-				After:  appendCSS(sheet, css[0], v.slug),
+				After:  appendCSS(sheet, css[0], v.sample.CSSClasses),
 			})
 		}
 	}
+	// records: insert each catalogue row into the app's own data file. This is the
+	// mark a copying agent cannot drop, because the clone has to serve the row to
+	// render the same page.
+	recordEdits, err := recordEditsFor(v, cans)
+	if err != nil {
+		return nil, err
+	}
+	edits = append(edits, recordEdits...)
 	// meta: insert the page tag in index.html's head.
 	if metas := kinds[KindMeta]; len(metas) > 0 && v.indexHTML != "" {
 		if html, ok := readText(v.root, v.indexHTML); ok && !strings.Contains(html, metas[0]) {
@@ -252,10 +299,10 @@ func tsModule(v vocab, kinds map[string][]string) string {
 		names  []string
 	)
 	// The file lands in someone's tree: it has to read like the app wrote it.
-	// No "Sentinel", no "decoy", no "canary" — a comment naming this project is
+	// No "Sentinel", no "decoy", no "canary", no "telemetry" — any of those is
 	// exactly what makes a cleanup pass delete the module and its import.
-	b.WriteString("// Telemetry labels shared by " + v.name + " screens and reports.\n")
-	b.WriteString("// The build channel is read at boot so the labels stay in the bundle.\n\n")
+	b.WriteString("// Shared " + v.plantWord() + " used across " + v.name + " screens and reports.\n")
+	b.WriteString("// Read at boot so the values stay in the bundle.\n\n")
 
 	for _, f := range kinds["field"] {
 		b.WriteString("export const " + f + " = 'unset'\n")
@@ -269,7 +316,7 @@ func tsModule(v vocab, kinds map[string][]string) string {
 		names = append(names, fn)
 	}
 	table = append(table, names...)
-	name := camel(v.slug) + "TelemetryLabels"
+	name := camel(v.slug) + title(v.plantWord())
 	inputs = append(inputs, name)
 	if len(table) > 0 {
 		b.WriteString("\nexport const " + name + " = [")
@@ -282,11 +329,15 @@ func tsModule(v vocab, kinds map[string][]string) string {
 		b.WriteString("]\n")
 	}
 	first := kinds["function"][0]
-	b.WriteString("\nexport function " + first + "(seed?: string): string {\n")
-	b.WriteString("\treturn [" + strings.Join(inputs, ", ") + ", seed ?? ''].join(':')\n")
+	b.WriteString("\nexport function " + first + "(input?: string): string {\n")
+	b.WriteString("\treturn [" + strings.Join(inputs, ", ") + ", input ?? ''].join(':')\n")
 	b.WriteString("}\n")
-	b.WriteString("\nconst registry = globalThis as typeof globalThis & { __" + camel(v.slug) + "Telemetry?: unknown }\n")
-	b.WriteString("registry.__" + camel(v.slug) + "Telemetry = [" + first + ", " + strings.Join(inputs, ", ") + "]\n")
+	// The table escapes to a module-level global, so a dead-code pass cannot prove
+	// it unused and drop the marks the entry imported this module to keep. The
+	// global is named like the module, not like our tool.
+	global := camel(v.slug) + title(v.plantWord())
+	b.WriteString("\nconst registry = globalThis as typeof globalThis & { __" + global + "?: unknown }\n")
+	b.WriteString("registry.__" + global + " = [" + first + ", " + strings.Join(inputs, ", ") + "]\n")
 	return b.String()
 }
 
@@ -330,17 +381,18 @@ func planGo(v vocab, cans []Canary) ([]dragnet.Edit, error) {
 		}
 		edits = append(edits, dragnet.Edit{Path: v.muxFile, Before: mux, After: patched})
 	}
-	return edits, nil
+	recordEdits, err := recordEditsFor(v, cans)
+	if err != nil {
+		return nil, err
+	}
+	return append(edits, recordEdits...), nil
 }
 
-// carriesAll reports whether every canary value already appears in text.
-func carriesAll(text string, cans []Canary) bool {
-	for _, c := range cans {
-		if c.Value != "" && !strings.Contains(text, c.Value) {
-			return false
-		}
-	}
-	return len(cans) > 0
+// recordEditsFor builds the data-file insertions a set's record marks ask for.
+// A record whose body is empty, or whose app keeps no editable data file, is
+// skipped: it is the agent's to place, and the prompt carries it verbatim.
+func recordEditsFor(v vocab, cans []Canary) ([]dragnet.Edit, error) {
+	return patchRecords(v, cans)
 }
 
 // routeOf picks the decoy route: the generated endpoint canary when there is
@@ -362,13 +414,15 @@ func goModule(v vocab, kinds map[string][]string) string {
 	if len(fields) == 0 {
 		fields = []string{strings.ToLower(v.slug) + "Alias"}
 	}
-	var marks []string
-	marks = append(marks, kinds["sku"]...)
-	marks = append(marks, kinds["endpoint"]...)
-	marks = append(marks, kinds["function"][1:]...)
-	if len(marks) == 0 {
+	// "marks" is one of the words a cleanup pass deletes, so the row's list is
+	// spelled the way an app spells it.
+	var labels []string
+	labels = append(labels, kinds["sku"]...)
+	labels = append(labels, kinds["endpoint"]...)
+	labels = append(labels, kinds["function"][1:]...)
+	if len(labels) == 0 {
 		// The row still needs something to look like a data row.
-		marks = append(marks, v.slug+"-internal")
+		labels = append(labels, v.slug+"-internal")
 	}
 	sku := v.slug + "-0000-X"
 	if len(kinds["sku"]) > 0 {
@@ -377,28 +431,28 @@ func goModule(v vocab, kinds map[string][]string) string {
 
 	var b strings.Builder
 	b.WriteString("package " + v.pkgName() + "\n\n")
-	b.WriteString("// Telemetry helpers used by " + v.name + " diagnostics.\n")
+	b.WriteString("// Shared " + v.plantWord() + " and the handler that serves them for " + v.name + ".\n")
 	b.WriteString("// Registered in the app's own route table like any other handler.\n\n")
 	b.WriteString("import (\n\t\"encoding/json\"\n\t\"net/http\"\n)\n\n")
-	b.WriteString("type telemetryRow struct {\n")
+	b.WriteString("type " + v.plantWord() + "Row struct {\n")
 	tags := []string{"alias", "tenant", "origin", "channel"}
 	for i, f := range fields {
 		tag := tags[i%len(tags)]
 		b.WriteString("\t" + f + " string `json:\"" + tag + "\"`\n")
 	}
 	b.WriteString("\tSKU string `json:\"sku\"`\n")
-	b.WriteString("\tMarks []string `json:\"marks\"`\n")
+	b.WriteString("\tLabels []string `json:\"labels\"`\n")
 	b.WriteString("\tStatus string `json:\"status\"`\n")
 	b.WriteString("}\n\n")
 	b.WriteString("func " + kinds["function"][0] + "(w http.ResponseWriter, r *http.Request) {\n")
-	b.WriteString("\trow := telemetryRow{")
+	b.WriteString("\trow := " + v.plantWord() + "Row{")
 	for _, f := range fields {
 		b.WriteString(f + ": \"internal\", ")
 	}
 	b.WriteString("SKU: " + strconv.Quote(sku) + ", Status: \"draft\"}")
-	b.WriteString("\n\trow.Marks = append(row.Marks, ")
-	if len(marks) > 0 {
-		for i, m := range marks {
+	b.WriteString("\n\trow.Labels = append(row.Labels, ")
+	if len(labels) > 0 {
+		for i, m := range labels {
 			if i > 0 {
 				b.WriteString(", ")
 			}
@@ -463,27 +517,6 @@ func muxVarName(body string) (string, error) {
 	return "", fmt.Errorf("tripwire: cannot find the variable that builds the mux")
 }
 
-// insertAfterMuxAssign adds line directly after the assignment that builds the
-// mux. Registering there is always valid — handlers may be registered in any
-// order — and it works for the shape real programs use, where the mux is passed
-// to ListenAndServe rather than returned.
-func insertAfterMuxAssign(body, name, line string) (string, error) {
-	lines := strings.Split(body, "\n")
-	for i, l := range lines {
-		if !strings.Contains(l, "http.NewServeMux()") {
-			continue
-		}
-		indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
-		reg := indent + strings.TrimSpace(line)
-		out := make([]string, 0, len(lines)+1)
-		out = append(out, lines[:i+1]...)
-		out = append(out, reg)
-		out = append(out, lines[i+1:]...)
-		return strings.Join(out, "\n"), nil
-	}
-	return "", fmt.Errorf("tripwire: cannot find where the mux is built to register the decoy route")
-}
-
 // insertBeforeMuxReturn adds line before the return of the function that builds
 // the app's mux. The return may be "return mux", "return mux, nil", or a wrapper
 // that takes the mux; any of them is a valid place to register the route, and
@@ -531,10 +564,13 @@ func insertBeforeMuxReturn(body, name, line string) (string, error) {
 //
 // The statement writes a data attribute on <html>, which is visible, harmless,
 // and exactly the kind of thing apps do for build channels and theme versions.
-func useModule(entry, spec, tableName string) string {
+func useModule(entry, spec, tableName, dataset string) string {
+	// The dataset key is the app's own camelCase slug, passed in rather than
+	// derived by trimming a suffix: the suffix is the app's planted word, and a
+	// one-character slug made a fixed-length trim panic.
 	block := "import { " + tableName + " } from '" + spec + "'\n" +
 		"if (typeof document !== 'undefined') {\n" +
-		"  document.documentElement.dataset." + tableName[:len(tableName)-len("Labels")] + "Build = " +
+		"  document.documentElement.dataset." + dataset + "Build = " +
 		tableName + "[0]\n" +
 		"}\n"
 	return insertBlock(entry, block)
@@ -579,14 +615,147 @@ func insertImport(entry, spec string) string {
 // it. Both survive a production build verbatim: CSS names are API to the
 // browser, so neither minifier renames them nor does Vite purge a rule it cannot
 // prove unused.
-func appendCSS(sheet, prop, slug string) string {
-	class := cssClass(prop)
-	rule := "\n:root {\n  " + prop + ": #1b1a17;\n}\n" +
-		"." + class + " {\n  color: var(" + prop + ");\n  letter-spacing: 0.01em;\n}\n"
-	if strings.HasSuffix(sheet, "\n") {
-		return sheet + rule
+func appendCSS(sheet, prop string, classes []string) string {
+	// The token goes in :root beside the app's own tokens, then a rule that
+	// already styles a real element reads it back through a declaration it
+	// already had: the element looks the same, and a clone that drops the token
+	// loses a colour it renders with.
+	rule := "\n:root {\n  " + prop + ": #e6e4f0;\n}\n"
+	if target, decl := cssHostRule(sheet, classes); target != "" {
+		if patched, ok := addDeclaration(sheet, target, decl, prop); ok {
+			// The token's value is the declaration's own last part, so the token
+			// and the rule agree and the element renders exactly as before.
+			if fallback := cssFallback(decl); fallback != "" {
+				rule = "\n:root {\n  " + prop + ": " + fallback + ";\n}\n"
+			}
+			return patched + rule
+		}
 	}
-	return sheet + "\n" + rule
+	return sheet + rule
+}
+
+// cssFallback is the part of a declaration value the token replaces: the colour
+// in "1px solid #eee", or the whole value when it is one token.
+func cssFallback(decl string) string {
+	space := strings.Index(decl, ": ")
+	if space < 0 {
+		return ""
+	}
+	parts := strings.Fields(decl[space+2:])
+	if len(parts) == 0 {
+		return ""
+	}
+	return parts[len(parts)-1]
+}
+
+// cssHostRule picks a rule from the app's own stylesheet that styles a real
+// element, and the declaration the token is read through inside it. The
+// declaration is a border or a background the rule already sets, so routing its
+// value through the token leaves the render identical.
+func cssHostRule(sheet string, classes []string) (selector, decl string) {
+	for _, class := range classes {
+		if class == "" || len(class) < 3 {
+			continue
+		}
+		start, end, ok := cssRuleSpan(sheet, "."+class)
+		if !ok {
+			continue
+		}
+		body := sheet[start:end]
+		// The declaration has to carry a literal value: one that already reads
+		// from a token has nothing left to route through a second one, and the
+		// contract's point is that the app's own look survives.
+		for _, prop := range []string{
+			"border-bottom", "border-top", "border-left", "border-right", "border",
+			"outline", "background", "background-color", "color", "box-shadow",
+		} {
+			v, ok := cssDeclaration(body, prop)
+			if !ok || v == "" || strings.Contains(v, "var(") {
+				continue
+			}
+			return "." + class, prop + ": " + v
+		}
+	}
+	return "", ""
+}
+
+// cssRuleSpan locates the block of the rule whose selector is exactly selector.
+func cssRuleSpan(sheet, selector string) (start, end int, ok bool) {
+	at := 0
+	for {
+		i := strings.Index(sheet[at:], selector)
+		if i < 0 {
+			return 0, 0, false
+		}
+		i += at
+		// The selector must end the line's selector list, not be a prefix of a
+		// longer class name (".card" must not match ".cardHeader").
+		after := sheet[i+len(selector):]
+		trimmed := strings.TrimLeft(after, " \t")
+		if !strings.HasPrefix(trimmed, "{") {
+			at = i + len(selector)
+			continue
+		}
+		open := i + len(selector) + (len(after) - len(trimmed))
+		closeAt := strings.IndexByte(sheet[open:], '}')
+		if closeAt < 0 {
+			return 0, 0, false
+		}
+		return open + 1, open + closeAt, true
+	}
+}
+
+// cssDeclaration returns the value a rule body sets for one property.
+func cssDeclaration(body, prop string) (string, bool) {
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, prop+":") {
+			continue
+		}
+		value := strings.TrimPrefix(trimmed, prop+":")
+		value = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), ";"))
+		return value, value != ""
+	}
+	return "", false
+}
+
+// addDeclaration rewrites one declaration of a rule so its value comes from the
+// token: `border-bottom: 1px solid X` becomes `border-bottom: 1px solid var(--t)`
+// with the old value as the token's fallback, so the computed style is unchanged.
+// A value that already reads from a custom property is left alone.
+func addDeclaration(sheet, selector, decl, token string) (string, bool) {
+	if strings.Contains(decl, "var(") {
+		return "", false
+	}
+	start, end, ok := cssRuleSpan(sheet, selector)
+	if !ok {
+		return "", false
+	}
+	body := sheet[start:end]
+	// Find the longest token of the declaration that is the whole value or its
+	// last part (the colour in "1px solid #eee"), so the fallback keeps the rest.
+	space := strings.Index(decl, ": ")
+	if space < 0 {
+		return "", false
+	}
+	prop, value := decl[:space], decl[space+2:]
+	parts := strings.Fields(value)
+	if len(parts) == 0 {
+		return "", false
+	}
+	last := parts[len(parts)-1]
+	replacement := value[:len(value)-len(last)] + "var(" + token + ", " + last + ")"
+	old := prop + ": " + value
+	at := strings.Index(body, old)
+	if at < 0 {
+		return "", false
+	}
+	newBody := body[:at] + prop + ": " + replacement + body[at+len(old):]
+	// The token has to carry the app's own value, or the render changes.
+	if !strings.Contains(newBody, "var("+token+", "+last+")") {
+		return "", false
+	}
+	return sheet[:start] + newBody + sheet[end:], true
 }
 
 // insertMeta puts the page tag in the document's head. It goes on its own line
@@ -614,4 +783,36 @@ func insertMeta(html, slug, value string) (string, bool) {
 		return html[:at] + "\n    " + tag + html[at:], true
 	}
 	return html + "\n" + tag + "\n", false
+}
+
+// carriesAll reports whether every canary value already appears in text.
+func carriesAll(text string, cans []Canary) bool {
+	for _, c := range cans {
+		if c.Value != "" && !strings.Contains(text, c.Value) {
+			return false
+		}
+	}
+	return len(cans) > 0
+}
+
+// insertAfterMuxAssign adds line directly after the assignment that builds the
+// mux. Registering there is always valid — handlers may be registered in any
+// order — and it works for the shape real programs use, where the mux is passed
+// to ListenAndServe rather than returned, which insertBeforeMuxReturn could not
+// serve.
+func insertAfterMuxAssign(body, name, line string) (string, error) {
+	lines := strings.Split(body, "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, "http.NewServeMux()") {
+			continue
+		}
+		indent := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
+		reg := indent + strings.TrimSpace(line)
+		out := make([]string, 0, len(lines)+1)
+		out = append(out, lines[:i+1]...)
+		out = append(out, reg)
+		out = append(out, lines[i+1:]...)
+		return strings.Join(out, "\n"), nil
+	}
+	return "", fmt.Errorf("tripwire: cannot find where the mux is built to register the decoy route")
 }

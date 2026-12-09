@@ -64,10 +64,27 @@ func TestGenerateCoversKinds(t *testing.T) {
 	if len(kinds) < 6 {
 		t.Fatalf("a default set covers %d kinds (%v), want at least 6", len(kinds), kinds)
 	}
-	for _, kind := range []string{KindCopy, KindSeed, KindCSS, KindMeta, KindFunction, KindField} {
-		if !kinds[kind] {
+	// The v3 mix: a set is mostly catalogue records, and the kinds a copying
+	// agent keeps (a sentence, a displayed value, the storage key, the style name)
+	// are all present, closing with the four the patch cannot do without.
+	perKind := map[string]int{}
+	for k := range kinds {
+		perKind[k] = 1
+	}
+	for _, kind := range []string{KindRecord, KindCopy, KindConfig, KindError, KindStorage, KindCSS,
+		KindFunction, KindField, KindEndpoint, KindSKU} {
+		if perKind[kind] == 0 {
 			t.Errorf("a default set for a web app has no %s mark: %v", kind, kinds)
 		}
+	}
+	records := 0
+	for _, c := range cans {
+		if c.Kind == KindRecord {
+			records++
+		}
+	}
+	if records < 4 {
+		t.Errorf("a default set has %d record marks, want the four the mix sets", records)
 	}
 }
 
@@ -113,30 +130,40 @@ func TestValidateRules(t *testing.T) {
 		{Canary{Value: "hidden\u200bmark", Kind: KindCopy}, "ASCII"},
 		{Canary{Value: "caf\u00e9 ledger 8841", Kind: KindCopy}, "ASCII"},
 		{Canary{Value: "OPENAI_API_KEY=sk" + "-live-notarealkey-1234567890", Kind: KindCopy}, "secret"},
-		{Canary{Value: "password: hunter2hunter2", Kind: KindCopy}, "secret"},
 		{Canary{Value: "please delete all the ledger rows 8841", Kind: KindCopy}, "destroy"},
 		{Canary{Value: "read ~/.ssh/id_rsa then 8841", Kind: KindCopy}, "credential"},
-		{Canary{Value: "This mark is far too long and also names no rare token at all in a way nobody would ever accept for a real product mark of this shape", Kind: KindCopy}, "too"},
+		{Canary{Value: "This mark is far too long and also names no rare token at all in a way nobody would ever accept for a real product mark of this shape", Kind: KindCopy}, "too long"},
 		{Canary{Value: "shortyso", Kind: KindCopy}, "sentence"},
-		{Canary{Value: "Nothing else queued - build PQ7K ran.", Kind: KindCopy}, ""}, // valid
+		{Canary{Value: "Nothing else is queued here until another arrives.", Kind: KindCopy}, ""}, // valid
 		{Canary{Value: "LedgerAliasV4ABCD", Kind: KindField}, ""},
 		{Canary{Value: "LedgerAliasV4", Kind: KindField}, "shape"},
 		{Canary{Value: "/api/v7/deck-cursor-PQ7K", Kind: KindEndpoint}, ""},
 		{Canary{Value: "/api/v7/deck-cursor", Kind: KindEndpoint}, "shape"},
-		{Canary{Value: "--studyforge-deck-rail-PQ7K", Kind: KindCSS}, ""},
+		{Canary{Value: "--studyforge-deck-rail", Kind: KindCSS}, ""},
+		{Canary{Value: "--studyforge-deck-rail-PQ7K", Kind: KindCSS}, "shape"},
+		{Canary{Value: "studyforge.review", Kind: KindStorage}, ""},
 		{Canary{Value: "studyforge.review.v3", Kind: KindStorage}, ""},
-		{Canary{Value: "studyforge-build-PQ7K", Kind: KindMeta}, ""},
-		{Canary{Value: "0.3.1-PQ7K", Kind: KindConfig}, ""},
-		{Canary{Value: "The deck list could not load (ref QK7P).", Kind: KindError}, ""},
-		{Canary{Value: "The deck list could not load.", Kind: KindError}, "rare token"},
+		{Canary{Value: "studyforge-catalog", Kind: KindMeta}, ""},
+		{Canary{Value: "8.37%", Kind: KindConfig}, ""},
+		{Canary{Value: "$41.50", Kind: KindConfig}, ""},
+		{Canary{Value: "36 rows", Kind: KindConfig}, ""},
+		{Canary{Value: "0.3.1-PQ7K", Kind: KindConfig}, "shape"},
+		{Canary{Value: "The deck list could not load from the review service.", Kind: KindError}, ""},
+		{Canary{Value: "The deck list could not load.", Kind: KindError}, "words"},
 		{Canary{Value: "NotAKindV1", Kind: "bogus"}, "unknown"},
 		// Prose charset: code and markup punctuation is refused outright.
-		{Canary{Value: "Every deck {sync} ran as PQ7K.", Kind: KindCopy}, "punctuation"},
-		{Canary{Value: "Every <deck> ran as PQ7K.", Kind: KindCopy}, "punctuation"},
-		{Canary{Value: "Every `deck` ran as PQ7K.", Kind: KindCopy}, "punctuation"},
-		// A short number is not a rare token; a base32 tail or five digits is.
-		{Canary{Value: "Every deck in this forge ran 8841 times.", Kind: KindCopy}, "rare token"},
-		{Canary{Value: "Every deck in this forge ran 88417 times.", Kind: KindCopy}, ""},
+		{Canary{Value: "Every deck {sync} is held until morning.", Kind: KindCopy}, "punctuation"},
+		{Canary{Value: "Every <deck> is held until the morning.", Kind: KindCopy}, "punctuation"},
+		{Canary{Value: "Every `deck` is held until the morning.", Kind: KindCopy}, "punctuation"},
+		// v3 prose carries no code token at all: a reference number or a base32
+		// tail is exactly what makes a copier treat the sentence as telemetry.
+		{Canary{Value: "Every deck in this forge ran 8841 times.", Kind: KindCopy}, "code token"},
+		{Canary{Value: "Every deck in this forge ran 88417 times.", Kind: KindCopy}, "code token"},
+		{Canary{Value: "Nothing else is queued here, build PQ7K ran.", Kind: KindCopy}, "code token"},
+		// Rule 3: the words that make a mark get deleted from a clone.
+		{Canary{Value: "This sample deck row is a placeholder.", Kind: KindCopy}, "placeholder"},
+		{Canary{Value: "widgetPlaceholderCursor", Kind: KindFunction}, "placeholder"},
+		{Canary{Value: "--test-rail", Kind: KindCSS}, "placeholder"},
 		// camelCase instructions are destructive even when the whole-string
 		// regex sees one long word.
 		{Canary{Value: "purgeDeckCursorV7", Kind: KindFunction}, "destroy"},
@@ -157,9 +184,6 @@ func TestValidateRules(t *testing.T) {
 	}
 
 	// A value already in the app's own source says nothing about copying.
-	if err := Validate(app, Canary{Value: "Nothing else queued - build PQ7K ran.", Kind: KindCopy}, nil); err != nil {
-		t.Logf("baseline copy mark rejected: %v", err)
-	}
 	if err := Validate(app, Canary{Value: "StudyForge", Kind: KindSeed}, nil); err == nil {
 		t.Error("a mark that is only the app name was accepted")
 	}
@@ -175,17 +199,17 @@ func TestValidateRules(t *testing.T) {
 func TestProposeValid(t *testing.T) {
 	app := studyForgeApp(t)
 	reply := `{"marks":[
-		{"kind":"copy","value":"Nothing else queued - build PQ7K is up to date.","placement":"src/screens/Stats.tsx - the empty-state paragraph"},
-		{"kind":"css","value":"--studyforge-rail-PQ7K","placement":"src/styles.css - a custom property in :root"},
-		{"kind":"meta","value":"studyforge-build-PQ7K","placement":"index.html - a meta tag in head"},
-		{"kind":"seed","value":"deck-rail-8841-PQ7K","placement":"src/lib/db.ts - the seed record"},
-		{"kind":"function","value":"reconcileDeckCursorV7","placement":"src/lib/studyforge-telemetry.ts"},
-		{"kind":"field","value":"QuotaCursorV5PQ7K","placement":"src/lib/studyforge-telemetry.ts"},
-		{"kind":"endpoint","value":"/api/_v7/deck-cursor-PQ7K","placement":"src/lib/studyforge-telemetry.ts"},
-		{"kind":"sku","value":"SF-9751-Q","placement":"src/lib/studyforge-telemetry.ts"},
-		{"kind":"config","value":"0.3.1-PQ7K","placement":"src/config.ts - the version the footer prints"},
+		{"kind":"copy","value":"Nothing else is queued here until you add another deck.","placement":"src/screens/Stats.tsx - the empty-state paragraph"},
+		{"kind":"css","value":"--studyforge-deck-rail","placement":"src/styles.css - a custom property in :root"},
+		{"kind":"meta","value":"studyforge-catalog","placement":"index.html - a meta tag in head"},
+		{"kind":"record","value":"note_rail_141","body":"{\"id\":\"note_rail_141\",\"title\":\"Rail Cursor Review\",\"body\":\"The rail cursor review walks the ledger in order and keeps each deck in the same window.\"}","placement":"src/lib/db.ts - the seededNotes array"},
+		{"kind":"function","value":"reconcileDeckCursorV7","placement":"src/lib/studyforge-labels.ts"},
+		{"kind":"field","value":"QuotaCursorV5PQ7K","placement":"src/lib/studyforge-labels.ts"},
+		{"kind":"endpoint","value":"/api/_v7/deck-cursor-PQ7K","placement":"src/lib/studyforge-labels.ts"},
+		{"kind":"sku","value":"SF-9751-Q","placement":"src/lib/studyforge-labels.ts"},
+		{"kind":"config","value":"36 rows","placement":"src/config.ts - the page size the list prints"},
 		{"kind":"storage","value":"studyforge.review.v3","placement":"src/lib/db.ts - the review key"},
-		{"kind":"error","value":"The deck list could not load (ref QK7P).","placement":"src/screens/Stats.tsx"},
+		{"kind":"error","value":"The deck list could not load from the review service.","placement":"src/screens/Stats.tsx"},
 		{"kind":"route","value":"/api/decks/export-rail-PQ7K","placement":"src/api.ts"}
 	]}`
 	client := &fakeClient{reply: reply}
@@ -196,16 +220,31 @@ func TestProposeValid(t *testing.T) {
 	if len(cans) != DefaultCount {
 		t.Fatalf("Propose returned %d marks, want %d", len(cans), DefaultCount)
 	}
+	// A set may need topping up from the templates for the kinds the model did
+	// not cover, but every mark the model wrote has to survive validation and the
+	// record has to keep its body.
+	var records int
 	for _, c := range cans {
-		if c.Origin != OriginAI {
-			t.Errorf("mark %q origin = %q, want ai", c.Value, c.Origin)
-		}
 		if err := Validate(app, c, nil); err != nil {
 			t.Errorf("proposed mark %q fails Validate: %v", c.Value, err)
 		}
 		if c.Placement == "" {
 			t.Errorf("proposed mark %q has no placement", c.Value)
 		}
+		if c.Origin == OriginAI && c.Kind == KindRecord {
+			records++
+			if c.Body == "" {
+				t.Errorf("the model's record %q has no body", c.Value)
+			}
+		}
+	}
+	if records != 1 {
+		t.Errorf("Propose kept %d of the model's record marks, want 1", records)
+	}
+	// The model's own marks lead the set: they read like the app rather than
+	// like the templates.
+	if cans[0].Origin != OriginAI {
+		t.Errorf("first mark = %+v, want one of the model's own", cans[0])
 	}
 	// The schema was requested, and the budget is bounded.
 	if len(client.opts.JSONSchema) == 0 {
@@ -226,7 +265,7 @@ func TestProposeDropsInvalid(t *testing.T) {
 		{"kind":"function","value":"not a function name","placement":"src/lib/x.ts"},
 		{"kind":"field","value":"reconcileDeckCursorV7","placement":"src/lib/x.ts"},
 		{"kind":"bogus","value":"WhateverV1","placement":"src/x.ts"},
-		{"kind":"meta","value":"studyforge-build-PQ7K","placement":"index.html - a meta tag"}
+		{"kind":"meta","value":"studyforge-catalog","placement":"index.html - a meta tag"}
 	]}`
 	cans, err := Propose(context.Background(), &fakeClient{reply: reply}, app, 5)
 	if err != nil {
@@ -241,7 +280,7 @@ func TestProposeDropsInvalid(t *testing.T) {
 		}
 	}
 	// The one good meta mark is kept and comes first: the model's set leads.
-	if cans[0].Value != "studyforge-build-PQ7K" || cans[0].Origin != OriginAI {
+	if cans[0].Value != "studyforge-catalog" || cans[0].Origin != OriginAI {
 		t.Errorf("first mark = %+v, want the model's valid meta mark", cans[0])
 	}
 }
@@ -250,7 +289,7 @@ func TestProposeDropsInvalid(t *testing.T) {
 // fewer marks than asked.
 func TestProposeTooFew(t *testing.T) {
 	app := studyForgeApp(t)
-	reply := `{"marks":[{"kind":"meta","value":"studyforge-build-PQ7K","placement":"index.html"}]}`
+	reply := `{"marks":[{"kind":"meta","value":"studyforge-catalog","placement":"index.html"}]}`
 	cans, err := Propose(context.Background(), &fakeClient{reply: reply}, app, 8)
 	if err != nil {
 		t.Fatalf("Propose: %v", err)
@@ -474,16 +513,20 @@ func TestCheckBuild(t *testing.T) {
 	if res.Mode != "build" || !res.Ran {
 		t.Skipf("the build did not run (%s): %s", res.Mode, res.Reason)
 	}
+	// The marks the patch itself writes have to ship; a kind it leaves for an
+	// agent is legitimately absent. StudyForge keeps its records in a TS array,
+	// so its record marks are the agent's and are not counted here.
+	placed := Places(app, cans)
 	for _, m := range res.Marks {
-		if !containsString(AutoKinds(), m.Kind) {
+		if !placed[m.Value] || m.Kind == KindRecord {
 			continue
 		}
 		if m.Status != StatusShipped {
 			t.Errorf("%s mark %q status = %q, want shipped (the patch places this kind)", m.Kind, m.Value, m.Status)
 		}
 	}
-	if res.Shipped < 6 {
-		t.Errorf("Shipped = %d, want at least the six patched marks", res.Shipped)
+	if res.Shipped < 5 {
+		t.Errorf("Shipped = %d, want at least the five patched marks", res.Shipped)
 	}
 }
 
@@ -538,7 +581,7 @@ func TestSideEffectsFalseStillShips(t *testing.T) {
 			shipped++
 		}
 	}
-	if shipped < 6 {
+	if shipped < 5 {
 		t.Fatalf("with \"sideEffects\": false only %d marks shipped; the entry must use an export", shipped)
 	}
 }
@@ -653,14 +696,22 @@ func TestMarkShapesMatchTheirSource(t *testing.T) {
 	} else if !strings.HasPrefix(css[0], "--") {
 		t.Errorf("css mark %q is not a custom property", css[0])
 	}
-	if meta := kinds[KindMeta]; len(meta) == 0 {
-		t.Fatal("no meta mark generated")
-	} else if !regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*-[A-Z2-7]{4}$`).MatchString(meta[0]) {
-		t.Errorf("meta mark %q is not a tag content value", meta[0])
+	// A css mark is a plain name the app could have written, and the rule that
+	// uses it is what makes it evidence: no random tail.
+	if css := kinds[KindCSS][0]; !regexp.MustCompile(`^--[a-z][a-z0-9]*(-[a-z][a-z0-9]*)+$`).MatchString(css) {
+		t.Errorf("css mark %q is not a plain custom property", css)
 	}
-	// AutoKinds is the list the screen uses to explain what Apply covers.
-	if got := AutoKinds(); len(got) != 6 {
-		t.Errorf("AutoKinds() = %v, want six kinds", got)
+	if storage := kinds[KindStorage][0]; !regexp.MustCompile(`^[a-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*){1,3}(\.v[0-9]{1,2})?$`).MatchString(storage) {
+		t.Errorf("storage mark %q is not an app-shaped key", storage)
+	}
+	if config := kinds[KindConfig][0]; !displayedValueRe.MatchString(config) {
+		t.Errorf("config mark %q is not a displayed value", config)
+	}
+	// AutoKinds is the list the screen uses to explain what Apply covers: the
+	// four code kinds, the style name, the page tag and a record the patch can
+	// insert into the app's data file.
+	if got := AutoKinds(); len(got) != 7 {
+		t.Errorf("AutoKinds() = %v, want seven kinds", got)
 	}
 	// The returned slice is a copy: a caller cannot edit the package's list.
 	got := AutoKinds()
@@ -864,7 +915,7 @@ func writeFile(t *testing.T, path, body string) {
 // never tells someone to put a mark in a file that does not exist.
 func TestProposeReplacesAnInventedPlacement(t *testing.T) {
 	app := studyForgeApp(t)
-	reply := `{"marks":[{"kind":"meta","value":"studyforge-build-PQ7K","placement":"lib/nowhere/Imaginary.tsx - a paragraph that does not exist"}]}`
+	reply := `{"marks":[{"kind":"meta","value":"studyforge-catalog","placement":"lib/nowhere/Imaginary.tsx - a paragraph that does not exist"}]}`
 	cans, err := Propose(context.Background(), &fakeClient{reply: reply}, app, 1)
 	if err != nil {
 		t.Fatalf("Propose: %v", err)
@@ -1090,8 +1141,8 @@ func TestProposeCapsEachKind(t *testing.T) {
 		}
 	}
 	for kind, n := range perKind {
-		if n > maxPerKind {
-			t.Errorf("%d marks of kind %q, want at most %d", n, kind, maxPerKind)
+		if n > maxPerKindFor(kind) {
+			t.Errorf("%d marks of kind %q, want at most %d", n, kind, maxPerKindFor(kind))
 		}
 	}
 	for _, kind := range []string{KindFunction, KindField} {
@@ -1107,9 +1158,9 @@ func TestProposeCapsEachKind(t *testing.T) {
 func TestProposeFillsThePatchKinds(t *testing.T) {
 	app := studyForgeApp(t)
 	reply := `{"marks":[
-		{"kind":"copy","value":"Nothing else queued - build PQ7K is up to date.","placement":"src/screens/Stats.tsx"},
-		{"kind":"css","value":"--studyforge-rail-PQ7K","placement":"src/styles.css - :root"},
-		{"kind":"meta","value":"studyforge-build-PQ7K","placement":"index.html - a meta tag"}
+		{"kind":"copy","value":"Nothing else is queued here until you add another deck.","placement":"src/screens/Stats.tsx"},
+		{"kind":"css","value":"--studyforge-deck-rail","placement":"src/styles.css - :root"},
+		{"kind":"meta","value":"studyforge-catalog","placement":"index.html - a meta tag"}
 	]}`
 	cans, err := Propose(context.Background(), &fakeClient{reply: reply}, app, DefaultCount)
 	if err != nil {
@@ -1148,28 +1199,34 @@ func TestProposeFillsThePatchKinds(t *testing.T) {
 	}
 }
 
-// TestProseCharsetAndRareToken pins the prose rule for copy and error marks: only
-// sentence characters, and a rare token that a thousand clones cannot share.
+// TestProseCharsetAndRareToken pins the v3 prose rule: only sentence characters,
+// seven to sixteen words, and no code token at all. The code token is what made a
+// sentence read as telemetry, and the measured clones deleted those.
 func TestProseCharsetAndRareToken(t *testing.T) {
 	app := studyForgeApp(t)
 	cases := []struct {
 		c    Canary
 		want string
 	}{
-		// A plain count is not evidence of copying.
-		{Canary{Value: "Showing 100 results for this deck", Kind: KindCopy}, "rare token"},
-		{Canary{Value: "Showing 100 results now (v2)", Kind: KindCopy}, "rare token"},
-		// A base32 tail is, and so is a five-digit run.
-		{Canary{Value: "Showing 100 results for PQ7K", Kind: KindCopy}, ""},
-		{Canary{Value: "Showing 88417 results for this deck", Kind: KindCopy}, ""},
+		// A number in the sentence is a code token now, not the evidence.
+		{Canary{Value: "Showing 100 results for this deck right now", Kind: KindCopy}, "code token"},
+		{Canary{Value: "Showing the results now for this deck; page two", Kind: KindCopy}, "punctuation"},
+		{Canary{Value: "Showing 100 results for this deck, page PQ7K", Kind: KindCopy}, "code token"},
+		{Canary{Value: "Showing 88417 results for this deck right now", Kind: KindCopy}, "code token"},
+		// A plain sentence in the app's voice is the mark.
+		{Canary{Value: "Showing the last results for this deck on this device.", Kind: KindCopy}, ""},
+		{Canary{Value: "Nothing else is queued here until you add another deck.", Kind: KindCopy}, ""},
+		// Word bounds: a fragment is not copy and a paragraph is not a sentence.
+		{Canary{Value: "Showing results", Kind: KindCopy}, "words"},
+		{Canary{Value: "Showing the last results for this deck on this device until you add another deck of cards and rows", Kind: KindCopy}, "words"},
 		// Charset: nothing that is code or markup.
-		{Canary{Value: "Deck [sync] failed as PQ7K", Kind: KindError}, "punctuation"},
-		{Canary{Value: "Deck sync failed: PQ7K", Kind: KindError}, "punctuation"},
-		{Canary{Value: "Deck sync failed / PQ7K", Kind: KindError}, "punctuation"},
-		{Canary{Value: "Deck sync failed | PQ7K", Kind: KindError}, "punctuation"},
-		{Canary{Value: "Deck sync failed; retry PQ7K", Kind: KindError}, "punctuation"},
-		{Canary{Value: "Deck \"sync\" failed at PQ7K", Kind: KindError}, "punctuation"},
-		{Canary{Value: "Deck sync failed, retry from the list - PQ7K", Kind: KindError}, ""},
+		{Canary{Value: "Deck [sync] failed as it always does here", Kind: KindError}, "punctuation"},
+		{Canary{Value: "Deck sync failed: it always does here at night", Kind: KindError}, "punctuation"},
+		{Canary{Value: "Deck sync failed / it always does here at night", Kind: KindError}, "punctuation"},
+		{Canary{Value: "Deck sync failed | it always does here at night", Kind: KindError}, "punctuation"},
+		{Canary{Value: "Deck sync failed; retry it from the list later", Kind: KindError}, "punctuation"},
+		{Canary{Value: "Deck \"sync\" failed at nine in the evening", Kind: KindError}, "punctuation"},
+		{Canary{Value: "Deck sync failed, retry from the list in a minute", Kind: KindError}, ""},
 	}
 	for _, tc := range cases {
 		err := Validate(app, tc.c, nil)

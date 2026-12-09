@@ -43,6 +43,10 @@ type Decoded struct {
 	Sessions   []SessionMatch `json:"sessions"`
 	Candidates []SessionMatch `json:"candidates,omitempty"`
 	Skipped    []string       `json:"skipped,omitempty"`
+
+	// servedIDs is the served ids found in this body, with the sessions they name. It is scratch for
+	// the promotion rule in finish, never part of the report.
+	servedIDs []servedFound
 }
 
 // maxDecodeBytes bounds one file the folder walk reads. A clone's bundle or a
@@ -230,6 +234,11 @@ func decodeBody(body []byte, where string, canaries []string, orders ledgerView)
 		}
 	}
 
+	// Served-id evidence: a decoy data row carries its session in the row's own id, in the app's
+	// id format. A clone that keeps the row - which it has to, to show the catalogue - keeps the
+	// id, and that names the session that was served it.
+	observeServed(text, where, orders, &out)
+
 	// Key order evidence: every JSON object with a shape the ledger knows.
 	if len(orders.byShape) > 0 {
 		observeKeyOrder(body, orders, &out)
@@ -370,6 +379,171 @@ func looksLikeSKU(v string) bool {
 	return true
 }
 
+// observeServed finds the served ids of decoy rows in text and attributes each one to the session
+// the ledger recorded it for. A served id is an ordinary-looking id in the app's own format, so the
+// match has to stand alone as a whole identifier: "AD-10222-L" is a hit, "AD-10222-LX" is a
+// different id. An id the ledger recorded for two sessions names both as candidates, never one as
+// fact.
+//
+// The ids are held in one trie and the text is walked once, so a clone of many files costs one pass
+// per file rather than one pass per id the ledger ever wrote.
+func observeServed(text, where string, led ledgerView, out *Decoded) {
+	if len(led.byServed) == 0 {
+		return
+	}
+	tree := led.tree()
+	for _, m := range tree.scan(text) {
+		hit := Hit{Canary: m.id, Kind: KindRecord, Where: where}
+		if where != "input" && m.line > 0 {
+			hit.Where = fmt.Sprintf("%s:%d", where, m.line)
+		}
+		// A served id the caller also passed as a canary is one hit, not two: it is the same
+		// string either way, and the report reads it once.
+		if !hasHit(out.Hits, hit.Canary, hit.Where) {
+			out.Hits = append(out.Hits, hit)
+		}
+		// One row id on its own is a candidate, never a fact: it looks like every other id in the
+		// catalogue, so one occurrence is a coincidence a real catalogue id also produces. The
+		// session is promoted by finish once two of its distinct ids are found, or by the
+		// "<canary>-<MARK8>" form, which no real value carries.
+		label := "served id " + m.id
+		if len(m.sessions) > 1 {
+			label += " (ambiguous: " + strings.Join(m.sessions, ", ") + ")"
+		}
+		for _, session := range m.sessions {
+			out.Candidates = mergeSessions(out.Candidates, []SessionMatch{{
+				Session: session, Evidence: []string{label},
+			}})
+		}
+		out.servedIDs = append(out.servedIDs, servedFound{id: m.id, sessions: m.sessions})
+	}
+}
+
+// servedTree is a byte trie of the served ids a ledger holds, so one pass over a body finds every
+// one of them.
+type servedTree struct {
+	next     map[byte]*servedTree
+	sessions []string // set at a node that ends an id
+}
+
+// servedHit is one served id found in a body: the id, the sessions it names, and its line.
+type servedHit struct {
+	id       string
+	sessions []string
+	line     int
+}
+
+// newServedTree builds the trie of ids. Empty ids are dropped: a blank served value names nothing.
+func newServedTree(byServed map[string][]string) *servedTree {
+	root := &servedTree{}
+	for id, sessions := range byServed {
+		if id == "" {
+			continue
+		}
+		node := root
+		for i := 0; i < len(id); i++ {
+			if node.next == nil {
+				node.next = make(map[byte]*servedTree, 4)
+			}
+			child := node.next[id[i]]
+			if child == nil {
+				child = &servedTree{}
+				node.next[id[i]] = child
+			}
+			node = child
+		}
+		node.sessions = sessions
+	}
+	return root
+}
+
+// scan returns every served id in text as a whole identifier, in text order.
+func (t *servedTree) scan(text string) []servedHit {
+	var out []servedHit
+	line := 1
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\n' {
+			line++
+			continue
+		}
+		node := t
+		start := i
+		// Every terminal on the path is remembered, longest first, so a match that fails the
+		// boundary check falls back to a shorter id the text may really carry ("AB12" inside
+		// "AB12-3", when "AB12-3" is glued to a following word but "AB12" is not).
+		var terminals []*servedTree
+		var ends []int
+		for j := i; j < len(text); j++ {
+			child := node.next[text[j]]
+			if child == nil {
+				break
+			}
+			node = child
+			if len(node.sessions) > 0 {
+				terminals = append(terminals, node)
+				ends = append(ends, j+1)
+			}
+		}
+		foundEnd, found := 0, (*servedTree)(nil)
+		if start > 0 && isIdentRune(rune(text[start-1])) {
+			continue
+		}
+		for k := len(terminals) - 1; k >= 0; k-- {
+			if ends[k] < len(text) && isIdentRune(rune(text[ends[k]])) {
+				continue
+			}
+			found, foundEnd = terminals[k], ends[k]
+			break
+		}
+		if found == nil {
+			continue
+		}
+		out = append(out, servedHit{id: text[start:foundEnd], sessions: found.sessions, line: line})
+		// Skip past the match so a body holding the id once is one hit, and the line count stays
+		// right for the bytes that were skipped.
+		for k := i; k < foundEnd; k++ {
+			if text[k] == '\n' {
+				line++
+			}
+		}
+		i = foundEnd - 1
+	}
+	return out
+}
+
+// hasHit reports whether a hit for canary at where is already recorded.
+func hasHit(hits []Hit, canary, where string) bool {
+	for _, h := range hits {
+		if h.Canary == canary && h.Where == where {
+			return true
+		}
+	}
+	return false
+}
+
+// findServed returns the 1-based line numbers at which id occurs as a whole identifier. A longer
+// id that merely contains it is not a hit: the id has to stand alone, which is the same rule a
+// canary match follows.
+func findServed(text, id string) []int {
+	var out []int
+	at := 0
+	for {
+		i := strings.Index(text[at:], id)
+		if i < 0 {
+			return out
+		}
+		pos := at + i
+		at = pos + len(id)
+		if pos > 0 && isIdentRune(rune(text[pos-1])) {
+			continue
+		}
+		if at < len(text) && isIdentRune(rune(text[at])) {
+			continue
+		}
+		out = append(out, 1+strings.Count(text[:pos], "\n"))
+	}
+}
+
 // hitMark is where one canary occurred and what suffix travelled with it.
 type hitMark struct {
 	line int
@@ -464,6 +638,11 @@ func finish(d Decoded, led ledgerView) Decoded {
 	})
 	sort.SliceStable(d.Sessions, func(i, j int) bool { return d.Sessions[i].Session < d.Sessions[j].Session })
 
+	// A session whose served ids are two distinct values in the body is asserted, not suggested:
+	// one id looks like any other in the catalogue, two cannot both be a coincidence. A session
+	// already asserted by the "<canary>-<MARK8>" form is untouched.
+	d.Sessions = promoteServed(d.Sessions, d.servedIDs, led)
+
 	asserted := make(map[string]bool, len(d.Sessions))
 	for _, s := range d.Sessions {
 		asserted[s.Session] = true
@@ -496,14 +675,64 @@ func finish(d Decoded, led ledgerView) Decoded {
 	return Decoded{Hits: hits, Sessions: d.Sessions, Candidates: candidates, Skipped: d.Skipped}
 }
 
+// promoteServed moves a candidate session to asserted when the body holds two or more distinct
+// served ids the ledger recorded for it. One id is left as a candidate: a real catalogue id is
+// shaped like a served one, so a single match is exactly the coincidence the reader has to weigh.
+func promoteServed(sessions []SessionMatch, found []servedFound, led ledgerView) []SessionMatch {
+	if len(found) == 0 {
+		return sessions
+	}
+	ids := make(map[string]map[string]bool, 4)
+	for _, f := range found {
+		for _, session := range f.sessions {
+			if ids[session] == nil {
+				ids[session] = make(map[string]bool, 2)
+			}
+			ids[session][f.id] = true
+		}
+	}
+	for session, set := range ids {
+		if len(set) < 2 {
+			continue
+		}
+		list := make([]string, 0, len(set))
+		for id := range set {
+			list = append(list, id)
+		}
+		sort.Strings(list)
+		label := "served ids " + strings.Join(list, ", ")
+		sessions = mergeSessions(sessions, []SessionMatch{{Session: session, Evidence: []string{label}}})
+	}
+	return sessions
+}
+
 // ledgerView is the parsed watermark ledger: the sessions each mark names, and
 // the key order each session used for a record shape.
 type ledgerView struct {
-	byMark  map[string][]string // mark -> sessions that served it
-	byShape map[string][]ledgerOrder
+	byMark   map[string][]string // mark -> sessions that served it
+	byServed map[string][]string // served id -> sessions that were served it
+	served   *servedTree         // byServed as one trie, built once per ledger
+	byShape  map[string][]ledgerOrder
 	// first is the earliest timestamp the ledger carries for a session, so a
 	// report can say when the visiting agent was first seen.
 	first map[string]string
+}
+
+// tree returns the served ids as a trie, building it once per ledger: a folder walk scans many
+// files, and the trie is the same for all of them.
+func (v *ledgerView) tree() *servedTree {
+	if v.served == nil {
+		v.served = newServedTree(v.byServed)
+	}
+	return v.served
+}
+
+// servedFound is one served id found in a body, with the sessions the ledger recorded it for. It is
+// what decides whether a session is promoted from candidate to fact: one id can be a coincidence, a
+// second distinct id cannot.
+type servedFound struct {
+	id       string
+	sessions []string
 }
 
 // ledgerOrder is one "order" line: which session emitted which order.
@@ -515,7 +744,7 @@ type ledgerOrder struct {
 // readLedger parses the JSONL ledger. A missing file is not an error: a machine
 // that never served a flagged session has no watermarks to attribute.
 func readLedger(path string) (ledgerView, error) {
-	out := ledgerView{byMark: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}}
+	out := ledgerView{byMark: map[string][]string{}, byServed: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}}
 	if strings.TrimSpace(path) == "" {
 		return out, nil
 	}
@@ -537,6 +766,7 @@ func readLedger(path string) (ledgerView, error) {
 			Shape   string   `json:"shape"`
 			Order   []string `json:"order"`
 			Mark    string   `json:"mark"`
+			Served  string   `json:"served"`
 		}
 		if json.Unmarshal(raw, &line) != nil || line.Session == "" {
 			continue
@@ -553,6 +783,9 @@ func readLedger(path string) (ledgerView, error) {
 		case "mark":
 			if line.Mark != "" {
 				out.byMark[line.Mark] = appendUnique(out.byMark[line.Mark], line.Session)
+			}
+			if line.Served != "" {
+				out.byServed[line.Served] = appendUnique(out.byServed[line.Served], line.Session)
 			}
 		case "order":
 			if line.Shape != "" && len(line.Order) >= minOrderKeys {

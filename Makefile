@@ -7,7 +7,7 @@ endif
 WAILS_FLAGS := $(if $(WAILS_TAGS),-tags $(WAILS_TAGS))
 -include .env   # local secrets (gitignored); exported to every target
 export
-.PHONY: dev build test demo tradequote studyforge vantage-lab clean hooks release-carbon stop bench-dragnet
+.PHONY: dev build test demo tradequote studyforge vantage-lab clean hooks release-carbon stop bench-dragnet bench-tripwire
 
 # Ports `make dev` owns. A second `make dev` over a live one fails half-way
 # (the new core loses :7710 and the window says "core is not running").
@@ -25,6 +25,18 @@ test:       # live AI test runs only when SENTINEL_AI_KEY is set in .env
 
 bench-dragnet:  # dragnet recall benchmark at seed 1; records docs/results/dragnet
 	go run ./cmd/sentinel-vantage dragnet-bench --seed 1 --out docs/results/dragnet
+
+# Tripwire attack bench (scripts/tripwire-bench): marks a copy of the demo apps,
+# attacks the copy with real agents, counts what survived and writes
+# docs/results/tripwire/bench-<date>.{json,md}. It spends money when the agent
+# steps run, so the budget flags are the point. ARGS carries the subcommand and
+# its flags:
+#   make bench-tripwire ARGS="--app tradequote --agents haiku --prompts p1 --runs 1"
+# With no ARGS it is a dry run of the full matrix at the default caps.
+ARGS ?= all --dry-run
+BENCH_TRIPWIRE := python3 scripts/tripwire-bench/bench.py
+bench-tripwire:  # tripwire attack bench; ARGS="prepare|attack|count|report|all ... [flags]"
+	@$(BENCH_TRIPWIRE) $(ARGS)
 
 hooks:      # secret guard; dev and build enable it automatically
 	@git config core.hooksPath .githooks

@@ -34,6 +34,7 @@ type vocab struct {
 	muxFile       string // Go file that builds *http.ServeMux
 	endpointWhere string
 	skuWhere      string
+	plant         string         // ordinary noun the planted file and globals use
 	sample        Sample         // the bounded material marks are shaped from
 	builder       *sampleBuilder // collects the sample during the one walk
 }
@@ -97,10 +98,14 @@ func (v *vocab) finishSample() {
 // by Perimeter and Maze, and nothing can be planted in a file.
 func (v *vocab) wireOnly() {
 	v.lang = ""
-	v.helper = "Perimeter decoy rows"
-	v.fields = "Perimeter decoy rows"
-	v.endpointWhere = "Maze decoy endpoint"
-	v.skuWhere = "Maze decoy rows"
+	// The wording a person reads for a wire-only app names the two services and
+	// the rows they serve, never "decoy": the sentence is shown in the screen and
+	// pasted into a handoff prompt, and neither should teach a reader that these
+	// marks are junk.
+	v.helper = "the rows Perimeter serves"
+	v.fields = "the rows Perimeter serves"
+	v.endpointWhere = "the endpoint Maze serves"
+	v.skuWhere = "the rows Maze serves"
 	v.muxFile = ""
 	v.entryFile = ""
 }
@@ -441,7 +446,11 @@ func (v *vocab) layout() {
 		if st, err := os.Stat(filepath.Join(v.root, filepath.FromSlash(dir))); err != nil || !st.IsDir() {
 			dir = base
 		}
-		v.helper = path.Join(dir, v.slug+"-telemetry.ts")
+		// The planted module is named after the app and an ordinary noun, never
+		// "telemetry": the measured clones deleted a module whose name read as
+		// instrumentation, and kept one that read like app code.
+		v.plant = v.choosePlantWord(dir)
+		v.helper = path.Join(dir, v.slug+"-"+v.plant+".ts")
 		v.fields = v.helper
 		v.endpointWhere = v.helper
 		v.skuWhere = v.helper
@@ -480,7 +489,8 @@ func (v *vocab) layout() {
 		// The generated file carries the app's name, not ours: a file called
 		// tripwire_decoys.go is an invitation to delete it, and one comment
 		// mentioning Sentinel is enough for a cleanup pass to remove the marks.
-		v.helper = path.Join(dir, strings.ReplaceAll(strings.ToLower(v.slug), "-", "_")+"_telemetry.go")
+		v.plant = v.choosePlantWord(dir)
+		v.helper = path.Join(dir, strings.ReplaceAll(strings.ToLower(v.slug), "-", "_")+"_"+v.plant+".go")
 		v.fields = v.helper
 		v.endpointWhere = v.helper
 		v.skuWhere = v.helper

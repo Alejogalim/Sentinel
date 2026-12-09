@@ -31,10 +31,19 @@ fi
 #    added text first, so it cannot mask a real key on the same line.
 allow=.githooks/allowed-fake-keys
 if [ -f "$allow" ]; then
-  while IFS= read -r literal; do
-    case $literal in '') continue ;; esac
-    added=${added//"$literal"/}
-  done < <(grep -vE '^[[:space:]]*(#|$)' "$allow" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  literals=$(grep -vE '^[[:space:]]*(#|$)' "$allow" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  # One pass, not one pass per literal. A bash pattern substitution per literal
+  # over a large staged diff is O(n*m) with a slow matcher: 23 literals against a
+  # 1.1 MB diff took minutes here and looked like a hung commit. perl removes the
+  # same literal strings (quoted with \Q..\E, so nothing is a pattern) in one go.
+  if command -v perl >/dev/null 2>&1 && [ -n "$literals" ]; then
+    added=$(printf '%s' "$added" | LITERALS="$literals" perl -0777 -pe       'BEGIN { @l = split /\n/, $ENV{LITERALS} } for my $x (@l) { next unless length $x; s/\Q$x\E//g }')
+  else
+    while IFS= read -r literal; do
+      case $literal in '') continue ;; esac
+      added=${added//"$literal"/}
+    done <<<"$literals"
+  fi
 fi
 
 credential() { # name, ERE

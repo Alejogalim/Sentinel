@@ -857,7 +857,7 @@ await step('12. Tripwire: generate, marks by kind, apply on a branch, check', as
   const kinds = new Set(
     await page.locator('main table tbody[data-kind]').evaluateAll((els) => els.map((e) => e.getAttribute('data-kind'))),
   )
-  const FRIENDLY = ['Visible text', 'Sample record', 'API route', 'Response field', 'Style name', 'Page tag', 'Storage key', 'Error text', 'Shown setting', 'Code name', 'Code field', 'Decoy route', 'Decoy SKU']
+  const FRIENDLY = ['Catalog record', 'Visible text', 'Data row id', 'API route', 'Response field', 'Style name', 'Page tag', 'Storage key', 'Error text', 'Shown value', 'Code name', 'Code field', 'Decoy route', 'Decoy SKU']
   const groupText = await page.locator('main table th[scope=colgroup]').allInnerTexts()
   check('kinds are grouped under friendly labels', groupText.length >= 4 && groupText.every((t) => FRIENDLY.some((f) => t.includes(f))), groupText.join(' | '))
   check('marks cover more than one kind', kinds.size >= 4, [...kinds].join(','))

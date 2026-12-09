@@ -108,8 +108,12 @@ func TestEnsureCanariesIsOneTransaction(t *testing.T) {
 	}
 
 	calls := 0
-	make3 := func() []Canary {
+	// The generator is handed the values the table already holds, which is what
+	// keeps a fresh set from colliding with the UNIQUE value column.
+	var sawExisting []string
+	make3 := func(existing []string) []Canary {
 		calls++
+		sawExisting = existing
 		return []Canary{
 			{Value: "mark-one", Kind: "function"},
 			{Value: "mark-two", Kind: "field"},
@@ -123,6 +127,9 @@ func TestEnsureCanariesIsOneTransaction(t *testing.T) {
 	if len(got) != 3 || calls != 1 {
 		t.Fatalf("first EnsureCanaries = %d canaries, %d generation calls", len(got), calls)
 	}
+	if len(sawExisting) != 0 {
+		t.Errorf("the generator was handed %v for an empty table", sawExisting)
+	}
 
 	// Enough already: the generator is not called and the same rows come back.
 	again, err := s.EnsureCanaries(ctx, a.ID, 1, make3)
@@ -134,7 +141,10 @@ func TestEnsureCanariesIsOneTransaction(t *testing.T) {
 	}
 
 	// A larger minimum replaces the active set; the old rows are retired.
-	grown, err := s.EnsureCanaries(ctx, a.ID, 4, func() []Canary {
+	grown, err := s.EnsureCanaries(ctx, a.ID, 4, func(existing []string) []Canary {
+		if len(existing) != 3 {
+			t.Errorf("the generator was handed %d values, want the 3 already stored: %v", len(existing), existing)
+		}
 		return []Canary{
 			{Value: "grown-one", Kind: "function"},
 			{Value: "grown-two", Kind: "field"},
@@ -324,7 +334,7 @@ func TestMigrationAddsCanaryV2Columns(t *testing.T) {
 		}
 		cols[name] = true
 	}
-	for _, want := range []string{"placement", "origin", "status", "checked"} {
+	for _, want := range []string{"placement", "origin", "status", "checked", "body"} {
 		if !cols[want] {
 			t.Errorf("canaries has no %s column after the migrations", want)
 		}
@@ -334,6 +344,52 @@ func TestMigrationAddsCanaryV2Columns(t *testing.T) {
 // TestUpdateCanaryStatusSkipsRetiredRows is the SQL-level guarantee: the UPDATE
 // carries "retired = 0", so a retired row keeps its status and check time however
 // a check reports on it.
+// TestCanaryRecordBodyRoundTrip is the record kind's storage contract: the
+// catalogue row a `record` mark plants survives a round trip byte for byte, and
+// every other kind reads back with an empty body rather than a NULL.
+func TestCanaryRecordBodyRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	a, err := s.CreateApp(ctx, App{Name: "records", Kind: "desktop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"sku":"AD-10288-R","name":"Contract Sealant Tube - 36 in","brand":"Meridian Surfaces","category":"Adhesives","unit":"each","basePrice":11.49,"stock":164,"leadDays":12}`
+	if err := s.SaveCanaries(ctx, a.ID, []Canary{
+		{Value: "AD-10288-R", Kind: "record", Where: "seed/materials.json", Placement: "seed/materials.json - the materials array", Body: body},
+		{Value: "ledgerAliasV7", Kind: "function"},
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := s.ListCanaries(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ListCanaries returned %d rows, want 2", len(got))
+	}
+	if got[0].Body != body {
+		t.Errorf("record body round-tripped as %q", got[0].Body)
+	}
+	if got[0].Kind != "record" {
+		t.Errorf("record kind round-tripped as %q", got[0].Kind)
+	}
+	if got[1].Body != "" {
+		t.Errorf("a function mark carries a body: %q", got[1].Body)
+	}
+	// Retired records stay decodable, body and all.
+	if err := s.SaveCanaries(ctx, a.ID, []Canary{{Value: "ledgerAliasV9", Kind: "function"}}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	all, err := s.ListCanariesForDecode(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 3 || all[0].Body != body {
+		t.Errorf("retired record lost its body: %+v", all[0])
+	}
+}
+
 func TestUpdateCanaryStatusSkipsRetiredRows(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)

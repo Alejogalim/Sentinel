@@ -89,6 +89,19 @@ func Check(ctx context.Context, app store.App, cans []Canary, build bool, httpc 
 	return checkFolder(ctx, app, cans, build)
 }
 
+// Places reports, per mark, whether the deterministic patch writes it into this
+// app. It is the honest list the screen and the handoff read: a kind the patch
+// places in general (a record, a style name) may have nowhere to go in this app
+// (no JSON data file, no stylesheet), and saying it was placed would be a claim
+// about work that was never done.
+func Places(app store.App, cans []Canary) map[string]bool {
+	out := make(map[string]bool, len(cans))
+	for _, c := range cans {
+		out[c.Value] = placesMark(app, c)
+	}
+	return out
+}
+
 // checkFolder is the source-then-build path for an app with a folder.
 func checkFolder(ctx context.Context, app store.App, cans []Canary, build bool) (CheckResult, error) {
 	res := CheckResult{Total: len(cans), Mode: "source"}

@@ -31,6 +31,12 @@ type Canary struct {
 	Origin    string
 	Status    string
 	Checked   *time.Time
+
+	// Body is the record a `record` mark plants, as compact JSON: the object
+	// that goes into the app's own data file, with the mark's value as its id.
+	// It is empty for every other kind, which is why the column defaults to ''
+	// rather than NULL.
+	Body string
 }
 
 // SaveCanaries replaces an app's active canary set in one transaction. The set
@@ -62,8 +68,11 @@ func (s *Store) SaveCanaries(ctx context.Context, appID int64, cans []Canary) er
 // EnsureCanaries returns the app's active canaries, inserting a generated set
 // when it holds fewer than min. Listing, retiring and inserting happen in one
 // transaction, so two concurrent first runs cannot each replace the other's set.
-// fresh is called only when a set is needed, inside the transaction.
-func (s *Store) EnsureCanaries(ctx context.Context, appID int64, min int, fresh func() []Canary) ([]Canary, error) {
+// fresh is called only when a set is needed, inside the transaction, and is
+// handed every value the table already holds: the value column is UNIQUE across
+// all apps and retired rows stay, so a generated set that repeated one could not
+// be inserted.
+func (s *Store) EnsureCanaries(ctx context.Context, appID int64, min int, fresh func(existing []string) []Canary) ([]Canary, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("store: ensure canaries: %w", err)
@@ -84,7 +93,11 @@ func (s *Store) EnsureCanaries(ctx context.Context, appID int64, min int, fresh 
 		`UPDATE canaries SET retired = 1 WHERE app_id = ? AND retired = 0`, appID); err != nil {
 		return nil, fmt.Errorf("store: retire canaries for app %d: %w", appID, err)
 	}
-	out := fresh()
+	existing, err := allCanaryValues(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	out := fresh(existing)
 	for _, c := range out {
 		if err := insertCanary(ctx, tx, appID, c); err != nil {
 			return nil, err
@@ -114,7 +127,7 @@ func (s *Store) ListCanariesForDecode(ctx context.Context, appID int64) ([]Canar
 func listCanaries(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, appID int64, activeOnly bool) ([]Canary, error) {
-	query := `SELECT value, kind, location, created, retired, placement, origin, status, checked FROM canaries WHERE app_id = ?`
+	query := `SELECT value, kind, location, created, retired, placement, origin, status, checked, body FROM canaries WHERE app_id = ?`
 	if activeOnly {
 		query += ` AND retired = 0`
 	}
@@ -135,7 +148,7 @@ func listCanaries(ctx context.Context, q interface {
 			checked  *string
 		)
 		if err := rows.Scan(&c.Value, &c.Kind, &location, &created, &retired,
-			&c.Placement, &c.Origin, &c.Status, &checked); err != nil {
+			&c.Placement, &c.Origin, &c.Status, &checked, &c.Body); err != nil {
 			return nil, fmt.Errorf("store: scan canary: %w", err)
 		}
 		c.Where = deref(location)
@@ -162,7 +175,15 @@ func listCanaries(ctx context.Context, q interface {
 // AllCanaryValues returns every stored canary across apps, retired included, so
 // a decode with no app named still looks for every mark this install planted.
 func (s *Store) AllCanaryValues(ctx context.Context) ([]string, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT value FROM canaries ORDER BY id`)
+	return allCanaryValues(ctx, s.DB)
+}
+
+// allCanaryValues is AllCanaryValues over a *sql.DB or a *sql.Tx: EnsureCanaries
+// needs it inside its own transaction, where the store's handle would deadlock.
+func allCanaryValues(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT value FROM canaries ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: all canary values: %w", err)
 	}
@@ -205,9 +226,9 @@ func insertCanary(ctx context.Context, db interface {
 		checked = formatTime(*c.Checked)
 	}
 	if _, err := db.ExecContext(ctx,
-		`INSERT INTO canaries (app_id, value, kind, location, created, retired, placement, origin, status, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO canaries (app_id, value, kind, location, created, retired, placement, origin, status, checked, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		appID, c.Value, c.Kind, nullIfEmpty(c.Where), formatTime(created), retired,
-		c.Placement, origin, status, checked); err != nil {
+		c.Placement, origin, status, checked, c.Body); err != nil {
 		return fmt.Errorf("store: insert canary %s: %w", c.Value, err)
 	}
 	return nil

@@ -180,6 +180,8 @@ func TestBuildProtectionPromptCarriesTheMarks(t *testing.T) {
 	cans := []CanaryBrief{
 		{Value: "ledgerAliasV7", Kind: "function", Placement: "src/lib/ledger.ts — the exported helper", Status: "in_source"},
 		{Value: "Every deck is scheduled twice nightly", Kind: "copy", Placement: "src/screens/Stats.tsx — the empty-state paragraph", Status: "missing"},
+		{Value: "SF-4180-Q", Kind: "record", Placement: "seed/decks.json — the decks array, inserted at row 3 of 40", Body: `{"sku":"SF-4180-Q","name":"Rail Cursor Review","count":18}`},
+		{Value: "8.37%", Kind: "config", Placement: "src/screens/Stats.tsx — the tax rate the summary prints", Status: "new"},
 		{Value: "--studyforge-rail-v7", Kind: "css", Placement: "src/index.css — a :root custom property", Status: "shipped"},
 	}
 	got := BuildProtectionPrompt(ProtectionInput{
@@ -187,7 +189,7 @@ func TestBuildProtectionPromptCarriesTheMarks(t *testing.T) {
 		Profile: protect.Profile{Framework: "vite", WebRoot: "public"},
 		Items: []protect.Item{{
 			ID: protect.ItemCanaries, Title: "Plant Tripwire marks", Status: protect.StatusPartial,
-			Detail: "3 of 12 marks ship",
+			Detail: "3 of 15 marks ship",
 		}},
 		Settings: protect.Settings{TrapPrefix: "/legacy-export"},
 		Canaries: cans,
@@ -201,7 +203,7 @@ func TestBuildProtectionPromptCarriesTheMarks(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## Tripwire marks (T-canaries)",
-		"3 values are marks only this app carries",
+		"5 values are marks only this app carries",
 		"never paraphrased",
 		// Kind and placement per mark.
 		"`ledgerAliasV7` — Code name; src/lib/ledger.ts",
@@ -212,8 +214,16 @@ func TestBuildProtectionPromptCarriesTheMarks(t *testing.T) {
 		"registered in the app's own route table and answering 200",
 		"the stylesheet the build reads",
 		"the visible text of a screen users reach",
+		// The record and the displayed value have their own rules, and the record's
+		// whole row is printed so an agent cannot invent its fields.
+		"add the whole record to the data the app really serves",
+		"never labelled sample, test, placeholder or example",
+		"a number or limit a screen prints",
+		"### The records, whole",
+		`"sku":"SF-4180-Q"`,
+		"`8.37%` — Shown value",
 		// Only the automatic kinds are Sentinel's.
-		"Sentinel's own automatic patch writes only the code kinds, the style name and the page tag",
+		"Sentinel's own automatic patch writes the code kinds, the style name, the page tag and any record whose data file it can read",
 		// The prohibitions.
 		"Never in a comment", "aria-hidden", "ASCII only", "credential-shaped",
 		"Never write a mark into `AGENTS.md`",

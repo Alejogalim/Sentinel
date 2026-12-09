@@ -585,8 +585,9 @@ export type MazeStats = {
   humanRequests: number
 }
 
-/** Every kind Tripwire v2 generates. Older cores only send the four code kinds. */
+/** Every kind Tripwire generates. Older cores only send the four code kinds. */
 export type CanaryKind =
+  | 'record'
   | 'copy'
   | 'seed'
   | 'route'
@@ -621,6 +622,11 @@ export type Canary = {
   status?: CanaryStatus | string
   /** When the status was last measured; absent when never checked. */
   checked?: string
+  /**
+   * A `record` mark's whole catalogue row, as compact JSON: the object the app's
+   * data file gets. Absent for every other kind.
+   */
+  body?: string
 }
 
 /** What POST /api/tripwire/generate answers: the set, how it was made, and why not AI. */
@@ -987,6 +993,173 @@ export type CarbonRunInput = {
   runs?: number
   /** Only a cloud model needs this; the core refuses without it. */
   consent?: boolean
+}
+
+/* ---------------------------------------------------------------------------
+ * Carbon v2: scan the selected app, harden it with the user's agent, verify.
+ *
+ * Shapes mirror internal/carbon/v2.go exactly. Every number is measured on a
+ * throwaway copy of the app; the screen never invents one.
+ * ------------------------------------------------------------------------ */
+
+export type CarbonJobKind = 'scan' | 'measure' | 'verify'
+export type CarbonJobState = 'running' | 'done' | 'error'
+
+/** One real step the core reported. `step` is stable: detect, read, plan, build, measure, tests, smoke. */
+export type CarbonJobStep = {
+  step: string
+  detail: string
+  at: string
+}
+
+/** One long run per app. Poll GET /api/carbon/job every second while `running`. */
+export type CarbonJob = {
+  appId: number
+  kind: CarbonJobKind
+  state: CarbonJobState
+  steps: CarbonJobStep[]
+  started: string
+  finished?: string
+  error?: string
+}
+
+export type CarbonEvidence = {
+  file: string
+  line?: number
+  note: string
+}
+
+export type CarbonItemStatus = 'planned' | 'verified' | 'broke_app' | 'skipped' | 'still_open'
+
+/** One tailored plan entry, straight from the catalog with this project's evidence. */
+export type CarbonItem = {
+  id: string
+  title: string
+  why: string
+  protects: string
+  strength: 'high' | 'medium' | 'low'
+  risk: 'high' | 'medium' | 'low'
+  riskNote: string
+  evidence: CarbonEvidence[]
+  files: string[]
+  steps: string[]
+  verify: string[]
+  status: CarbonItemStatus
+  detail?: string
+}
+
+export type CarbonRejected = {
+  id: string
+  title: string
+  reason: string
+}
+
+export type CarbonCrownJewel = {
+  file: string
+  line: number
+  name: string
+  why: string
+  client: boolean
+}
+
+export type CarbonPlan = {
+  appId: number
+  /** git HEAD at scan time; the baseline Verify compares against. */
+  commit?: string
+  profile: { stacks?: string[]; languages?: string[] }
+  crownJewels: CarbonCrownJewel[]
+  items: CarbonItem[]
+  rejected: CarbonRejected[]
+  /** Every file whose content was sent to the model. */
+  read: string[]
+  sentBytes: number
+  origin: 'ai' | 'template'
+  model?: string
+  aiError?: string
+  summary: string
+  created: string
+}
+
+export type CarbonLeak = {
+  kind: 'sourcemap' | 'secret' | 'debug'
+  /** Path inside the build output. */
+  file: string
+  detail: string
+}
+
+export type CarbonComponents = { logic: number; names: number; text: number }
+
+/** Raw values behind the percentages, so an n is always next to its number. */
+export type CarbonCounts = {
+  logicTotal: number
+  logicShipped: number
+  namesTotal: number
+  namesFound: number
+  textTotal: number
+  textFound: number
+}
+
+export type CarbonBuildInfo = {
+  ran: boolean
+  command: string
+  seconds: number
+  bytes: number
+  files: number
+  /** Why the build did not run, when it did not. */
+  reason?: string
+}
+
+export type CarbonBand = 'low' | 'moderate' | 'high' | 'very_high'
+
+/** One measurement of what ships. Exposure -1 means the build did not run. */
+export type CarbonMeasurement = {
+  id: number
+  appId: number
+  commit?: string
+  dirty: boolean
+  built: CarbonBuildInfo
+  exposure: number
+  band: CarbonBand | ''
+  components: CarbonComponents
+  counts: CarbonCounts
+  leaks: CarbonLeak[]
+  created: string
+}
+
+export type CarbonGateName = 'build' | 'tests' | 'smoke' | 'package'
+export type CarbonGateStatus = 'pass' | 'fail' | 'skipped' | 'not_checked'
+
+/** One verification check. `detail` is a plain sentence; `errors` is capped by the core. */
+export type CarbonGate = {
+  name: CarbonGateName | string
+  status: CarbonGateStatus | string
+  detail: string
+  command?: string
+  seconds: number
+  passed?: number
+  total?: number
+  errors?: string[]
+}
+
+export type CarbonVerdict = 'closed' | 'still_open' | 'broke_app' | 'cannot_verify'
+
+export type CarbonItemVerdict = {
+  id: string
+  verdict: CarbonVerdict | string
+  detail: string
+}
+
+/** What GET /api/carbon/verify returns after a verification run. */
+export type CarbonVerifyResult = {
+  appId: number
+  base: string
+  head: string
+  gates: CarbonGate[]
+  items: CarbonItemVerdict[]
+  ok: boolean
+  /** The hardened side's measurement, when its build ran. */
+  measurement?: CarbonMeasurement
+  created: string
 }
 
 /**
@@ -1852,6 +2025,46 @@ export const api = {
     request<CarbonResults>('/api/carbon/run', {
       method: 'POST',
       body: JSON.stringify(input),
+    }),
+
+  // Carbon v2 routes. Long work is one job per app; every POST answers with the
+  // job to poll (a second start while running is a 409 that carries the live
+  // one). A core built before these routes answers 404, and Carbon.tsx says so.
+  carbonScan: (appId: number, consent?: boolean) =>
+    request<CarbonJob>('/api/carbon/scan', {
+      method: 'POST',
+      body: JSON.stringify({ appId, ...(consent ? { consent: true } : {}) }),
+    }),
+  carbonMeasure: (appId: number) =>
+    request<CarbonJob>('/api/carbon/measure', {
+      method: 'POST',
+      body: JSON.stringify({ appId }),
+    }),
+  carbonVerify: (appId: number, ids?: string[]) =>
+    request<CarbonJob>('/api/carbon/verify', {
+      method: 'POST',
+      body: JSON.stringify(ids && ids.length > 0 ? { appId, ids } : { appId }),
+    }),
+  carbonJob: (appId: number) => request<CarbonJob>(`/api/carbon/job?appId=${appId}`),
+  carbonPlan: (appId: number) => request<CarbonPlan>(`/api/carbon/plan?appId=${appId}`),
+  carbonMeasurements: (appId: number) =>
+    request<CarbonMeasurement[]>(`/api/carbon/measurements?appId=${appId}`),
+  carbonVerifyResult: (appId: number) =>
+    request<CarbonVerifyResult>(`/api/carbon/verify?appId=${appId}`),
+  /** Hands the selected hardening items to the user's own agent in a terminal. */
+  carbonAgentLaunch: (
+    appId: number,
+    opts: { agent: AgentInfo['id']; model?: string; hardeningIds?: string[]; dryRun?: boolean },
+  ) =>
+    request<AgentLaunchResult>('/api/dragnet/agent/launch', {
+      method: 'POST',
+      body: JSON.stringify({
+        appId,
+        hardeningIds: opts.hardeningIds ?? [],
+        agent: opts.agent,
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+      }),
     }),
 
 

@@ -1632,9 +1632,18 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 				}
 			}
 		}
+		// Every value this install ever made, across apps: the canary value column
+		// is UNIQUE across the whole table and retired rows stay decodable, so a
+		// regenerate that repeated any earlier value would fail to save. Handing
+		// the generator the list is what makes a fresh set fresh.
+		existing, err := st.AllCanaryValues(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), tripwireGenerateTimeout)
 		defer cancel()
-		cans, aiErr := tripwire.Propose(ctx, client, app, tripwire.DefaultCount)
+		cans, aiErr := tripwire.ProposeAvoiding(ctx, client, app, tripwire.DefaultCount, existing)
 		reason := aiError
 		if aiErr != nil {
 			// A real failure replaces the refusal sentence: it is the newer fact.
@@ -2507,6 +2516,12 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		resp["added"] = len(logs)
 		writeJSON(w, http.StatusOK, resp)
 	})
+
+	// Carbon v2 works on the selected app: scan writes the hardening plan, the
+	// before measurement scores what it ships, and verify proves an agent's
+	// commits. Every one is a long job the screen polls, so the registration
+	// carries no build timeout of its own.
+	registerCarbonV2Routes(mux, st, loadAISettings)
 
 	mux.Handle("/", uiHandler{ui: ui})
 

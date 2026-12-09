@@ -162,14 +162,21 @@ func TestTripwirePatchRoutes(t *testing.T) {
 	if patch.Hash == "" {
 		t.Fatal("preview carries no diff hash")
 	}
-	if !strings.Contains(patch.Diff, "+++ b/twpatch_telemetry.go") {
-		t.Errorf("preview diff does not create the decoy handler:\n%s", patch.Diff)
+	// The planted file is named after the app and an ordinary noun, never
+	// "telemetry": a name that reads as instrumentation is what a cleanup pass
+	// deletes. The test reads the name the preview used instead of hardcoding one.
+	if len(patch.Files) != 2 {
+		t.Fatalf("preview files: %v, want the module and the app's route table", patch.Files)
 	}
-	if len(patch.Files) != 2 || patch.Files[0] != "twpatch_telemetry.go" {
-		t.Errorf("preview files: %v", patch.Files)
+	handler := patch.Files[0]
+	if !strings.Contains(patch.Diff, "+++ b/"+handler) {
+		t.Errorf("preview diff does not create the module %s:\n%s", handler, patch.Diff)
+	}
+	if strings.Contains(handler, "telemetry") || strings.Contains(handler, "test") {
+		t.Errorf("the planted module is named %q, which reads as instrumentation", handler)
 	}
 	// Preview writes nothing: the reviewer has not pressed Apply.
-	if _, err := os.Stat(filepath.Join(root, "twpatch_telemetry.go")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, handler)); err == nil {
 		t.Fatal("preview wrote the file")
 	}
 
@@ -199,13 +206,13 @@ func TestTripwirePatchRoutes(t *testing.T) {
 	if err := json.Unmarshal(body, &applied); err != nil {
 		t.Fatal(err)
 	}
-	if !applied.Applied || applied.Path != "twpatch_telemetry.go" {
-		t.Errorf("apply answer: %+v", applied)
+	if !applied.Applied || applied.Path != handler {
+		t.Errorf("apply answer: %+v, want the module %s", applied, handler)
 	}
 	if applied.Branch != "" {
 		t.Errorf("a plain apply reported a branch: %q", applied.Branch)
 	}
-	if _, err := os.Stat(filepath.Join(root, "twpatch_telemetry.go")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, handler)); err != nil {
 		t.Errorf("apply did not write the handler: %v", err)
 	}
 
@@ -291,8 +298,13 @@ func TestTripwirePatchRoutes(t *testing.T) {
 	if !strings.Contains(string(body), "changed since this preview") {
 		t.Errorf("stale apply body = %s, want the stale reason", body)
 	}
-	if _, err := os.Stat(filepath.Join(staleRoot, "twpatch_telemetry.go")); err == nil {
-		t.Error("a stale apply wrote the handler")
+	if _, err := os.Stat(filepath.Join(staleRoot, "main.go")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"twstale_fields.go", "twstale_labels.go", "twstale_keys.go"} {
+		if _, err := os.Stat(filepath.Join(staleRoot, name)); err == nil {
+			t.Error("a stale apply wrote the handler")
+		}
 	}
 }
 
@@ -613,15 +625,19 @@ func TestTripwireCheckRoutePersistsStatuses(t *testing.T) {
 	if got.Reason == "" {
 		t.Error("a check that did not build must say why")
 	}
-	// Only the automatic kinds are in the patched source by design; the rest are
-	// the values an agent places, and the check reports them honestly as missing.
-	autoKinds := map[string]bool{}
-	for _, k := range tripwire.AutoKinds() {
-		autoKinds[k] = true
+	// Only the marks this app has a place for are in the patched source by
+	// design; the rest are the values an agent places, and the check reports them
+	// honestly as missing. The Go fixture is a route table with no data file, so
+	// its record marks are the agent's.
+	checkApp := store.App{Name: "TwCheck", Kind: "desktop", Root: root}
+	checkCans, err := tripwire.List(t.Context(), st, app.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
+	places := tripwire.Places(checkApp, checkCans)
 	for _, m := range got.Marks {
 		want := tripwire.StatusMissing
-		if autoKinds[m.Kind] {
+		if places[m.Value] {
 			want = tripwire.StatusInSource
 		}
 		if m.Status != want {
@@ -639,7 +655,7 @@ func TestTripwireCheckRoutePersistsStatuses(t *testing.T) {
 	}
 	for _, c := range cans {
 		want := tripwire.StatusMissing
-		if autoKinds[c.Kind] {
+		if places[c.Value] {
 			want = tripwire.StatusInSource
 		}
 		if c.Status != want {
