@@ -213,7 +213,7 @@ func (s *Store) RecentAttribution(ctx context.Context, since time.Time, limit in
 		limit = 1000
 	}
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, ip, ip_hash, records, reason, signals
+		SELECT id, app_id, first_seen, last_seen, requests, risk, level, ua, tls, ip, ip_hash, records, reason, signals
 		FROM sessions WHERE last_seen >= ? ORDER BY last_seen DESC LIMIT ?`,
 		formatTime(since), limit)
 	if err != nil {

@@ -196,3 +196,32 @@ func TestAppLicenseAndContactRoundTrip(t *testing.T) {
 		t.Fatalf("patched app = %+v, want licence changed and contact kept", updated)
 	}
 }
+
+// The warm-start query must return exactly what scanAttribution reads. It did
+// not: it was missing `tls`, so every restart silently began with an empty
+// reputation ("expected 13 destination arguments in Scan, not 14").
+func TestRecentAttributionReturnsEveryColumn(t *testing.T) {
+	st := openTest(t)
+	ctx := context.Background()
+	now := time.Now()
+	rec := Attribution{
+		ID: "s_recent", FirstSeen: now.Add(-time.Hour), LastSeen: now,
+		Requests: 4, Risk: 0.5, Level: 2, UA: "opencode/1", IP: "203.0.113.7",
+		IPHash: "h1", TLSFP: "fp123", Records: 12, Reason: "bulk read",
+		Signals: []string{"bulk"},
+	}
+	if err := st.SaveAttribution(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.RecentAttribution(ctx, now.Add(-2*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("RecentAttribution: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1", len(rows))
+	}
+	got := rows[0]
+	if got.TLSFP != "fp123" || got.IPHash != "h1" || got.Records != 12 || got.Reason != "bulk read" {
+		t.Fatalf("row = %+v, want every column the scan reads", got)
+	}
+}
