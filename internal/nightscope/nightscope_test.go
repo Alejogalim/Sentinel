@@ -11,7 +11,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -127,14 +126,14 @@ func TestGitHubSearchParsesTextMatch(t *testing.T) {
 }
 
 // TestGitHubDisabledWithoutToken is the one state the UI must explain: no
-// token, no search, and a sentence that says which variable to set.
+// token, no search, and a sentence a person can act on.
 func TestGitHubDisabledWithoutToken(t *testing.T) {
 	g := &GitHub{BaseURL: "http://127.0.0.1:1", Client: http.DefaultClient}
 	ok, reason := Ready(g)
 	if ok {
 		t.Fatal("Ready = true without a token")
 	}
-	if !strings.Contains(reason, "SENTINEL_GITHUB_TOKEN") {
+	if !strings.Contains(reason, "GitHub token") {
 		t.Fatalf("reason = %q", reason)
 	}
 	if _, err := g.Search(context.Background(), store.App{}, []string{"x"}); err == nil {
@@ -154,6 +153,9 @@ func TestGitHubRateLimitHonouredOnce(t *testing.T) {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
+		// A 403 is a rate limit only when the budget is exhausted; without the
+		// header the new code would (correctly) call it a permission refusal.
+		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer srv.Close()
@@ -441,16 +443,13 @@ func TestMaskWebhookURLHidesPath(t *testing.T) {
 	}
 }
 
-// TestTokenNeverReadFromFile is a small guard: the token comes from the
-// environment only, so a stray file cannot change what is sent.
-func TestTokenNeverReadFromFile(t *testing.T) {
-	dir := t.TempDir()
-	os.Setenv("GITHUB_TOKEN_FILE", dir+"/token")
-	defer os.Unsetenv("GITHUB_TOKEN_FILE")
+// TestNewGitHubUsesGivenToken: the constructor takes the value the shared
+// credential store resolved; it must not go looking at the environment again.
+func TestNewGitHubUsesGivenToken(t *testing.T) {
 	t.Setenv("SENTINEL_GITHUB_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "env-token")
-	g := NewGitHub(nil)
-	if g.Token != "env-token" {
+	g := NewGitHub(nil, "stored-token")
+	if g.Token != "stored-token" {
 		t.Fatalf("Token = %q", g.Token)
 	}
 }
@@ -866,7 +865,7 @@ func TestGitHubReposWatchSetting(t *testing.T) {
 	if got := JoinList(set.WatchRepos); got != "base/app,other/fork" {
 		t.Fatalf("watchRepos = %q", got)
 	}
-	srcs := set.Sources()
+	srcs := set.Sources(Credentials{})
 	var found *GitHubRepos
 	for _, s := range srcs {
 		if g, ok := s.(*GitHubRepos); ok {
@@ -914,5 +913,28 @@ func TestGitHubReposFallsBackToNameTerm(t *testing.T) {
 	want := []string{"Tradequote source in:name,description", "Tradequote in:name,description"}
 	if len(queries) != 2 || queries[0] != want[0] || queries[1] != want[1] {
 		t.Fatalf("queries = %v, want %v", queries, want)
+	}
+}
+
+// TestGitHubBadTokenStopsAfterOne: a 401 is not retried for every mark, and the
+// sentence is one a person can act on.
+func TestGitHubBadTokenStopsAfterOne(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	g := &GitHub{BaseURL: srv.URL, Client: srv.Client(), Token: "bad", Pace: time.Millisecond}
+	_, err := g.Search(context.Background(), store.App{}, []string{"a", "b", "c"})
+	if err == nil || !isAuthError(err) {
+		t.Fatalf("err = %v, want an auth error", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	if !strings.Contains(err.Error(), "add a new one") {
+		t.Fatalf("err = %v, want actionable copy", err)
 	}
 }

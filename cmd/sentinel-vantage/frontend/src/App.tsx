@@ -401,7 +401,7 @@ function Shell({
                   <Nightscope
                     apps={apps}
                     status={core.status}
-                    onOpenLineup={() => setScreen('lineup')}
+                    onGoTo={(target) => setScreen(target as ScreenId)}
                   />
                 )}
                 {screen === 'carbon' && <Carbon status={core.status} />}

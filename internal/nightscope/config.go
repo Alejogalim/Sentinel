@@ -18,9 +18,10 @@ const DefaultIgnoreRepos = "Alejogalim/sentinel"
 const MaxIntervalHours = 24 * 365
 
 // DefaultSources are the sources an install enables when settings say nothing.
-// github and itunes need no configuration beyond a token for github; web needs
-// a key and reports itself disabled without one.
-var DefaultSources = []string{SourceGitHub, SourceGitHubRepos, SourceITunes, SourceWeb}
+// Web is deliberately not one of them: it needs a paid Brave key and makes the
+// radar spend someone else's search credit. An operator can turn it on in the
+// source card once a key is stored.
+var DefaultSources = []string{SourceGitHub, SourceGitHubRepos, SourceITunes}
 
 // Settings is the radar's configuration after defaults are applied: what the
 // store holds when it holds something, else the defaults.
@@ -28,14 +29,16 @@ type Settings struct {
 	WebhookURL  string
 	IgnoreRepos []string
 	// WatchRepos are owner/name repos whose forks the repository source scans.
-	// It has no settings column yet, so it is read from the environment:
-	// SENTINEL_NIGHTSCOPE_WATCH_REPOS, comma-separated, empty by default.
+	// The settings row is authoritative; SENTINEL_NIGHTSCOPE_WATCH_REPOS is the
+	// first-run/headless fallback.
 	WatchRepos []string
 	// OwnListings are the app's own store listings: track ids or exact seller
 	// names, so the lookalike source does not report the app to itself.
 	OwnListings   []string
 	Enabled       []string
 	IntervalHours int
+	// TrialStarted is when the local trial began; zero means never.
+	TrialStarted time.Time
 }
 
 // DefaultSettings is the first-run configuration.
@@ -67,12 +70,16 @@ func LoadSettings(ctx context.Context, st *store.Store) (Settings, error) {
 	if list := splitList(row.IgnoreRepos); len(list) > 0 {
 		out.IgnoreRepos = list
 	}
+	if list := splitList(row.WatchRepos); len(list) > 0 {
+		out.WatchRepos = list
+	}
 	if list := splitList(row.Sources); len(list) > 0 {
 		out.Enabled = list
 	}
 	if row.IntervalHours > 0 {
 		out.IntervalHours = row.IntervalHours
 	}
+	out.TrialStarted = row.TrialStarted
 	return out, nil
 }
 
@@ -102,17 +109,18 @@ func JoinList(xs []string) string {
 
 // Sources builds the source set this configuration enables, in a fixed order so
 // a run's status list reads the same every time. A disabled source is still
-// built: it is what reports why it cannot run.
-func (s Settings) Sources() []Source {
+// built: it is what reports why it cannot run. Credentials come from the shared
+// secrets file (or the environment fallback) and are never part of Settings.
+func (s Settings) Sources(creds Credentials) []Source {
 	on := make(map[string]bool, len(s.Enabled))
 	for _, name := range s.Enabled {
 		on[strings.ToLower(strings.TrimSpace(name))] = true
 	}
 	all := []Source{
-		NewGitHub(s.IgnoreRepos),
-		NewGitHubRepos(s.IgnoreRepos, s.WatchRepos),
+		NewGitHub(s.IgnoreRepos, creds.GitHubToken),
+		NewGitHubRepos(s.IgnoreRepos, s.WatchRepos, creds.GitHubToken),
 		NewITunes(s.OwnListings...),
-		NewWeb(),
+		NewWeb(creds.BraveKey),
 	}
 	out := make([]Source, 0, len(all))
 	for _, src := range all {

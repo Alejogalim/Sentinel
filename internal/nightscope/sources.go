@@ -59,7 +59,7 @@ type GitHub struct {
 // Ready reports the missing token, which is the one thing that stops a search.
 func (g *GitHub) Ready() (bool, string) {
 	if strings.TrimSpace(g.Token) == "" {
-		return false, "set SENTINEL_GITHUB_TOKEN (or GITHUB_TOKEN) to search GitHub code"
+		return false, "needs a GitHub token"
 	}
 	return true, ""
 }
@@ -67,12 +67,13 @@ func (g *GitHub) Ready() (bool, string) {
 // Name is the stored source name.
 func (g *GitHub) Name() string { return SourceGitHub }
 
-// NewGitHub builds the source from the environment.
-func NewGitHub(ignore []string) *GitHub {
+// NewGitHub builds the source with the shared credential. The caller falls
+// back to the environment in LoadCredentials, so a headless run still works.
+func NewGitHub(ignore []string, token string) *GitHub {
 	return &GitHub{
 		BaseURL: "https://api.github.com",
 		Client:  &http.Client{Timeout: 20 * time.Second},
-		Token:   tokenFromEnv("SENTINEL_GITHUB_TOKEN", "GITHUB_TOKEN"),
+		Token:   strings.TrimSpace(token),
 		Ignore:  ignore,
 	}
 }
@@ -105,9 +106,15 @@ func (g *GitHub) Search(ctx context.Context, app store.App, canaries []string) (
 		}
 		found, err := g.searchOne(ctx, canary)
 		if err != nil {
+			if isAuthError(err) {
+				// The token is wrong, not the mark. Naming the canary here
+				// would make a settings problem look like a clone result.
+				errs = append(errs, err)
+				break
+			}
 			errs = append(errs, fmt.Errorf("%s: %w", canary, err))
-			// A refusal for one mark leaves the others worth asking about, but
-			// a rate limit will refuse them too; stop rather than hammer.
+			// A rate limit will refuse the other marks too; stop rather than
+			// hammer and repeat one sentence six times.
 			if isRateLimited(err) {
 				break
 			}
@@ -126,7 +133,12 @@ func (g *GitHub) Search(ctx context.Context, app store.App, canaries []string) (
 // errRateLimited marks the one error a caller should stop on.
 var errRateLimited = errors.New("rate limited")
 
+// errAuth marks a credential/permission refusal. Like a rate limit, asking the
+// other five canaries with the same token would only repeat the answer.
+var errAuth = errors.New("source authentication failed")
+
 func isRateLimited(err error) bool { return errors.Is(err, errRateLimited) }
+func isAuthError(err error) bool   { return errors.Is(err, errAuth) }
 
 func (g *GitHub) searchOne(ctx context.Context, canary string) ([]Hit, error) {
 	q := url.Values{}
@@ -232,13 +244,28 @@ func (g *GitHub) do(ctx context.Context, endpoint string) (body []byte, wait tim
 	switch {
 	case res.StatusCode == http.StatusOK:
 		return payload, -1, nil
-	case res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusTooManyRequests:
+	case res.StatusCode == http.StatusUnauthorized:
+		return nil, -1, fmt.Errorf("%w: github: search: %s — GitHub did not accept the token; add a new one", errAuth, res.Status)
+	case res.StatusCode == http.StatusForbidden:
+		if isRateLimitResponse(res.Header) {
+			return nil, retryAfter(res.Header), fmt.Errorf("github: search: %s: %s", res.Status, oneLine(string(payload), 200))
+		}
+		return nil, -1, fmt.Errorf("%w: github: search: %s — GitHub refused the token; check its permissions", errAuth, res.Status)
+	case res.StatusCode == http.StatusTooManyRequests:
 		return nil, retryAfter(res.Header), fmt.Errorf("github: search: %s: %s", res.Status, oneLine(string(payload), 200))
 	case res.StatusCode == http.StatusUnprocessableEntity:
 		return nil, -1, fmt.Errorf("github: search refused: %s", oneLine(string(payload), 200))
 	default:
 		return nil, -1, fmt.Errorf("github: search: %s", res.Status)
 	}
+}
+
+// isRateLimitResponse distinguishes GitHub's 403 rate-limit refusal from a
+// token/permission refusal. The API marks the former with an exhausted budget
+// or a Retry-After; a bare 403 is the token, not the clock.
+func isRateLimitResponse(h http.Header) bool {
+	return strings.TrimSpace(h.Get("X-RateLimit-Remaining")) == "0" ||
+		strings.TrimSpace(h.Get("Retry-After")) != ""
 }
 
 // retryAfter reads the API's own retry hint: Retry-After seconds, or the
@@ -422,19 +449,21 @@ type Web struct {
 // Name is the stored source name.
 func (w *Web) Name() string { return SourceWeb }
 
-// NewWeb builds the source from the environment.
-func NewWeb() *Web {
+// NewWeb builds the source with the shared credential. The caller falls back
+// to the environment in LoadCredentials.
+func NewWeb(key string) *Web {
 	return &Web{
 		BaseURL: "https://api.search.brave.com",
 		Client:  &http.Client{Timeout: 15 * time.Second},
-		Key:     tokenFromEnv("SENTINEL_BRAVE_KEY"),
+		Key:     strings.TrimSpace(key),
 	}
 }
 
-// Ready reports the missing key.
+// Ready reports the missing key. The UI supplies the longer setup copy; this
+// sentence is also safe to show from a headless run's log.
 func (w *Web) Ready() (bool, string) {
 	if strings.TrimSpace(w.Key) == "" {
-		return false, "set SENTINEL_BRAVE_KEY (Brave Search API, free tier) to search the web"
+		return false, "needs a Brave Search API key"
 	}
 	return true, ""
 }
@@ -478,10 +507,18 @@ func (w *Web) Search(ctx context.Context, app store.App, canaries []string) ([]H
 		var answer braveAnswer
 		decodeErr := json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(&answer)
 		res.Body.Close()
-		if res.StatusCode == http.StatusTooManyRequests {
+		switch res.StatusCode {
+		case http.StatusOK:
+			// fall through to decode
+		case http.StatusTooManyRequests:
 			return nil, fmt.Errorf("%w: web: search", errRateLimited)
-		}
-		if res.StatusCode != http.StatusOK {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity:
+			return nil, fmt.Errorf("%w: web: Brave did not accept the key; add a new one (%s)", errAuth, res.Status)
+		case http.StatusNotFound:
+			return nil, fmt.Errorf("%w: web: this Brave key is not attached to a plan; activate Search in the Brave dashboard", errAuth)
+		case http.StatusPaymentRequired:
+			return nil, fmt.Errorf("web: Brave credit is exhausted; top up or wait for the monthly reset")
+		default:
 			return nil, fmt.Errorf("web: search: %s", res.Status)
 		}
 		if decodeErr != nil {
@@ -548,12 +585,12 @@ type GitHubRepos struct {
 	last time.Time
 }
 
-// NewGitHubRepos builds the repository source from the environment.
-func NewGitHubRepos(ignore, watch []string) *GitHubRepos {
+// NewGitHubRepos builds the repository source with the shared credential.
+func NewGitHubRepos(ignore, watch []string, token string) *GitHubRepos {
 	return &GitHubRepos{
 		BaseURL:  "https://api.github.com",
 		Client:   &http.Client{Timeout: 30 * time.Second},
-		Token:    tokenFromEnv("SENTINEL_GITHUB_TOKEN", "GITHUB_TOKEN"),
+		Token:    strings.TrimSpace(token),
 		Ignore:   ignore,
 		Watch:    watch,
 		MaxRepos: 10,
@@ -568,7 +605,7 @@ func (s *GitHubRepos) Name() string { return SourceGitHubRepos }
 // Ready reports the missing token, exactly as code search does.
 func (s *GitHubRepos) Ready() (bool, string) {
 	if strings.TrimSpace(s.Token) == "" {
-		return false, "set SENTINEL_GITHUB_TOKEN (or GITHUB_TOKEN) to search GitHub code"
+		return false, "needs a GitHub token"
 	}
 	return true, ""
 }
@@ -653,7 +690,7 @@ func (s *GitHubRepos) candidates(ctx context.Context, app store.App) ([]string, 
 
 	var errs []error
 	name := strings.TrimSpace(app.Name)
-	search := func(term string) {
+	search := func(term string) bool {
 		q := url.Values{}
 		q.Set("q", term+" in:name,description")
 		q.Set("sort", "updated")
@@ -661,24 +698,29 @@ func (s *GitHubRepos) candidates(ctx context.Context, app store.App) ([]string, 
 		body, err := s.api(ctx, "/search/repositories?"+q.Encode())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("repository search: %w", err))
-			return
+			return !isAuthError(err)
 		}
 		var answer repoSearchAnswer
 		if err := json.Unmarshal(body, &answer); err != nil {
 			errs = append(errs, fmt.Errorf("repository search: decode: %w", err))
-			return
+			return true
 		}
 		for _, item := range answer.Items {
 			add(item.FullName)
 		}
+		return true
 	}
-	search(name)
+	if !search(name) {
+		return out, errs
+	}
 	// Repository search ANDs its terms, so a label like "Tradequote source"
 	// also matches unrelated repos and can push the one its product name
 	// describes out of the top ten. Search the longest word too; the canary
 	// scan is what decides the match.
 	if term := primaryTerm(name); term != "" && term != name {
-		search(term)
+		if !search(term) {
+			return out, errs
+		}
 	}
 
 	for _, watch := range s.Watch {
@@ -689,6 +731,9 @@ func (s *GitHubRepos) candidates(ctx context.Context, app store.App) ([]string, 
 		body, err := s.api(ctx, "/repos/"+watch+"/forks?per_page=10")
 		if err != nil {
 			errs = append(errs, fmt.Errorf("forks of %s: %w", watch, err))
+			if isAuthError(err) {
+				break
+			}
 			continue
 		}
 		var forks repoForksAnswer
@@ -742,7 +787,23 @@ func (s *GitHubRepos) api(ctx context.Context, pathAndQuery string) ([]byte, err
 		switch res.StatusCode {
 		case http.StatusOK:
 			return body, nil
-		case http.StatusForbidden, http.StatusTooManyRequests:
+		case http.StatusUnauthorized:
+			return nil, fmt.Errorf("%w: github-repos: %s — GitHub did not accept the token; add a new one", errAuth, res.Status)
+		case http.StatusForbidden:
+			if !isRateLimitResponse(res.Header) {
+				return nil, fmt.Errorf("%w: github-repos: %s — GitHub refused the token; check its permissions", errAuth, res.Status)
+			}
+			if attempt > 0 {
+				return nil, fmt.Errorf("%w: github-repos: %s", errRateLimited, res.Status)
+			}
+			if wait := retryAfter(res.Header); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(wait):
+				}
+			}
+		case http.StatusTooManyRequests:
 			if attempt > 0 {
 				return nil, fmt.Errorf("%w: github-repos: %s", errRateLimited, res.Status)
 			}

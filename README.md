@@ -36,7 +36,19 @@ then **Deep attack**, then **Controlled writes**. The lab is ours, disposable, a
 listens off this machine.
 
 Commands: `make dev` (Tradequote + Perimeter :8000/:7701 + Nucleus :7700 + Vantage, Ctrl+C stops all),
-`make build` (binaries in `bin/`; on macOS Vantage is `bin/Sentinel Vantage.app`), `make test`.
+`make build` (binaries in `bin/`; on macOS Vantage is `bin/Sentinel Vantage.app`), `make test`,
+`make dist` (a zip with the app and its scheduler for an external user).
+
+### Nightscope without environment variables
+
+Nightscope is configured inside the app. Open **Nightscope → Where Nightscope looks**, add a
+GitHub token or an optional Brave key in the source card, and start the 14-day trial. Tokens are
+written to a `0600` file beside the SQLite store and are never returned by the API. The desktop app
+starts its sibling `sentinel-nucleus` automatically and stops it on exit; only a headless `core`
+deployment needs the old `SENTINEL_GITHUB_TOKEN` / `SENTINEL_BRAVE_KEY` environment fallback.
+`SENTINEL_NUCLEUS_URL` points at a remote scheduler and disables the local autostart.
+The `make dist` zip is ad-hoc signed, not notarized: on macOS, right-click → **Open** the first
+time. A notarized installer is still a release task.
 
 Headless: `sentinel-vantage core` serves the same API and UI on `:7710` with no
 window (what `scripts/e2e.sh` talks to); `witness verify` and `maze verify` are

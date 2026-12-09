@@ -110,6 +110,16 @@ type Vault struct {
 // a 0600 file is still a credential, and refusing to store one would leave the
 // operator with no way to test behind a login.
 func Open(dir string) (*Vault, Kind, error) {
+	// Headless CI and a locked-down server have no keyring prompt to answer.
+	// SENTINEL_VAULT_BACKEND=file makes the file fallback explicit instead of
+	// probing a secret service that would block the test or the service.
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SENTINEL_VAULT_BACKEND")), "file") {
+		v, err := newVault(&fileBackend{path: filepath.Join(dir, "vault.json")}, dir)
+		if err != nil {
+			return nil, "", err
+		}
+		return v, KindFile, nil
+	}
 	if keyringUsable() {
 		v, err := newVault(&keyringBackend{}, dir)
 		if err == nil {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/nightscope"
-	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
@@ -50,7 +49,7 @@ func runNightscopeCLI(args []string) int {
 		return 1
 	}
 	defer st.Close()
-	if err := entitlementCheck(context.Background(), st, overclock.FeatureNightscope); err != nil {
+	if err := nightscopeCheck(context.Background(), st, time.Now()); err != nil {
 		fmt.Fprintln(os.Stderr, "nightscope:", err)
 		return 3
 	}
@@ -68,8 +67,13 @@ func runNightscopeCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "nightscope:", err)
 		return 1
 	}
+	creds, _, err := nightscope.LoadCredentials()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nightscope:", err)
+		return 1
+	}
 
-	res, err := nightscope.Run(ctx, st, app.ID, set.Sources(), set.Notifier())
+	res, err := nightscope.Run(ctx, st, app.ID, set.Sources(creds), set.Notifier())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nightscope:", err)
 		return 1

@@ -52,10 +52,14 @@ type NightscopeRun struct {
 type NightscopeSettings struct {
 	WebhookURL    string
 	IgnoreRepos   string // comma-separated owner/name
+	WatchRepos    string // comma-separated owner/name whose forks are scanned
 	OwnListings   string // comma-separated track ids or exact seller names
 	Sources       string // comma-separated source names
 	IntervalHours int
-	Updated       time.Time
+	// TrialStarted is when the operator began the local 14-day Nightscope
+	// trial. Zero means it was never started.
+	TrialStarted time.Time
+	Updated      time.Time
 }
 
 // UpsertNightscopeHits stores hits, bumping last_seen for a hit the store
@@ -363,14 +367,16 @@ func (s *Store) LoadNightscopeSettings(ctx context.Context) (NightscopeSettings,
 		ns      NightscopeSettings
 		webhook sql.NullString
 		ignore  sql.NullString
+		watch   sql.NullString
 		own     sql.NullString
 		sources sql.NullString
+		trial   sql.NullString
 		updated sql.NullString
 	)
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT webhook_url, ignore_repos, own_listings, sources, interval_hours, updated
+		`SELECT webhook_url, ignore_repos, watch_repos, own_listings, sources, interval_hours, trial_started, updated
 		 FROM nightscope_settings WHERE id = 1`).
-		Scan(&webhook, &ignore, &own, &sources, &ns.IntervalHours, &updated)
+		Scan(&webhook, &ignore, &watch, &own, &sources, &ns.IntervalHours, &trial, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return NightscopeSettings{}, false, nil
 	}
@@ -379,8 +385,14 @@ func (s *Store) LoadNightscopeSettings(ctx context.Context) (NightscopeSettings,
 	}
 	ns.WebhookURL = webhook.String
 	ns.IgnoreRepos = ignore.String
+	ns.WatchRepos = watch.String
 	ns.OwnListings = own.String
 	ns.Sources = sources.String
+	if trial.Valid && trial.String != "" {
+		if ns.TrialStarted, err = time.Parse(time.RFC3339, trial.String); err != nil {
+			return NightscopeSettings{}, false, fmt.Errorf("store: parse nightscope trial time: %w", err)
+		}
+	}
 	if updated.Valid && updated.String != "" {
 		if ns.Updated, err = time.Parse(time.RFC3339, updated.String); err != nil {
 			return NightscopeSettings{}, false, fmt.Errorf("store: parse nightscope settings time: %w", err)
@@ -397,18 +409,26 @@ func (s *Store) SaveNightscopeSettings(ctx context.Context, ns NightscopeSetting
 		return InvalidError("store: nightscope interval must not be negative")
 	}
 	ns.Updated = time.Now().UTC().Truncate(time.Second)
+	var trial any
+	if !ns.TrialStarted.IsZero() {
+		trial = formatTime(ns.TrialStarted)
+	}
 	if _, err := s.DB.ExecContext(ctx,
-		`INSERT INTO nightscope_settings (id, webhook_url, ignore_repos, own_listings, sources, interval_hours, updated)
-		 VALUES (1, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO nightscope_settings
+		   (id, webhook_url, ignore_repos, watch_repos, own_listings, sources, interval_hours, trial_started, updated)
+		 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (id) DO UPDATE SET
 		     webhook_url    = excluded.webhook_url,
 		     ignore_repos   = excluded.ignore_repos,
+		     watch_repos    = excluded.watch_repos,
 		     own_listings   = excluded.own_listings,
 		     sources        = excluded.sources,
 		     interval_hours = excluded.interval_hours,
+		     trial_started  = excluded.trial_started,
 		     updated        = excluded.updated`,
-		nullIfEmpty(ns.WebhookURL), nullIfEmpty(ns.IgnoreRepos), nullIfEmpty(ns.OwnListings), nullIfEmpty(ns.Sources),
-		ns.IntervalHours, formatTime(ns.Updated)); err != nil {
+		nullIfEmpty(ns.WebhookURL), nullIfEmpty(ns.IgnoreRepos), nullIfEmpty(ns.WatchRepos),
+		nullIfEmpty(ns.OwnListings), nullIfEmpty(ns.Sources), ns.IntervalHours, trial,
+		formatTime(ns.Updated)); err != nil {
 		return fmt.Errorf("store: save nightscope settings: %w", err)
 	}
 	return nil

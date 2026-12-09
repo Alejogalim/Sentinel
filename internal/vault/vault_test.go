@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+// TestMain keeps the package's Open tests off the operator's real keychain. A
+// macOS test process can block on a SecurityAgent prompt when no keychain is
+// resolvable; the file backend is the same vault without the UI.
+func TestMain(m *testing.M) {
+	_ = os.Setenv("SENTINEL_VAULT_BACKEND", "file")
+	os.Exit(m.Run())
+}
+
 // memBackend is an in-memory backend, so the vault's own rules (indexing,
 // validation, deletion) are tested without a keyring or a file.
 type memBackend struct {

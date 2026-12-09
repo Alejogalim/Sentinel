@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -284,5 +285,134 @@ func TestNightscopeSettingsRoundTripsOwnListings(t *testing.T) {
 	}
 	if !strings.Contains(string(payload), "Acme Studios") {
 		t.Fatalf("ownListings missing: %s", payload)
+	}
+}
+
+// TestNightscopeSourceSecretsAreWriteOnly: the token is accepted once, stored
+// locally, and never appears in a settings response again.
+func TestNightscopeSourceSecretsAreWriteOnly(t *testing.T) {
+	t.Setenv("SENTINEL_NIGHTSCOPE_SECRETS", filepath.Join(t.TempDir(), "secrets.json"))
+	t.Setenv("SENTINEL_GITHUB_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("SENTINEL_BRAVE_KEY", "")
+	srv, _ := newCore(t)
+	const github = "ghp_this-must-never-come-back"
+	const brave = "brave-this-must-never-come-back"
+
+	res, payload := call(t, srv, http.MethodPut, "/api/nightscope/settings", map[string]any{
+		"githubToken": github,
+		"braveKey":    brave,
+		"watchRepos":  []string{"base/app", "other/fork"},
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("PUT status = %d: %s", res.StatusCode, payload)
+	}
+	if strings.Contains(string(payload), github) || strings.Contains(string(payload), brave) {
+		t.Fatalf("PUT leaked a source token: %s", payload)
+	}
+	if !strings.Contains(string(payload), `"hasGitHubToken":true`) ||
+		!strings.Contains(string(payload), `"hasBraveKey":true`) ||
+		!strings.Contains(string(payload), `"watchRepos":["base/app","other/fork"]`) {
+		t.Fatalf("settings view = %s", payload)
+	}
+
+	res, payload = call(t, srv, http.MethodGet, "/api/nightscope/settings", nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET status = %d", res.StatusCode)
+	}
+	if strings.Contains(string(payload), github) || strings.Contains(string(payload), brave) {
+		t.Fatalf("GET leaked a source token: %s", payload)
+	}
+
+	// An empty save keeps the stored values.
+	res, payload = call(t, srv, http.MethodPut, "/api/nightscope/settings", map[string]any{
+		"intervalHours": 3,
+	})
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(payload), `"hasGitHubToken":true`) {
+		t.Fatalf("empty save dropped a token: %d %s", res.StatusCode, payload)
+	}
+
+	// A clear is explicit and only touches the named credential.
+	res, payload = call(t, srv, http.MethodPut, "/api/nightscope/settings", map[string]any{
+		"clearGitHubToken": true,
+	})
+	if res.StatusCode != http.StatusOK ||
+		!strings.Contains(string(payload), `"hasGitHubToken":false`) ||
+		!strings.Contains(string(payload), `"hasBraveKey":true`) {
+		t.Fatalf("clear = %d %s", res.StatusCode, payload)
+	}
+
+	// Whitespace is a paste accident, not a credential.
+	res, payload = call(t, srv, http.MethodPut, "/api/nightscope/settings", map[string]any{
+		"githubToken": "ghp_not a token",
+	})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("whitespace token accepted: %d %s", res.StatusCode, payload)
+	}
+}
+
+// TestNightscopeTrialUnlocks: with no licence, a locally started trial opens
+// Run now, survives an unrelated settings save, and expires on its own.
+func TestNightscopeTrialUnlocks(t *testing.T) {
+	t.Setenv("SENTINEL_NIGHTSCOPE_SECRETS", filepath.Join(t.TempDir(), "secrets.json"))
+	t.Setenv("SENTINEL_NUCLEUS_URL", "http://127.0.0.1:1")
+	useRealGate(t)
+	srv, st := newCore(t)
+	app, err := st.CreateApp(context.Background(), store.App{
+		Name: "Tradequote", Kind: "web", URL: "http://localhost:8080/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type view struct {
+		Entitled       bool   `json:"entitled"`
+		TrialActive    bool   `json:"trialActive"`
+		TrialAvailable bool   `json:"trialAvailable"`
+		TrialEndsAt    string `json:"trialEndsAt"`
+	}
+	read := func() view {
+		t.Helper()
+		res, payload := call(t, srv, http.MethodGet, "/api/nightscope/settings", nil)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("settings = %d: %s", res.StatusCode, payload)
+		}
+		var v view
+		if err := json.Unmarshal(payload, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	before := read()
+	if before.Entitled || before.TrialActive || !before.TrialAvailable {
+		t.Fatalf("before trial = %+v", before)
+	}
+
+	res, payload := call(t, srv, http.MethodPost, "/api/nightscope/trial", map[string]any{})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("trial = %d: %s", res.StatusCode, payload)
+	}
+	after := read()
+	if !after.Entitled || !after.TrialActive || after.TrialAvailable || after.TrialEndsAt == "" {
+		t.Fatalf("after trial = %+v", after)
+	}
+
+	// An unrelated save must not wipe the trial.
+	res, payload = call(t, srv, http.MethodPut, "/api/nightscope/settings", map[string]any{
+		"intervalHours": 3,
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("save = %d: %s", res.StatusCode, payload)
+	}
+	if next := read(); !next.TrialActive || !next.Entitled {
+		t.Fatalf("trial lost after save: %+v", next)
+	}
+
+	// The gate passed; Nucleus is not running in this test, so the proxy is the
+	// only thing that can fail (502), never a 402.
+	res, payload = call(t, srv, http.MethodPost, "/api/nightscope/run", map[string]any{"appId": app.ID})
+	if res.StatusCode == http.StatusPaymentRequired {
+		t.Fatalf("trial did not unlock Run now: %s", payload)
 	}
 }

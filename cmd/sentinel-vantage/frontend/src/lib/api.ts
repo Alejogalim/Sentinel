@@ -564,7 +564,7 @@ export type LineupSummary = {
 export type NightscopeHit = {
   id: number
   appId: number
-  source: 'github' | 'itunes' | 'web'
+  source: 'github' | 'github-repos' | 'itunes' | 'web'
   kind: 'canary' | 'lookalike'
   canary?: string
   url: string
@@ -593,7 +593,7 @@ export type NightscopeRunResult = {
   app: string
   started: string
   finished: string
-  status: 'ok' | 'partial' | 'error'
+  status: 'ok' | 'partial' | 'error' | 'skipped'
   error?: string
   newHits: number
   totalHits: number
@@ -609,7 +609,7 @@ export type NightscopeRun = {
   appId: number
   started: string
   finished: string
-  status: 'ok' | 'partial' | 'error'
+  status: 'ok' | 'partial' | 'error' | 'skipped'
   error?: string
   newHits: number
   totalHits: number
@@ -632,10 +632,26 @@ export type NightscopeSettings = {
   webhookHost: string
   hasWebhook: boolean
   ignoreRepos: string[]
+  /** Repos whose forks the GitHub-repositories source scans too. */
+  watchRepos: string[]
   /** The app's own store listings (track ids or seller names). */
   ownListings: string[]
   sources: string[]
   intervalHours: number
+  /** A source token is stored or present in the environment; the value never comes back. */
+  hasGitHubToken: boolean
+  hasBraveKey: boolean
+  /** True when the credential came from the process environment, not the file. */
+  githubTokenFromEnv: boolean
+  braveKeyFromEnv: boolean
+  /** A live trial or a licence lets a sweep run. */
+  entitled: boolean
+  trialActive: boolean
+  /** The trial has never been started and no licence is active. */
+  trialAvailable: boolean
+  trialEndsAt?: string
+  trialDays: number
+  trialDaysLeft: number
 }
 
 /**
@@ -646,9 +662,15 @@ export type NightscopeSettingsUpdate = {
   webhookURL?: string
   clearWebhook?: boolean
   ignoreRepos?: string[]
+  watchRepos?: string[]
   ownListings?: string[]
   sources?: string[]
   intervalHours?: number
+  /** Write-only: the value is stored locally and never returned. */
+  githubToken?: string
+  clearGitHubToken?: boolean
+  braveKey?: string
+  clearBraveKey?: boolean
 }
 
 /** What POST /api/nightscope/open-in-lineup returns: where Lineup should look. */
@@ -1479,6 +1501,11 @@ export const api = {
     request<NightscopeSettings>('/api/nightscope/settings', {
       method: 'PUT',
       body: JSON.stringify(input),
+    }),
+  nightscopeStartTrial: () =>
+    request<NightscopeSettings>('/api/nightscope/trial', {
+      method: 'POST',
+      body: '{}',
     }),
   nightscopeTestWebhook: () =>
     request<{ ok: boolean; webhookHost: string }>('/api/nightscope/test-webhook', {
