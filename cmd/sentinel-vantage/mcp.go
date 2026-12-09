@@ -31,6 +31,9 @@ const mcpInstructions = "Sentinel, one install. Read the apps, their posture, th
 	"submit_hardening_plan stores the hardening plan a Carbon analysis produced, with the same gates as the cloud scan, " +
 	"and starts its measurement; it changes no file. maze_status reads what Maze published, whether Perimeter serves that " +
 	"same signed bundle, the honest files the protected URL answers, and whether the repo leaks a trap or hidden Unicode. " +
+	"The Lineup tools work a suspected copy's case: lineup_case reads it, lineup_compare runs Sentinel's comparison over what you fetched " +
+	"(a folder must be inside the case folder), lineup_note stores your finding on the case, lineup_host names who hosts the suspect, and " +
+	"lineup_draft_notice drafts the notice. Nothing in this session sends a notice or contacts anyone. " +
 	"No tool sends source to a cloud model. The session has a call budget."
 
 // runMCPCLI handles `sentinel-vantage mcp`: the Sentinel tools and resources
@@ -76,7 +79,7 @@ func runMCPCLI(args []string) int {
 		Name:         "sentinel",
 		Version:      version,
 		Instructions: instructions,
-		Tools:        env.allTools(),
+		Tools:        env.allToolsWithLineup(),
 		Resources:    env.resources(),
 	}
 

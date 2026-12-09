@@ -16,12 +16,15 @@ import (
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 )
 
-// Suspect is the app being compared: a live URL or a folder on disk. A folder
-// is decoded (Tripwire reads the built files); the flow still needs a running
-// URL, which is the suspect's own.
+// Suspect is the app being compared: a live URL, a folder on disk, a zip, a
+// saved HAR, or a repository to clone. A suspect with no URL is decode-only:
+// Tripwire reads the bytes, but no screen is captured.
 type Suspect struct {
-	URL  string `json:"url,omitempty"`
-	Root string `json:"root,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Root   string `json:"root,omitempty"`
+	Repo   string `json:"repo,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Path   string `json:"path,omitempty"`
 }
 
 // Step is one recorded screen, captured on both apps.
@@ -39,6 +42,50 @@ type Step struct {
 	// Error is a step failure's own message, kept so a report never reads as a
 	// difference where the truth is that the capture failed.
 	Error string `json:"error,omitempty"`
+	// At is when the suspect side was captured; HTTPStatus and BodySHA256 are
+	// the document's answer, so the bytes a mark came from are named.
+	At         string `json:"at,omitempty"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
+	BodySHA256 string `json:"bodySHA256,omitempty"`
+	// Comparable is derived from the same predicate the strength uses, so the
+	// screen and the report never disagree about what was measured.
+	Comparable bool `json:"comparable"`
+}
+
+// Inputs records what the comparison was told and which browser it used, so a
+// stored report can be read without guessing how it was made.
+type Inputs struct {
+	OriginalURL string `json:"originalUrl,omitempty"`
+	Browser     string `json:"browser,omitempty"`
+	StartedAt   string `json:"startedAt,omitempty"`
+	FinishedAt  string `json:"finishedAt,omitempty"`
+}
+
+// Coverage is what the run did and did not check: fetched steps, files the walk
+// skipped, bodies cut at a cap, origins the guard refused, and plain notes.
+type Coverage struct {
+	Fetched        []string `json:"fetched,omitempty"`
+	Skipped        []string `json:"skipped,omitempty"`
+	Truncated      []string `json:"truncated,omitempty"`
+	BlockedOrigins []string `json:"blockedOrigins,omitempty"`
+	Notes          []string `json:"notes,omitempty"`
+}
+
+// LedgerRef names one watermark ledger that was read, with enough of its lines
+// to recognise it.
+type LedgerRef struct {
+	Path  string `json:"path"`
+	Lines int    `json:"lines"`
+	Head  string `json:"head,omitempty"`
+	Tail  string `json:"tail,omitempty"`
+}
+
+// Searched is how much evidence could have been found: the marks searched (and
+// how many of them strong), and the ledgers read.
+type Searched struct {
+	Marks   int         `json:"marks"`
+	Strong  int         `json:"strong"`
+	Ledgers []LedgerRef `json:"ledgers,omitempty"`
 }
 
 // TripwireEvidence is what the decoder found in the suspect: the marks, the
@@ -52,6 +99,12 @@ type TripwireEvidence struct {
 	// regular file), so a clean decode is never mistaken for a folder that was
 	// read whole.
 	Skipped []string `json:"skipped,omitempty"`
+	// ScannedFiles and ScannedBytes are what the decoder actually read on the
+	// suspect's side: captured response bodies, page text and regular files in a
+	// folder or clone. Zero means nothing was looked at, which the strength
+	// reports as not_looked_for rather than "looked, found nothing".
+	ScannedFiles int   `json:"scannedFiles,omitempty"`
+	ScannedBytes int64 `json:"scannedBytes,omitempty"`
 	// Ledger is the watermark ledger's own lines for the sessions above, kept
 	// verbatim so the pack can carry them and a notice can point at them.
 	Ledger []string `json:"ledger,omitempty"`
@@ -79,13 +132,25 @@ type Stage2 struct {
 	Runs    int     `json:"runs"`
 	Claims  []Claim `json:"claims"`
 	Dropped int     `json:"dropped"`
+	// ReplySHA256 hashes the model's raw replies, so a pack can attest what was
+	// actually answered without storing the whole text.
+	ReplySHA256 string `json:"replySha256,omitempty"`
 	// Error records a judge that failed. The stage-1 report is still saved, so
 	// the run is readable as "stage 2 failed", not as a comparison that never
 	// asked for it.
 	Error string `json:"error,omitempty"`
 }
 
-// Verdict is the one-line answer, with the numbers it came from.
+// Parts are the numbers the similarity is made of, so the screen can show what
+// moved it.
+type Parts struct {
+	Pixel     float64 `json:"pixel"`
+	Structure float64 `json:"structure"`
+	Named     float64 `json:"named"`
+}
+
+// Verdict is the one-line answer, with the numbers it came from. Strength is
+// the headline; Copied stays for callers that only ask that question.
 type Verdict struct {
 	Similarity float64 `json:"similarity"`
 	Copied     bool    `json:"copied"`
@@ -93,8 +158,12 @@ type Verdict struct {
 	// capture. It is not "not copied" — the run did not look, so it does not
 	// say. A screen the suspect simply lacks is a difference, not a failure to
 	// look, so it does not make a run inconclusive on its own.
-	Inconclusive bool   `json:"inconclusive"`
-	Summary      string `json:"summary"`
+	Inconclusive bool     `json:"inconclusive"`
+	Strength     Strength `json:"strength"`
+	Why          []string `json:"why,omitempty"`
+	Next         []string `json:"next,omitempty"`
+	Parts        Parts    `json:"parts"`
+	Summary      string   `json:"summary"`
 }
 
 // WitnessRef points at the stored Witness bundle that matches the original app.
@@ -106,27 +175,48 @@ type WitnessRef struct {
 
 // Report is one clone comparison, per the WORKFLOW.md contract.
 type Report struct {
-	ID       int64            `json:"id"`
-	AppID    int64            `json:"appId"`
-	App      string           `json:"app"`
-	Suspect  Suspect          `json:"suspect"`
-	Created  string           `json:"created"`
-	Steps    []Step           `json:"steps"`
-	A11y     float64          `json:"a11yJaccard"`
-	Tripwire TripwireEvidence `json:"tripwire"`
-	Stage2   *Stage2          `json:"stage2"`
-	Verdict  Verdict          `json:"verdict"`
-	Witness  *WitnessRef      `json:"witness"`
+	ID      int64   `json:"id"`
+	CaseID  int64   `json:"caseId,omitempty"`
+	AppID   int64   `json:"appId"`
+	App     string  `json:"app"`
+	V       int     `json:"v"`
+	Inputs  Inputs  `json:"inputs"`
+	Suspect Suspect `json:"suspect"`
+	Created string  `json:"created"`
+	Steps   []Step  `json:"steps"`
+	// A11y is the mean of the named and structural readings, kept for callers
+	// that read the one number; the split is what the strength uses.
+	A11y           float64          `json:"a11yJaccard"`
+	A11yNamed      float64          `json:"a11yNamed"`
+	A11yStructural float64          `json:"a11yStructural"`
+	Tripwire       TripwireEvidence `json:"tripwire"`
+	Stage2         *Stage2          `json:"stage2"`
+	Verdict        Verdict          `json:"verdict"`
+	// Strength, Why and Next mirror Verdict's fields for readers that ask the
+	// report directly; the verdict is still the one place they are computed.
+	Strength Strength    `json:"strength"`
+	Why      []string    `json:"why,omitempty"`
+	Next     []string    `json:"next,omitempty"`
+	Witness  *WitnessRef `json:"witness"`
+	Searched Searched    `json:"searched"`
+	Coverage Coverage    `json:"coverage"`
+	// Legacy marks a stored report written before ReportVersion; its strength
+	// was computed from its stored hits and sessions only, never rescored from
+	// its similarity.
+	Legacy bool `json:"legacy,omitempty"`
 }
 
 // Options is one comparison.
 type Options struct {
-	App     store.App
+	App store.App
+	// CaseID ties the report to the tracked case; zero is a bare comparison.
+	CaseID  int64
 	Suspect Suspect
 	// Store persists the report and its row; screenshots go beside it.
 	Store *store.Store
-	// Canaries are the original app's marks (active and retired).
-	Canaries []string
+	// Marks are the original app family's marks (active and retired), with the
+	// kinds that decide whether a hit can prove copying.
+	Marks []Mark
 	// Ledger is the Perimeter watermark ledger (JSONL); "" decodes marks only.
 	Ledger string
 	// Ledgers are the other watermark ledgers to read with Ledger: the local
@@ -162,13 +252,21 @@ func (o Options) ledgerPaths() []string {
 	return out
 }
 
+// markValues is the values the decoder looks for; the kinds stay in Marks and
+// are re-applied to each hit, so a weak kind is never lost at the decoder.
+func (o Options) markValues() []string {
+	out := make([]string, 0, len(o.Marks))
+	for _, m := range o.Marks {
+		if v := strings.TrimSpace(m.Value); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // ErrNoURL is the comparison's own refusal: the flow has to be walked on the
 // original app, so a folder app needs its live address as well as its root.
 var ErrNoURL = errors.New("lineup: the app has no url to capture; give it one or pass the original's url")
-
-// ErrSuspectNoURL is the same refusal for the other side: a folder on disk is
-// what Tripwire decodes, but the flow cannot be walked on it without an address.
-var ErrSuspectNoURL = errors.New("lineup: a suspect folder needs its running url to capture")
 
 // ErrSameOrigin refuses a comparison of an app with itself: an app cloned onto
 // its own address measures 100% and proves nothing, and a mistyped suspect URL
@@ -181,29 +279,83 @@ var ErrSameOrigin = errors.New("lineup: the suspect has the original's origin; c
 // leaves the queue instead of starting a browser nobody is waiting for.
 var runSlots = make(chan struct{}, 1)
 
-// Run captures the original and the suspect, scores stage 1, decodes Tripwire,
-// optionally asks the vision judge, and stores the report with its screenshots.
+// Run compares the original with the suspect. With a suspect URL it captures
+// both apps and scores the screens; with only a folder, zip, HAR or repo it is
+// decode-only: Tripwire reads the bytes and no screen is compared.
 func Run(ctx context.Context, opts Options) (Report, error) {
 	if opts.Store == nil {
 		return Report{}, errors.New("lineup: no store")
 	}
-	originalURL := strings.TrimSpace(opts.App.URL)
-	if originalURL == "" {
-		originalURL = strings.TrimSpace(opts.OriginalURL)
-	}
-	if originalURL == "" {
-		return Report{}, ErrNoURL
-	}
-	if strings.TrimSpace(opts.Suspect.URL) == "" && strings.TrimSpace(opts.Suspect.Root) == "" {
-		return Report{}, errors.New("lineup: the suspect needs a url or a root")
-	}
-	// Both refusals come before a browser starts: a request that cannot be
-	// captured should not launch one to find out.
-	if strings.TrimSpace(opts.Suspect.URL) == "" {
-		return Report{}, ErrSuspectNoURL
-	}
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
+	}
+	started := time.Now().UTC()
+	if opts.Suspect.URL == "" && opts.Suspect.Root == "" && opts.Suspect.Repo == "" {
+		return Report{}, errors.New("lineup: the suspect needs a url, a root or a repo")
+	}
+
+	// Resolve a folder, zip or repository before anything else: a mistyped root
+	// or a failed clone is the caller's error, and reporting it as "no mark
+	// found" would give bytes nobody read a clean bill of health.
+	root, cleanup, notes, err := resolveSuspect(ctx, opts.Suspect)
+	if err != nil {
+		return Report{}, err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	// Name the exact revision a folder or clone is at, so a report (and a
+	// GitHub notice) can carry the commit even when the caller passed only a
+	// folder.
+	if root != "" && opts.Suspect.Commit == "" {
+		if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
+			opts.Suspect.Commit = gitHEAD(ctx, root)
+		}
+	}
+
+	rep := Report{
+		CaseID:  opts.CaseID,
+		AppID:   opts.App.ID,
+		App:     opts.App.Name,
+		V:       ReportVersion,
+		Suspect: opts.Suspect,
+		Created: opts.Now.UTC().Format(time.RFC3339),
+	}
+	rep.Inputs.StartedAt = started.Format(time.RFC3339)
+	rep.Inputs.OriginalURL = strings.TrimSpace(opts.App.URL)
+	if rep.Inputs.OriginalURL == "" {
+		rep.Inputs.OriginalURL = strings.TrimSpace(opts.OriginalURL)
+	}
+	rep.Coverage.Notes = append(rep.Coverage.Notes, notes...)
+	rep.Searched = searchedOf(opts)
+
+	if strings.TrimSpace(opts.Suspect.URL) == "" {
+		// Decode-only: no address to walk, so the evidence is the bytes.
+		rep.Coverage.Notes = append(rep.Coverage.Notes, "screens not compared (no address)")
+		rep.Steps = []Step{}
+		if strings.TrimSpace(root) != "" {
+			ev, err := decodeSuspect(root, nil, opts.markValues(), opts.ledgerPaths())
+			if err != nil {
+				return Report{}, fmt.Errorf("lineup: suspect: %w", err)
+			}
+			applyMarks(&ev, opts.Marks)
+			rep.Tripwire = ev
+			rep.Tripwire.Ledger = ledgerExcerpt(opts.ledgerPaths(), rep.Tripwire.Sessions, rep.Tripwire.Candidates)
+			rep.Coverage.Skipped = append(rep.Coverage.Skipped, ev.Skipped...)
+		}
+		rep.Inputs.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		finalize(&rep)
+		if err := persist(ctx, opts.Store, &rep, nil); err != nil {
+			return Report{}, err
+		}
+		return rep, nil
+	}
+
+	// URL mode: the original must have an address, and the suspect must not be
+	// the original.
+	originalURL := rep.Inputs.OriginalURL
+	if originalURL == "" {
+		return Report{}, ErrNoURL
 	}
 	origOrigin, err := originOf(originalURL)
 	if err != nil {
@@ -217,14 +369,6 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, ErrSameOrigin
 	}
 
-	// The suspect's folder is decoded before a browser starts: a mistyped root is
-	// the caller's error, and reporting it as "no mark found" would give a folder
-	// nobody read a clean bill of health.
-	folderEv, err := decodeSuspect(opts.Suspect.Root, nil, opts.Canaries, opts.ledgerPaths())
-	if err != nil {
-		return Report{}, fmt.Errorf("lineup: suspect folder: %w", err)
-	}
-
 	// One comparison at a time: it is the heaviest thing the app does, and a
 	// queue is a better answer than two browsers fighting for the same cores.
 	select {
@@ -234,6 +378,12 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		return Report{}, ctx.Err()
 	}
 
+	bin, err := chromiumPath(opts.Chromium)
+	if err != nil {
+		return Report{}, fmt.Errorf("lineup: original: %w", err)
+	}
+	rep.Inputs.Browser = bin
+
 	// The flow is derived from the original: its home page plus each item in its
 	// top navigation. The suspect is walked through exactly the same steps, so a
 	// missing screen is itself a difference.
@@ -241,7 +391,8 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("lineup: original: %w", err)
 	}
-	original, err := runFlow(ctx, origOrigin, flow, opts.Chromium)
+	guard := &guardLog{}
+	original, err := runFlow(ctx, origOrigin, flow, opts.Chromium, guard)
 	if err != nil {
 		return Report{}, fmt.Errorf("lineup: original: %w", err)
 	}
@@ -251,16 +402,9 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if capturedSteps(original, stepOK) == 0 {
 		return Report{}, fmt.Errorf("lineup: original: no step could be captured at %s%s", origOrigin, firstStepError(original))
 	}
-	suspect, err := runFlow(ctx, suspectOrigin, flow, opts.Chromium)
+	suspect, err := runFlow(ctx, suspectOrigin, flow, opts.Chromium, guard)
 	if err != nil {
 		return Report{}, fmt.Errorf("lineup: suspect: %w", err)
-	}
-
-	rep := Report{
-		AppID:   opts.App.ID,
-		App:     opts.App.Name,
-		Suspect: opts.Suspect,
-		Created: opts.Now.UTC().Format(time.RFC3339),
 	}
 
 	shots := map[string][]byte{}
@@ -276,6 +420,11 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 			step.SuspectShot = shotName(i, "suspect")
 			shots[step.SuspectShot] = suspect[i].png
 			b = suspect[i].png
+		}
+		if i < len(suspect) {
+			step.At = suspect[i].at
+			step.HTTPStatus = suspect[i].httpStatus
+			step.BodySHA256 = suspect[i].bodySHA
 		}
 		// The step's status is the worse of the two sides: a failure to look is
 		// not a difference, and a screen the copy lacks is not a match either.
@@ -298,7 +447,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		// refuses to average it in.
 		switch {
 		case a == nil || b == nil:
-			step.PHashDistance = 64
+			step.PHashDistance = maxPHashDistance
 			if step.Status == stepOK {
 				step.Status = stepMissingControl
 			}
@@ -311,9 +460,22 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 				step.Error = err.Error()
 			}
 		}
+		step.Comparable = Comparable(step)
+		if !step.Comparable {
+			rep.Coverage.Skipped = append(rep.Coverage.Skipped, fmt.Sprintf("%s: not comparable (%s)", step.Name, stepReason(step)))
+		}
 		rep.Steps = append(rep.Steps, step)
 	}
-	rep.A11y = a11yJaccard(nodesOf(original), nodesOf(suspect))
+	rep.A11yNamed = jaccard(shingles(nodesOf(original)), shingles(nodesOf(suspect)))
+	rep.A11yStructural = jaccard(shingles(structuralOf(original)), shingles(structuralOf(suspect)))
+	rep.A11y = (rep.A11yNamed + rep.A11yStructural) / 2
+	rep.Coverage.Fetched = fetchedSteps(flow, origOrigin, suspectOrigin)
+	for _, s := range suspect {
+		if s.truncated {
+			rep.Coverage.Truncated = append(rep.Coverage.Truncated, "suspect body at step "+s.name)
+		}
+	}
+	rep.Coverage.BlockedOrigins = guard.blocked()
 
 	// Stage 1, Tripwire: the suspect's folder if it has one, every JSON/HTML
 	// response the browser received, and the page text the flow rendered.
@@ -321,8 +483,19 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	// will not decode is skipped by the decoder rather than failing the run: only
 	// the folder's own read is an error, and that was answered before the browser
 	// started.
-	flowEv, _ := decodeSuspect("", suspect, opts.Canaries, opts.ledgerPaths())
-	rep.Tripwire = mergeEvidence(folderEv, flowEv)
+	flowEv, _ := decodeSuspect("", suspect, opts.markValues(), opts.ledgerPaths())
+	applyMarks(&flowEv, opts.Marks)
+	if strings.TrimSpace(root) != "" {
+		folderEv, err := decodeSuspect(root, nil, opts.markValues(), opts.ledgerPaths())
+		if err != nil {
+			return Report{}, fmt.Errorf("lineup: suspect folder: %w", err)
+		}
+		applyMarks(&folderEv, opts.Marks)
+		rep.Tripwire = mergeEvidence(folderEv, flowEv)
+	} else {
+		rep.Tripwire = flowEv
+	}
+	rep.Coverage.Skipped = append(rep.Coverage.Skipped, rep.Tripwire.Skipped...)
 	rep.Tripwire.Ledger = ledgerExcerpt(opts.ledgerPaths(), rep.Tripwire.Sessions, rep.Tripwire.Candidates)
 
 	if opts.Client != nil {
@@ -336,41 +509,142 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 			rep.Stage2 = &stage2
 		}
 	}
-	rep.Verdict = verdictOf(rep)
-	// The Witness bundle is part of the report, not of the export: the screen
-	// shows it and the pack carries it, and both read what the run recorded.
-	rep.Witness = WitnessFor(ctx, opts.Store, rep.AppID)
-
-	// Persist: the body is stored without its row id (the loader fills it in),
-	// then the screenshots land in the directory named after that id. A failed
-	// write removes the row rather than leaving a report whose images are named
-	// but absent.
-	body, err := json.Marshal(rep)
-	if err != nil {
+	rep.Inputs.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	finalize(&rep)
+	if err := persist(ctx, opts.Store, &rep, shots); err != nil {
 		return Report{}, err
 	}
-	id, err := opts.Store.SaveLineupReport(ctx, store.LineupRecord{
+	return rep, nil
+}
+
+// finalize fills the verdict from everything gathered and mirrors its headline
+// on the report. The Witness bundle is filled by persist, which has the store.
+func finalize(rep *Report) {
+	rep.Verdict = verdictOf(*rep)
+	rep.Strength = rep.Verdict.Strength
+	rep.Why = rep.Verdict.Why
+	rep.Next = rep.Verdict.Next
+}
+
+// persist stores the report and its screenshots, with the Witness ref taken at
+// the moment of the run so a bundle created later cannot enter this report.
+func persist(ctx context.Context, st *store.Store, rep *Report, shots map[string][]byte) error {
+	rep.Witness = WitnessFor(ctx, st, rep.AppID)
+	body, err := json.Marshal(*rep)
+	if err != nil {
+		return err
+	}
+	root := rep.Suspect.Root
+	if root == "" {
+		root = rep.Suspect.Repo
+	}
+	id, err := st.SaveLineupReport(ctx, store.LineupRecord{
 		AppID:       rep.AppID,
+		CaseID:      rep.CaseID,
+		Strength:    string(rep.Verdict.Strength),
 		SuspectURL:  rep.Suspect.URL,
-		SuspectRoot: rep.Suspect.Root,
-		Created:     opts.Now.UTC(),
+		SuspectRoot: root,
+		Created:     time.Now().UTC(),
 		Similarity:  rep.Verdict.Similarity,
 		Hits:        len(rep.Tripwire.Hits),
 		Body:        body,
 	})
 	if err != nil {
-		return Report{}, err
+		return err
 	}
+	rep.ID = id
 	// A write removes the directory first: a reused id must not inherit the
 	// previous report's screenshots, which ReadShots would then pack as this
 	// run's evidence.
 	if err := writeShots(id, shots); err != nil {
-		_ = opts.Store.DeleteLineupReport(context.Background(), id)
+		_ = st.DeleteLineupReport(context.Background(), id)
 		_ = os.RemoveAll(reportDir(id))
-		return Report{}, err
+		return err
 	}
-	rep.ID = id
-	return rep, nil
+	// The case's headline is the newest report's strength, so the desk row and
+	// the case page never disagree with the report they open.
+	if rep.CaseID != 0 {
+		s := string(rep.Verdict.Strength)
+		if _, err := st.UpdateLineupCase(ctx, rep.CaseID, store.LineupCasePatch{Strength: &s}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// verdictOf scores the comparison. Weights: the screenshots carry most of it
+// because they are what a person looking at two apps would compare; the
+// accessibility tree is structure; stage 2 is a model's opinion and weighs the
+// least. With no stage 2 the two stage-1 signals split the weight.
+//
+// Only comparable steps are averaged: a step the flow could not capture is not
+// a difference to measure, and counting it as one would report a hung page as a
+// clean copy. Only a capture that failed — the flow could not look — makes the
+// verdict inconclusive.
+func verdictOf(rep Report) Verdict {
+	comparable := comparableSteps(rep.Steps)
+	sum := 0
+	for _, s := range comparable {
+		sum += s.PHashDistance
+	}
+	var pixel float64
+	havePixel := len(comparable) > 0
+	if havePixel {
+		pixel = 1 - float64(sum)/float64(len(comparable)*pHashScale)
+		if pixel < 0 {
+			pixel = 0
+		}
+	}
+	named, structural := rep.A11yNamed, rep.A11yStructural
+	if named == 0 && structural == 0 {
+		named, structural = rep.A11y, rep.A11y
+	}
+	similarity := (named + structural) / 2
+	if havePixel {
+		similarity = 0.5*pixel + 0.5*((named+structural)/2)
+	}
+	if claims := weighableClaims(rep.Stage2); len(claims) > 0 && havePixel {
+		total := 0.0
+		for _, c := range claims {
+			total += c.Similarity
+		}
+		similarity = 0.4*pixel + 0.3*((named+structural)/2) + 0.3*total/float64(len(claims))
+	}
+	if similarity > 1 {
+		similarity = 1
+	}
+	v := Verdict{
+		Similarity:   similarity,
+		Inconclusive: failedSteps(rep.Steps) > 0,
+		Parts:        Parts{Pixel: pixel, Structure: structural, Named: named},
+	}
+	v.Strength = strengthOf(rep)
+	v.Copied = v.Strength == StrengthProof || v.Strength == StrengthStrong
+	rep.Verdict = v
+	v.Why = whyOf(rep)
+	v.Next = nextOf(rep)
+	if len(v.Why) > 0 {
+		v.Summary = v.Why[0]
+	} else {
+		v.Summary = strengthSentence(rep, v.Strength)
+	}
+	return v
+}
+
+// weighableClaims is the judge's claims that carry copyright weight: a feature
+// the model itself called pure function is not expression, and averaging it in
+// would drag a strong claim down with one nobody could enforce.
+func weighableClaims(s *Stage2) []Claim {
+	if s == nil || s.Error != "" {
+		return nil
+	}
+	out := make([]Claim, 0, len(s.Claims))
+	for _, c := range s.Claims {
+		if c.Protectability != "function" {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // capturedSteps counts the steps a side captured with the given status.
@@ -395,6 +669,20 @@ func firstStepError(shots []stepShot) string {
 	return ""
 }
 
+// stepReason explains why a step was not comparable.
+func stepReason(s Step) string {
+	switch {
+	case s.Status == stepCaptureError:
+		return "capture failed"
+	case s.Status == stepMissingControl:
+		return "a screen exists on one side only"
+	case s.OriginalShot == "" || s.SuspectShot == "":
+		return "no screenshot"
+	default:
+		return "screens do not decode"
+	}
+}
+
 // maxPHashDistance is the distance pHash itself can report, and the value a
 // step carries when there was nothing to compare.
 const maxPHashDistance = 64
@@ -404,184 +692,6 @@ const maxPHashDistance = 64
 // dividing by 64 gave an unrelated pair a baseline of 0.5 and made a copy look
 // half-made. Rescaling to 32 puts "nothing in common" at 0.
 const pHashScale = 32
-
-// verdictOf scores the comparison. Weights: the screenshots carry most of it
-// because they are what a person looking at two apps would compare; the
-// accessibility tree is structure; stage 2 is a model's opinion and weighs the
-// least. With no stage 2 the two stage-1 signals split the weight.
-//
-// Only steps captured on both sides are averaged: a step the flow could not
-// capture is not a difference to measure, and counting it as one would report a
-// hung page as a clean copy. Only a capture that failed — the flow could not
-// look — makes the verdict inconclusive. A screen the suspect simply lacks is a
-// difference, so with no Tripwire hit at all the report says "not copied" no
-// matter how much of the original the suspect leaves out: nothing was found, and
-// a missing screen is not evidence of copying.
-func verdictOf(rep Report) Verdict {
-	var compared, failed int
-	sum := 0
-	for _, s := range rep.Steps {
-		switch s.Status {
-		case "", stepOK:
-			// Only a step measured on both sides counts: the sentinel distance
-			// is what marks a step incomparable, and a stored report from before
-			// the status field carries 64 for exactly the same cases.
-			if s.PHashDistance < maxPHashDistance {
-				compared++
-				sum += s.PHashDistance
-			}
-		case stepMissingControl:
-			continue // the copy has no such screen: a difference, not a measurement
-		default:
-			failed++
-		}
-	}
-	// pixel is the screenshot score over what was actually comparable. With no
-	// comparable step the pixel reading is absent, and the verdict cannot claim
-	// one.
-	var pixel float64
-	havePixel := compared > 0
-	if havePixel {
-		pixel = 1 - float64(sum)/float64(compared*pHashScale)
-		if pixel < 0 {
-			pixel = 0
-		}
-	}
-	// Only a capture failure makes the run inconclusive: the flow could not look
-	// at a screen. A screen the suspect lacks is measured as a difference (see
-	// stepMissingControl above), not as a failure to look.
-	inconclusive := failed > 0
-
-	similarity := rep.A11y
-	if havePixel {
-		similarity = 0.5*pixel + 0.5*rep.A11y
-	}
-	if claims := weighableClaims(rep.Stage2); len(claims) > 0 && havePixel {
-		total := 0.0
-		for _, c := range claims {
-			total += c.Similarity
-		}
-		similarity = 0.4*pixel + 0.3*rep.A11y + 0.3*total/float64(len(claims))
-	}
-	if similarity > 1 {
-		similarity = 1
-	}
-	return Verdict{
-		Similarity: similarity,
-		// A Tripwire hit is proof on its own; a similarity score is only a claim
-		// when the comparison was conclusive.
-		Copied:       len(rep.Tripwire.Hits) > 0 || (!inconclusive && havePixel && similarity >= 0.75),
-		Inconclusive: inconclusive,
-		Summary:      summaryOf(rep, similarity, inconclusive),
-	}
-}
-
-// weighableClaims is the judge's claims that carry copyright weight: a feature
-// the model itself called pure function is not expression, and averaging it in
-// would drag a strong claim down with one nobody could enforce.
-func weighableClaims(s *Stage2) []Claim {
-	if s == nil || s.Error != "" {
-		return nil
-	}
-	out := make([]Claim, 0, len(s.Claims))
-	for _, c := range s.Claims {
-		if c.Protectability != "function" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-// summaryOf names the strongest evidence there is, in the order a lawyer would
-// trust it: a Tripwire mark with a session, then a model's feature claim, then
-// the measurements. An inconclusive run says so before anything else: it did not
-// look long enough to answer, which is a different statement from "not copied".
-func summaryOf(rep Report, similarity float64, inconclusive bool) string {
-	if hit := rep.Tripwire.Hits; len(hit) > 0 {
-		h := hit[0]
-		where := h.Where
-		if where == "" {
-			where = "the suspect"
-		}
-		mark := h.Canary
-		if h.Mark != "" {
-			mark += "-" + h.Mark
-		}
-		msg := fmt.Sprintf("Tripwire mark %s found in %s", mark, where)
-		for _, s := range rep.Tripwire.Sessions {
-			msg += fmt.Sprintf("; served to session %s", s.Session)
-			if s.FirstSeen != "" {
-				msg += " first seen " + s.FirstSeen
-			}
-			break
-		}
-		msg += "."
-		if inconclusive {
-			msg += " The screen comparison itself was inconclusive."
-		}
-		return msg
-	}
-	if inconclusive {
-		return fmt.Sprintf("Inconclusive: %s, so the comparison could not look at every screen and does not say whether the app was copied.",
-			whatFailed(rep.Steps))
-	}
-	if claims := weighableClaims(rep.Stage2); len(claims) > 0 {
-		best := claims[0]
-		for _, c := range claims {
-			if c.Similarity > best.Similarity {
-				best = c
-			}
-		}
-		return fmt.Sprintf("Stage 2: %q is %s and %.0f%% similar — %s.",
-			best.Feature, best.Protectability, best.Similarity*100, oneLine(best.Rationale, 160))
-	}
-	if similarity >= 0.75 {
-		return fmt.Sprintf("Screenshots and accessibility structure match closely (%.0f%%); no Tripwire mark was found in what was captured.", similarity*100)
-	}
-	// A screen the suspect lacks is a difference the run did see. Saying so keeps
-	// "not copied" honest when most of the original has no counterpart, rather
-	// than reading as though every screen was compared and differed.
-	if missing := missingScreens(rep.Steps); missing > 0 {
-		return fmt.Sprintf("No Tripwire mark was found: %d screen(s) exist on one side only, and what was compared differs (%.0f%% similar).", missing, similarity*100)
-	}
-	return fmt.Sprintf("No Tripwire mark was found and the two apps differ (%.0f%% similar).", similarity*100)
-}
-
-// missingScreens counts the steps the suspect had no screen for.
-func missingScreens(steps []Step) int {
-	n := 0
-	for _, s := range steps {
-		if s.Status == stepMissingControl {
-			n++
-		}
-	}
-	return n
-}
-
-// whatFailed says why a comparison measured too little, counting the two kinds
-// of step failure apart: a capture error means the flow could not look, a
-// missing control means the copy has no such screen.
-func whatFailed(steps []Step) string {
-	var failed, missing int
-	for _, s := range steps {
-		switch s.Status {
-		case stepCaptureError:
-			failed++
-		case stepMissingControl:
-			missing++
-		}
-	}
-	switch {
-	case failed > 0 && missing > 0:
-		return fmt.Sprintf("%d step(s) could not be captured and %d screen(s) exist on one side only", failed, missing)
-	case failed > 0:
-		return fmt.Sprintf("%d step(s) could not be captured", failed)
-	case missing > 0:
-		return fmt.Sprintf("%d screen(s) exist on one side only", missing)
-	default:
-		return "too few steps were captured on both sides"
-	}
-}
 
 // WitnessFor names the newest stored bundle for the original app, so the report
 // and its pack can carry the proof that the original existed first. It is
@@ -636,6 +746,15 @@ func ShotPath(id int64, name string) (string, error) {
 	return filepath.Join(reportDir(id), name), nil
 }
 
+// RemoveShots deletes a report's screenshot directory. It is what the DELETE
+// case route calls for each report the store removed.
+func RemoveShots(id int64) error {
+	if id <= 0 {
+		return errors.New("lineup: bad report id")
+	}
+	return os.RemoveAll(reportDir(id))
+}
+
 // ReadShots loads every screenshot of a report, keyed by file name.
 func ReadShots(id int64) (map[string][]byte, error) {
 	dir := reportDir(id)
@@ -684,4 +803,79 @@ func oneLine(s string, n int) string {
 		return strings.TrimSpace(string(r[:n])) + "…"
 	}
 	return s
+}
+
+// Load decodes a stored report body. A body written before ReportVersion is
+// labelled legacy and its strength comes only from its stored hits and
+// sessions: a percentage from an older formula is never rescored into proof.
+func Load(body []byte) (Report, error) {
+	var rep Report
+	if err := json.Unmarshal(body, &rep); err != nil {
+		return Report{}, fmt.Errorf("lineup: report body: %w", err)
+	}
+	if rep.V == 0 {
+		rep.Legacy = true
+		rep.Verdict.Strength = legacyStrength(rep)
+		rep.Verdict.Copied = rep.Verdict.Strength == StrengthProof || rep.Verdict.Strength == StrengthStrong
+		rep.Verdict.Why = legacyWhy(rep)
+		rep.Verdict.Next = nextOf(rep)
+		rep.Verdict.Summary = legacySummary(rep)
+	} else if rep.Verdict.Strength == "" {
+		rep.Verdict = verdictOf(rep)
+	}
+	rep.Strength = rep.Verdict.Strength
+	rep.Why = rep.Verdict.Why
+	rep.Next = rep.Verdict.Next
+	for i := range rep.Steps {
+		rep.Steps[i].Comparable = Comparable(rep.Steps[i])
+	}
+	return rep, nil
+}
+
+// legacyStrength scores an old report from what it stored: hits and sessions
+// only, plus whether anything was comparable at all.
+func legacyStrength(rep Report) Strength {
+	if hasStrongHit(rep) || len(rep.Tripwire.Sessions) > 0 {
+		return StrengthProof
+	}
+	if len(rep.Tripwire.Hits) > 0 || len(rep.Tripwire.Candidates) > 0 {
+		return StrengthSupport
+	}
+	if len(comparableSteps(rep.Steps)) > 0 {
+		return StrengthNotEnough
+	}
+	return StrengthNotLookedFor
+}
+
+// legacyWhy explains a legacy score in the same plain sentences a v2 report
+// uses, without claiming a measurement the old formula did not make.
+func legacyWhy(rep Report) []string {
+	why := []string{legacySummary(rep)}
+	if len(rep.Tripwire.Hits) > 0 {
+		why = append(why, fmt.Sprintf("The stored report holds %d mark hit(s).", len(rep.Tripwire.Hits)))
+	}
+	for _, s := range rep.Tripwire.Sessions {
+		why = append(why, "Stored session "+s.Session+" matched the watermark.")
+		if len(why) >= 4 {
+			break
+		}
+	}
+	return why
+}
+
+// legacySummary is the one-line reading of a legacy report.
+func legacySummary(rep Report) string {
+	switch rep.Verdict.Strength {
+	case StrengthProof:
+		if h := firstStrongHit(rep); h != nil {
+			return fmt.Sprintf("Found %s in the stored copy.", markLabel(*h))
+		}
+		return "A stored Perimeter session matches the copy."
+	case StrengthSupport:
+		return "The stored report holds marks or a suggested session; that supports, it does not prove."
+	case StrengthNotLookedFor:
+		return "Older report: nothing was checked (no marks searched and no comparable screen)."
+	default:
+		return "Older report: it looked and found nothing that points to copying."
+	}
 }

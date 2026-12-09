@@ -158,7 +158,7 @@ func TestLineupRunAndRead(t *testing.T) {
 		t.Errorf("export content type = %q", ct)
 	}
 	names := zipNames(t, body)
-	for _, want := range []string{"report.html", "report.json", "tripwire-hits.json", "notice-dmca.md", "notice-appstore-5.2.md"} {
+	for _, want := range []string{"report.html", "report.json", "marks.json", "limitations.md", "VERIFY.txt"} {
 		if !names[want] {
 			t.Errorf("pack has no %s (has %v)", want, names)
 		}
@@ -224,12 +224,24 @@ func TestLineupRunValidation(t *testing.T) {
 		t.Fatalf("originalUrl did not stand in for the app's url: %s", body)
 	}
 
-	// A suspect folder with no address has nothing to walk the flow on.
+	// A suspect folder with no address is compared decode-only: Tripwire reads
+	// the bytes and no screen is pretended to have been compared.
+	t.Setenv("SENTINEL_DATA_DIR", t.TempDir())
 	res, body = call(t, srv, http.MethodPost, "/api/lineup/run", map[string]any{
 		"appId": app.ID, "originalUrl": "http://127.0.0.1:1", "suspect": map[string]string{"root": t.TempDir()},
 	})
-	if res.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "running url") {
-		t.Fatalf("suspect folder without url = %d: %s", res.StatusCode, body)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("decode-only suspect folder = %d: %s", res.StatusCode, body)
+	}
+	var decoded lineup.Report
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Steps) != 0 {
+		t.Errorf("decode-only run captured %d steps", len(decoded.Steps))
+	}
+	if decoded.Verdict.Strength != lineup.StrengthNotLookedFor {
+		t.Errorf("strength = %q, want not_looked_for for an empty folder with no marks", decoded.Verdict.Strength)
 	}
 }
 

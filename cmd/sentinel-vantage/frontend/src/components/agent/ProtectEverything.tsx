@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, CoreError, type PendingItem, type PendingSection } from '../../lib/api'
 import { AgentLaunch } from './AgentLaunch'
 
-/** The launcher's order, and the plain names of the sections. */
+/**
+ * The launcher's order, and the plain names of the sections. Lineup cases are
+ * deliberately absent: a case is worked one session at a time from its own
+ * screen, and the launch route refuses more than one item.
+ */
 const SECTIONS: { key: PendingSection; label: string }[] = [
   { key: 'perimeter', label: 'Perimeter' },
   { key: 'dragnet', label: 'Dragnet' },
@@ -39,9 +43,13 @@ export function ProtectEverything({
     setProblem(null)
     try {
       const res = await api.agentPending(appId)
-      setPending(res.items)
+      // A core built before Lineup left this list may still list its cases.
+      // They are not part of Protect everything: one case per session, launched
+      // from the case view.
+      const items = res.items.filter((i) => i.section !== 'lineup')
+      setPending(items)
       setMissing(false)
-      setChecked(new Set(res.items.map((i) => i.id)))
+      setChecked(new Set(items.map((i) => i.id)))
     } catch (e) {
       if (e instanceof CoreError && e.status === 404) {
         setMissing(true)

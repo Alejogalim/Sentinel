@@ -13,6 +13,11 @@ import (
 // manifestName is the one file a reader must be able to find without guessing.
 const manifestName = "pack.json"
 
+// signedName is the exact byte sequence the signature covers: the manifest with
+// its signer and digest cleared. It ships inside the pack so a reader can hash
+// one file instead of re-deriving a canonical JSON form in another language.
+const signedName = "signed.json"
+
 // zipTime is the entry timestamp for every file in the pack. A fixed time makes
 // the archive reproducible: the same manifest and bytes produce the same zip,
 // so a reader can hash the file and compare it with a copy.
@@ -43,6 +48,15 @@ func zipBytes(m Manifest, files map[string][]byte) ([]byte, error) {
 	}
 	if err := write(manifestName, append(body, '\n')); err != nil {
 		return nil, fmt.Errorf("evidence: write manifest: %w", err)
+	}
+	// The unsigned form is what the digest covers; shipping it verbatim is what
+	// lets `sha256sum signed.json` reproduce the digest without Sentinel.
+	unsigned, err := manifestBytes(m)
+	if err != nil {
+		return nil, err
+	}
+	if err := write(signedName, unsigned); err != nil {
+		return nil, fmt.Errorf("evidence: write signed manifest: %w", err)
 	}
 	for _, name := range names {
 		if err := write(name, files[name]); err != nil {

@@ -14,7 +14,7 @@ import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { cn } from '../lib/utils'
-import { prefillLineupSuspect } from './Lineup'
+import { prefillLineup } from '../components/lineup/prefill'
 
 type Problem = { message: string; hint: string; unavailable: boolean }
 
@@ -159,9 +159,9 @@ function HitRow({
             variant="secondary"
             onClick={() => onOpen(hit)}
             disabled={opening}
-            aria-label={`Open ${hit.title || hit.url} in Lineup`}
+            aria-label={`Compare ${hit.title || hit.url} in Lineup`}
           >
-            {opening ? 'Cloning…' : 'Open in Lineup'}
+            {opening ? 'Preparing…' : 'Compare in Lineup'}
           </Button>
         </div>
       </div>
@@ -486,7 +486,14 @@ export function Nightscope({
     setAnnouncement(`Preparing ${hit.title || hit.url} for Lineup.`)
     try {
       const res = await api.nightscopeOpenInLineup(hit.id)
-      prefillLineupSuspect({ appId: hit.appId, ...res.suspect })
+      // The core filed a case for this hit; Lineup opens it and compares the
+      // copy there, so the progress and any failure show in one place.
+      prefillLineup({
+        appId: hit.appId,
+        caseId: res.caseId,
+        suspect: res.suspect,
+        autoRun: res.caseId !== undefined,
+      })
       onOpenLineup()
     } catch (e) {
       // A failure here is the clone, not Nucleus: the hit came from the store,

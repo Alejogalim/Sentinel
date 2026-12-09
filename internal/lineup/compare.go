@@ -49,15 +49,47 @@ func hashOf(png []byte) (*goimagehash.ImageHash, error) {
 // the order of a page's structure counts.
 //
 // It is the mean of two readings of the same sequence: with names, and with
-// names blanked. A catalog table is mostly cells whose text is the data, and
-// two apps holding different stock share almost none of it — the named shingles
-// then measure how much inventory they have in common, not the layout. The
-// structural reading is the same shingle family with that data masked out; the
-// pair keeps both signals without one drowning the other.
+// data cells and body text masked. A catalog table is mostly cells whose text
+// is the data, and two apps holding different stock share almost none of it —
+// the named shingles then measure how much inventory they have in common, not
+// the layout. The structural reading masks that data and keeps the labels that
+// carry layout identity; the pair keeps both signals without one drowning the
+// other.
 func a11yJaccard(original, suspect []a11yNode) float64 {
-	named, structural := jaccard(shingles(original), shingles(suspect)),
-		jaccard(shingles(unnamed(original)), shingles(unnamed(suspect)))
+	named, structural := a11yParts(original, suspect)
 	return (named + structural) / 2
+}
+
+// a11yParts returns the named and the structural readings separately, which is
+// what the report stores and the strength uses.
+func a11yParts(original, suspect []a11yNode) (named, structural float64) {
+	return jaccard(shingles(original), shingles(suspect)),
+		jaccard(shingles(structuralNodes(original)), shingles(structuralNodes(suspect)))
+}
+
+// dataRoles are the accessibility roles whose name is the app's data or body
+// copy, not its structure: a table cell's text is its stock, a paragraph's text
+// is its content. Masking them lets the structural reading compare two apps
+// that hold different inventory.
+var dataRoles = map[string]bool{
+	"cell": true, "gridcell": true, "columnheader": true, "rowheader": true,
+	"textbox": true, "searchbox": true, "paragraph": true, "text": true,
+	"statictext": true, "option": true, "listitem": true, "code": true,
+	"term": true, "definition": true,
+}
+
+// structuralNodes masks the data roles' names and keeps the structural labels
+// (headings, buttons, navigation, table names), so the structural reading is
+// about the layout a person sees rather than the rows they read.
+func structuralNodes(nodes []a11yNode) []a11yNode {
+	out := make([]a11yNode, len(nodes))
+	for i, n := range nodes {
+		out[i] = n
+		if dataRoles[strings.ToLower(n.Role)] {
+			out[i].Name = ""
+		}
+	}
+	return out
 }
 
 // unnamed blanks every name, leaving one (role, depth) per node.
@@ -122,6 +154,15 @@ func nodesOf(shots []stepShot) []a11yNode {
 	return out
 }
 
+// structuralOf is nodesOf with the data cells and body text masked.
+func structuralOf(shots []stepShot) []a11yNode {
+	var out []a11yNode
+	for _, s := range shots {
+		out = append(out, structuralNodes(s.nodes)...)
+	}
+	return out
+}
+
 // decodeSuspect runs Tripwire over everything the suspect offered: its folder
 // when it has one, every JSON/HTML body the browser received, and the text each
 // page rendered. The three are concatenated per source so a hit keeps the
@@ -130,11 +171,14 @@ func decodeSuspect(root string, shots []stepShot, canaries, ledgers []string) (T
 	var hits []tripwire.Hit
 	var sessionsList, candidateList []tripwire.SessionMatch
 	var skipFiles []string
+	scannedFiles, scannedBytes := 0, int64(0)
 	merge := func(d tripwire.Decoded) {
 		hits = append(hits, d.Hits...)
 		sessionsList = mergeMatches(sessionsList, d.Sessions)
 		candidateList = mergeMatches(candidateList, d.Candidates)
 		skipFiles = append(skipFiles, d.Skipped...)
+		scannedFiles += d.ScannedFiles
+		scannedBytes += d.ScannedBytes
 	}
 
 	// The folder is decoded first and its error is returned: a mistyped root or
@@ -167,10 +211,12 @@ func decodeSuspect(root string, shots []stepShot, canaries, ledgers []string) (T
 	// One hit per (canary, mark, where): a page and its JSON body both carrying a
 	// SKU would otherwise read as two copies of it.
 	return TripwireEvidence{
-		Hits:       dedupeHits(hits),
-		Sessions:   sortMatches(sessionsList),
-		Candidates: sortMatches(candidateList),
-		Skipped:    uniqueSorted(skipFiles),
+		Hits:         dedupeHits(hits),
+		Sessions:     sortMatches(sessionsList),
+		Candidates:   sortMatches(candidateList),
+		Skipped:      uniqueSorted(skipFiles),
+		ScannedFiles: scannedFiles,
+		ScannedBytes: scannedBytes,
 	}, folderErr
 }
 
@@ -178,10 +224,12 @@ func decodeSuspect(root string, shots []stepShot, canaries, ledgers []string) (T
 // its captured flow.
 func mergeEvidence(a, b TripwireEvidence) TripwireEvidence {
 	return TripwireEvidence{
-		Hits:       dedupeHits(append(append([]tripwire.Hit{}, a.Hits...), b.Hits...)),
-		Sessions:   sortMatches(mergeMatches(a.Sessions, b.Sessions)),
-		Candidates: sortMatches(mergeMatches(a.Candidates, b.Candidates)),
-		Skipped:    uniqueSorted(append(append([]string{}, a.Skipped...), b.Skipped...)),
+		Hits:         dedupeHits(append(append([]tripwire.Hit{}, a.Hits...), b.Hits...)),
+		Sessions:     sortMatches(mergeMatches(a.Sessions, b.Sessions)),
+		Candidates:   sortMatches(mergeMatches(a.Candidates, b.Candidates)),
+		Skipped:      uniqueSorted(append(append([]string{}, a.Skipped...), b.Skipped...)),
+		ScannedFiles: a.ScannedFiles + b.ScannedFiles,
+		ScannedBytes: a.ScannedBytes + b.ScannedBytes,
 	}
 }
 

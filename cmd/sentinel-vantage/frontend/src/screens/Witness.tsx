@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView } from '../lib/api'
+import {
+  api,
+  CoreError,
+  type LineupSummary,
+  type VerifyResult,
+  type WitnessBundle,
+  type WitnessView,
+} from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
@@ -84,6 +91,8 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
   const [results, setResults] = useState<Record<number, VerifyResult>>({})
   const [verifyErrors, setVerifyErrors] = useState<Record<number, Problem>>({})
   const [detailFor, setDetailFor] = useState<WitnessView | null>(null)
+  /** How many Lineup cases cite each snapshot as proof. */
+  const [witnessUse, setWitnessUse] = useState<Record<number, number>>({})
   /** The button that opened the bundle dialog, so focus returns there on close. */
   const bundleTrigger = useRef<HTMLButtonElement | null>(null)
   /** One sentence per action for screen readers; the visible panels say the rest. */
@@ -146,6 +155,39 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
     if (selected === null || status !== 'online') return
     void loadList(selected)
   }, [selected, status, loadList])
+
+  // Which snapshots Lineup used, counted by distinct case. A core without the
+  // route answers 404 and the line simply does not appear.
+  useEffect(() => {
+    if (selected === null || status !== 'online') {
+      setWitnessUse({})
+      return
+    }
+    let alive = true
+    api
+      .lineupReports(selected)
+      .then((rows: LineupSummary[]) => {
+        if (!alive) return
+        const cases: Record<number, Set<number>> = {}
+        for (const row of rows) {
+          if (!row.witnessId) continue
+          // "Used as proof" only counts comparisons that reached proof or strong;
+          // a pinned snapshot behind a weaker report proves nothing on its own.
+          if (row.strength !== 'proof' && row.strength !== 'strong') continue
+          if (!cases[row.witnessId]) cases[row.witnessId] = new Set()
+          cases[row.witnessId].add(row.caseId ? row.caseId : row.id)
+        }
+        const counts: Record<number, number> = {}
+        for (const [id, set] of Object.entries(cases)) counts[Number(id)] = set.size
+        setWitnessUse(counts)
+      })
+      .catch(() => {
+        if (alive) setWitnessUse({})
+      })
+    return () => {
+      alive = false
+    }
+  }, [selected, status])
 
   async function takeSnapshot() {
     if (selected === null || snapshotting) return
@@ -399,6 +441,13 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
                         <span className="text-[11px] text-ash">No digest recorded in this entry.</span>
                       )}
                     </div>
+
+                    {witnessUse[b.id] > 0 && (
+                      <p className="mt-2 text-[11px] text-ash">
+                        Used as proof in {witnessUse[b.id]} Lineup{' '}
+                        {witnessUse[b.id] === 1 ? 'case' : 'cases'}.
+                      </p>
+                    )}
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                       <p

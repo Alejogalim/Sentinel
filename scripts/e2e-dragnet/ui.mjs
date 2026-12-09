@@ -1,7 +1,8 @@
 // UI pass: drives the real sentinel-vantage core (served SPA) with headless Chromium.
 // Covers Apps (add, scan, tiles, review, remove) and Dragnet (scan, filter, rows,
 // dismiss/restore, fix-all, agent hand-off, per-finding agent dialog, URL-only apps).
-import { mkdirSync, existsSync, readFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { ctx, api, check, eq, section, done } from './lib.mjs'
 
@@ -177,6 +178,7 @@ page.on('console', (m) => {
   if (url && /Failed to load resource/.test(text)) {
     if (status === 404 && NOT_FOUND_OK.has(url.pathname)) return
     if (status === 404 && url.pathname === CHECK_ROUTE) return
+    if (status === 402 && url.pathname.startsWith('/api/lineup/')) return
     if (url.pathname === '/api/apps' && allowRejections.statuses.has(status)) return
   }
   consoleErrors.push(text)
@@ -189,6 +191,11 @@ page.on('response', (r) => {
   if (status === 404 && method === 'GET' && NOT_FOUND_OK.has(u.pathname)) return
   if (status === 404 && method === 'POST' && u.pathname === CHECK_ROUTE) {
     expectedRejections.push(`${status} ${method} ${u.pathname} (no check route in this core)`)
+    return
+  }
+  // The suite runs on a free plan: Lineup's gate answers 402, which step 16 asserts reads as an unlock.
+  if (status === 402 && u.pathname.startsWith('/api/lineup/')) {
+    expectedRejections.push(`${status} ${method} ${u.pathname} (free plan)`)
     return
   }
   if (allowRejections.on && method === 'POST' && u.pathname === '/api/apps' && status < 500) {
@@ -996,8 +1003,105 @@ await step('15. Settings alerts and the fourth protection card', async () => {
   check('the card states this app has no server', await seeText(/no server|This app has no server URL/))
 })
 
-// ---------------------------------------------------------------- 16. Final: errors and requests
-section('16. Final: page errors, console errors, failed or error requests')
+
+// ---------------------------------------------------------------- 16. Lineup: compare a copy, proof, the notice gate
+await step('16. Lineup: form, decode-only case, proof, draft notice, licence gate', async () => {
+  // One app for the whole shell: pick Tradequote, then open Lineup.
+  await pickApp('Tradequote')
+  await goScreen('Lineup')
+  check(
+    'the product sentence says what Lineup does',
+    await seeText(/Found a copy\? Lineup gathers the proof/)
+  )
+  const suspectField = page.getByLabel('Where is their copy?')
+  check('the form names the suspect field', await visible(suspectField))
+  check(
+    'the marks line says what will be searched',
+    await seeText(/Looking for \d+ marks?|No marks to search yet/)
+  )
+  check(
+    'the AI judge is offered with its disclosure',
+    await seeText(/Also ask the AI judge/)
+  )
+  check('the desk lists cases separately from the form', await seeText(/Cases/))
+
+  // A decode-only comparison: a copy of the fixture with one of the app's own
+  // record marks planted in it. The core decides the strength; the screen only
+  // shows it.
+  const suspect = join(ART, 'lineup-suspect')
+  cpSync(ctx.fixtures.tradequote, suspect, { recursive: true })
+  const gen = await api('POST', '/api/tripwire/generate', { appId: ids.Tradequote })
+  const cans = gen.json?.canaries ?? []
+  const strong =
+    cans.find((c) => c.kind === 'record') ??
+    cans.find((c) => c.kind === 'data-row-id') ??
+    cans.find((c) => typeof c.value === 'string' && c.value.length >= 8)
+  check('the app has a mark to plant', !!strong, gen.text.slice(0, 120))
+  if (strong) {
+    writeFileSync(
+      join(suspect, 'lineup-marker.ts'),
+      `// planted by the suite, never shipped\n${strong.body || `export const copyId = ${JSON.stringify(strong.value)}`}\n`,
+    )
+  }
+
+  const licence = (await api('GET', '/api/license')).json ?? {}
+  const unlocked = licence.active === true && Array.isArray(licence.unlocked) && licence.unlocked.includes('lineup')
+
+  await suspectField.fill(suspect)
+  check(
+    'the form says a folder was understood',
+    await seeText(/Folder — read on disk/)
+  )
+
+  if (!unlocked) {
+    // The suite runs a free plan: the gate must read as an unlock, never a retry.
+    check('a free plan shows the licence strip', await seeText(/Lineup is part of Overclock/))
+    check('the strip offers a plan, not a retry', await visible(page.getByRole('button', { name: 'See plans', exact: true })))
+    await page.getByRole('button', { name: 'Compare', exact: true }).click()
+    check(
+      'Compare answers the gate in plain words',
+      await seeText(/needs an Overclock licence/, 20000)
+    )
+    check('the gate is not a generic failure hint', !(await seeText(/core log on :7710/, 1500)))
+    return
+  }
+
+  await page.getByRole('button', { name: 'Compare', exact: true }).click()
+  const proved = await until(() => visible(page.getByText('Proof', { exact: true })), 120000, 500)
+  check('the planted mark makes the case Proof', !!proved)
+  if (!proved) return
+  check('the case names the suspect folder', await seeText(/lineup-suspect/))
+  check('marks are listed with their count', await seeText(/Marks found · \d+/))
+  check('the timeline leads with the snapshot', await seeText(/Proof timeline/))
+  check(
+    'decode-only says screens were not compared',
+    await seeText(/Screens were not compared/)
+  )
+  check('the case offers its status control', await seeText(/Status/))
+
+  // The draft is built from the notice profile; with none, the dialog says so.
+  const draftButton = page.getByRole('button', { name: 'Draft notice', exact: true })
+  check('a Proof case offers Draft notice', !!(await until(() => visible(draftButton), 10000)))
+  await draftButton.click()
+  const dialog = page.getByRole('dialog')
+  check('the draft opens in a dialog', !!(await until(() => visible(dialog), 15000)))
+  check(
+    'the dialog names the missing profile details',
+    await seeText(/missing details only you can give/)
+  )
+  check('the dialog links to Settings', await seeText(/Settings → Notice details/))
+  check('the dialog says Sentinel does not send it', await seeText(/Sentinel does not send it/))
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+
+  // The profile lives in Settings.
+  await goScreen('General')
+  check('Settings has a Notice details section', await seeText(/Notice details/))
+  check('the profile asks for a name and an email', (await visible(page.getByLabel('Your name', { exact: true }))) && (await visible(page.getByLabel('Email', { exact: true }))))
+  await shot('16-lineup')
+})
+
+// ---------------------------------------------------------------- 17. Final: errors and requests
+section('17. Final: page errors, console errors, failed or error requests')
 check('no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 check('no console errors (whitelisted 404s and expected rejections excluded)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
 check('no failed or 4xx/5xx requests (whitelisted ones excluded)', badRequests.length === 0, badRequests.slice(0, 5).join(' | '))

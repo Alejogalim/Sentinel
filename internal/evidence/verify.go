@@ -48,8 +48,8 @@ func Verify(zipBytesIn []byte) (VerifyResult, error) {
 		Sessions: len(m.Sessions),
 		Items:    true,
 	}
-	if m.V != V {
-		res.Problems = append(res.Problems, fmt.Sprintf("pack version %d is not readable by this build (wants %d)", m.V, V))
+	if m.V != V && m.V != VBundle {
+		res.Problems = append(res.Problems, fmt.Sprintf("pack version %d is not readable by this build (understands %d and %d)", m.V, V, VBundle))
 		res.Items, res.Chain, res.Sig = false, false, false
 		return res, nil
 	}
@@ -71,10 +71,24 @@ func Verify(zipBytesIn []byte) (VerifyResult, error) {
 		}
 	}
 	for name := range files {
+		if name == signedName {
+			// The signed manifest is the digest's input, so it cannot list
+			// itself; its hash is checked below against the digest.
+			continue
+		}
 		if _, ok := listed[name]; !ok {
 			res.Items = false
 			res.Problems = append(res.Problems, fmt.Sprintf("%s is in the pack but not listed in the manifest", name))
 		}
+	}
+	if body, ok := files[signedName]; ok {
+		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != m.Digest {
+			res.Items = false
+			res.Problems = append(res.Problems, signedName+" does not hash to the manifest digest")
+		}
+	} else if m.V == VBundle {
+		res.Items = false
+		res.Problems = append(res.Problems, signedName+" is missing from the pack")
 	}
 
 	// 2. The digest must cover the manifest exactly as it stands.
@@ -115,15 +129,26 @@ func Verify(zipBytesIn []byte) (VerifyResult, error) {
 // manifestDigest recomputes the digest the signer signed: the manifest with its
 // signer and digest fields cleared, in the same canonical form Build used.
 func manifestDigest(m Manifest) (string, error) {
+	body, err := manifestBytes(m)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// manifestBytes is the exact byte sequence the signature covers: the manifest
+// as JSON with its signer and digest cleared. One function for signing and for
+// verifying, so VERIFY.txt can describe it and a reader can reproduce it.
+func manifestBytes(m Manifest) ([]byte, error) {
 	unsigned := m
 	unsigned.Signer = Signer{}
 	unsigned.Digest = ""
 	body, err := json.Marshal(unsigned)
 	if err != nil {
-		return "", fmt.Errorf("evidence: marshal manifest: %w", err)
+		return nil, fmt.Errorf("evidence: marshal manifest: %w", err)
 	}
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:]), nil
+	return body, nil
 }
 
 // parsePublicKey accepts the PEM the witness key writes.

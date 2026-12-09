@@ -101,17 +101,30 @@ func runLineupCLI(args []string) int {
 		return 1
 	}
 
-	cans, err := tripwire.ListForDecode(ctx, st, app.ID)
+	marks, _, err := lineup.FamilyMarks(ctx, st, app.ID)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "lineup: warning: cannot read the canary set:", err)
+		fmt.Fprintln(os.Stderr, "lineup: warning: cannot read the app family's marks:", err)
+	}
+
+	// A CLI comparison is a case like any other: the desk shows it, the agent can
+	// work it, and the pack can carry its notices. The same suspect found twice is
+	// the same case.
+	cs, _, err := ensureLineupCase(ctx, st, store.LineupCase{
+		AppID: app.ID, Title: "Copy of " + app.Name + ": " + lineupSuspect{URL: susURL, Root: susRoot}.label(),
+		SuspectURL: susURL, SuspectRoot: susRoot, Source: lineupSourceManual, Status: lineupStatusOpen,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "lineup:", err)
+		return 1
 	}
 
 	opts := lineup.Options{
 		App:         app,
+		CaseID:      cs.ID,
 		Suspect:     lineup.Suspect{URL: susURL, Root: susRoot},
 		OriginalURL: origURL,
 		Store:       st,
-		Canaries:    tripwire.Values(cans),
+		Marks:       marks,
 		Ledger:      tripwire.LedgerPath(),
 		Ledgers:     tripwire.LedgerPaths(),
 	}
@@ -144,6 +157,11 @@ func runLineupCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, "lineup:", err)
 		return 1
 	}
+	if strength := string(rep.Verdict.Strength); strength != "" {
+		if _, err := st.UpdateLineupCase(ctx, cs.ID, store.LineupCasePatch{Strength: &strength}); err != nil {
+			fmt.Fprintln(os.Stderr, "lineup: warning: the case strength was not stored:", err)
+		}
+	}
 
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -153,7 +171,7 @@ func runLineupCLI(args []string) int {
 	}
 
 	if export != "" {
-		pack, err := lineup.EvidencePack(ctx, rep, st)
+		pack, err := lineup.Export(rep, lineup.ExportOptions{Store: st})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "lineup: export:", err)
 			return 1

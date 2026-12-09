@@ -506,3 +506,8 @@ func kindLabel(kind string) string {
 	}
 	return kind
 }
+
+// KindOf infers a mark's kind from its value shape. Callers that store a kind
+// use their own; this is the fallback for a bare value (a pasted canary, an old
+// set) so a hit still reads with a kind.
+func KindOf(value string) string { return kindOf(value) }

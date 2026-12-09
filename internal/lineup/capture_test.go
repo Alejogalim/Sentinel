@@ -177,7 +177,7 @@ func TestCaptureFlowAndCompare(t *testing.T) {
 		t.Errorf("first click step = %q, want the nav label Materials", flow[1].Click)
 	}
 
-	shots, err := runFlow(context.Background(), original.URL, flow, bin)
+	shots, err := runFlow(context.Background(), original.URL, flow, bin, nil)
 	if err != nil {
 		t.Fatalf("runFlow: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestCaptureFlowAndCompare(t *testing.T) {
 	}
 
 	// The same app twice compares as the same app.
-	same, err := runFlow(context.Background(), suspect.URL, flow, bin)
+	same, err := runFlow(context.Background(), suspect.URL, flow, bin, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,11 +250,11 @@ func TestRunStoresReportAndShots(t *testing.T) {
 	}
 
 	rep, err := Run(ctx, Options{
-		App:      app,
-		Suspect:  Suspect{URL: suspect.URL},
-		Store:    st,
-		Canaries: []string{"BM-7741-Q"},
-		Ledger:   TripwireFixture(t),
+		App:     app,
+		Suspect: Suspect{URL: suspect.URL},
+		Store:   st,
+		Marks:   []Mark{{Value: "BM-7741-Q", Kind: "sku"}},
+		Ledger:  TripwireFixture(t),
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -360,7 +360,7 @@ func TestFlowStaysOnItsOrigin(t *testing.T) {
 	}))
 	defer original.Close()
 
-	shots, err := runFlow(context.Background(), original.URL, []FlowStep{{Name: "Home"}}, bin)
+	shots, err := runFlow(context.Background(), original.URL, []FlowStep{{Name: "Home"}}, bin, nil)
 	if err != nil {
 		t.Fatalf("runFlow: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestFlowDismissesDialogs(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	shots, err := runFlow(context.Background(), srv.URL, []FlowStep{{Name: "Home"}, {Name: "Materials", Click: "Materials"}}, bin)
+	shots, err := runFlow(context.Background(), srv.URL, []FlowStep{{Name: "Home"}, {Name: "Materials", Click: "Materials"}}, bin, nil)
 	if err != nil {
 		t.Fatalf("runFlow: %v", err)
 	}
@@ -442,7 +442,7 @@ func TestClickStepMissingControlIsAFinding(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	shots, err := runFlow(context.Background(), srv.URL, []FlowStep{{Name: "Home"}, {Name: "Materials", Click: "Materials"}}, bin)
+	shots, err := runFlow(context.Background(), srv.URL, []FlowStep{{Name: "Home"}, {Name: "Materials", Click: "Materials"}}, bin, nil)
 	if err != nil {
 		t.Fatalf("runFlow: %v", err)
 	}

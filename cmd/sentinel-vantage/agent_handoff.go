@@ -24,7 +24,8 @@ import (
 
 // launchSections is the order every launcher answer and the pending list use:
 // Perimeter first (everything else is safer behind it), then the sections that
-// change code, then the build.
+// change code, then the build. Lineup cases are not in it: a case has its own
+// folder and tools and launches from the case view on its own.
 var launchSections = []string{"perimeter", "dragnet", "carbon", "tripwire", "maze", "build"}
 
 // registerAgentRoutes serves Fix with agent: which coding agents and terminals
@@ -63,6 +64,16 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store, bridge *perimeterB
 		}
 		if !handoff.ValidModel(body.Model) {
 			writeError(w, http.StatusBadRequest, errors.New("invalid model name"))
+			return
+		}
+		// A Lineup case has its own folder and its own read-only tools, so it is
+		// launched on its own rather than stapled to another section's session.
+		// It needs no app folder: the case folder is where the agent works.
+		if caseID, ok, err := lineupCaseItem(items); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		} else if ok {
+			launchLineupCase(w, r, st, caseID, body.Agent, body.Model, body.DryRun)
 			return
 		}
 		app, err := st.GetApp(r.Context(), body.AppID)
@@ -189,6 +200,8 @@ func launchSectionOf(id string) (string, bool) {
 		return "dragnet", true
 	case strings.HasPrefix(id, "C-"):
 		return "carbon", true
+	case strings.HasPrefix(id, "L-"):
+		return "lineup", true
 	case id == protect.ItemCanaries:
 		return "tripwire", true
 	case id == protect.ItemHonest, id == protect.ItemTrap:
@@ -575,6 +588,9 @@ func pendingItems(ctx context.Context, st *store.Store, bridge *perimeterBridge,
 			return nil, err
 		}
 	}
+
+	// Lineup cases are not part of "Protect everything": a case needs its own
+	// folder and its own tools, so it launches from the case view only.
 	return out, nil
 }
 

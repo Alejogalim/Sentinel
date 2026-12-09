@@ -207,8 +207,19 @@ export type AgentsResponse = {
   agents: AgentInfo[]
 }
 
-/** The sections that change the user's code, in the order the launcher uses. */
-export type PendingSection = 'perimeter' | 'dragnet' | 'carbon' | 'tripwire' | 'maze' | 'build'
+/**
+ * The sections the launcher works through, in the order it lists them.
+ * `lineup` is kept only because a core built before it left the hand-off can
+ * still answer it; the launcher filters those items out.
+ */
+export type PendingSection =
+  | 'perimeter'
+  | 'dragnet'
+  | 'carbon'
+  | 'tripwire'
+  | 'maze'
+  | 'build'
+  | 'lineup'
 
 /** One thing still to do for an app, from GET /api/agent/pending. */
 export type PendingItem = {
@@ -755,10 +766,24 @@ export type TripwireApply = {
 }
 
 /**
- * The suspect side of a comparison: a live URL or a local folder. The core
- * records whichever one was given.
+ * The suspect side of a comparison: a live URL, a local folder, or a public
+ * repository (cloned shallow into a temp dir). The core records whichever one
+ * was given; no address means decode-only, with no screens compared.
  */
-export type LineupSuspect = { url?: string; root?: string }
+export type LineupSuspect = {
+  url?: string
+  root?: string
+  repo?: string
+  commit?: string
+  path?: string
+}
+
+/**
+ * How strongly the evidence points at copying. This replaces the old
+ * `verdict.copied` headline: proof is a strong mark or an asserted session,
+ * strong is repeated likeness, and below that the screen never says "copied".
+ */
+export type LineupStrength = 'proof' | 'strong' | 'support' | 'not_enough' | 'not_looked_for'
 
 /** One recorded step, captured on both apps and compared by pHash. */
 export type LineupStep = {
@@ -776,19 +801,84 @@ export type LineupStep = {
   status?: 'ok' | 'missing_control' | 'capture_error' | ''
   /** Why the capture failed, when it did. */
   error?: string
+  /** When the suspect was captured for this step. */
+  at?: string
+  /** The suspect's answer for this step, when it was a live page. */
+  httpStatus?: number
+  /** SHA-256 of the suspect's body bytes, when there were any. */
+  bodySHA256?: string
+  /** Both screenshots exist and the distance is real: the core's one rule. */
+  comparable?: boolean
+}
+
+/** The Perimeter client behind a matched session, when the ledger line names one. */
+export type LineupSessionClient = {
+  id: string
+  ipHash?: string
+  uaLabel?: string
+  firstSeen?: string
+  records?: number
 }
 
 /** A session the ledger tied to a Tripwire hit, with when it was first seen. */
-export type LineupSession = TripwireSession & { firstSeen?: string }
+export type LineupSession = TripwireSession & {
+  firstSeen?: string
+  client?: LineupSessionClient
+}
+
+/** One mark hit: where it was found, whether it is strong, and the bytes around it. */
+export type LineupMarkHit = TripwireHit & {
+  /** The session the mark was served to, when the ledger says. */
+  session?: string
+  firstSeen?: string
+  /** The mark's kind in Tripwire (record, served id, data-row-id, canary…). */
+  kind?: string
+  /** A weak hit alone never lifts the strength above `support`. */
+  strong?: boolean
+  /** Up to 200 characters around the match. */
+  excerpt?: string
+  /** SHA-256 of the file or body the mark was found in. */
+  sha256?: string
+}
 
 /** What Tripwire decoded from the suspect's pages, responses and files. */
 export type LineupTripwire = {
-  hits: TripwireHit[]
+  hits: LineupMarkHit[]
   sessions: LineupSession[]
   /** Ambiguous sessions: an ambiguous mark or key order. */
   candidates?: LineupSession[]
   /** Files the folder walk did not decode: too large or unreadable. */
   skipped?: string[]
+  /** Files and body bytes the decoder actually read: captured bodies, page text, folder files. */
+  scannedFiles?: number
+  scannedBytes?: number
+}
+
+/** One Perimeter ledger the run read, and the shape of its first and last lines. */
+export type LineupLedgerRef = { path: string; lines: number; head: string; tail: string }
+
+/** How many marks were searched, and how many can prove copying on their own. */
+export type LineupSearched = {
+  marks: number
+  strong: number
+  ledgers?: LineupLedgerRef[]
+}
+
+/** What a run looked at, and what it could not. */
+export type LineupCoverage = {
+  fetched: string[]
+  skipped: string[]
+  truncated: string[]
+  blockedOrigins: string[]
+  notes: string[]
+}
+
+/** The run's inputs, so a report is reproducible. */
+export type LineupInputs = {
+  originalUrl?: string
+  browser?: string
+  startedAt?: string
+  finishedAt?: string
 }
 
 /** How protectable a copied feature is: expression is copyrightable, function is not. */
@@ -825,6 +915,14 @@ export type LineupVerdict = {
   /** True when too little was captured or a step failed: similarity is not evidence of copying. */
   inconclusive?: boolean
   summary: string
+  /** The headline: proof, strong, support, not_enough or not_looked_for. */
+  strength?: LineupStrength
+  /** At most four plain sentences, strongest first. */
+  why?: string[]
+  /** What would raise the strength, in the core's words. */
+  next?: string[]
+  /** The three numbers the strength is built from, 0..1. */
+  parts?: { pixel?: number; structure?: number; named?: number }
 }
 
 /** The Witness bundle that matches this comparison, when one exists. */
@@ -842,6 +940,10 @@ export type LineupReport = {
   app: string
   suspect: LineupSuspect
   created: string
+  /** 2 for this report shape; absent on reports stored by an older build. */
+  v?: number
+  /** A report stored before v2: strength comes from its stored hits only. */
+  legacy?: boolean
   steps: LineupStep[]
   /** Accessibility-tree shingle overlap, 0..1. */
   a11yJaccard: number
@@ -849,6 +951,12 @@ export type LineupReport = {
   stage2: LineupStage2 | null
   verdict: LineupVerdict
   witness: LineupWitnessRef | null
+  /** How many marks were searched, and how many of them are strong. */
+  searched?: LineupSearched
+  /** What was and was not looked at. */
+  coverage?: LineupCoverage
+  /** The original's address and the run's window. */
+  inputs?: LineupInputs
 }
 
 /** One row of GET /api/lineup/reports: enough to pick a report, no screenshots. */
@@ -859,7 +967,143 @@ export type LineupSummary = {
   created: string
   similarity: number
   hits: number
+  caseId?: number
+  strength?: LineupStrength
+  /** The first sentence of the verdict's `why`, for a one-line row. */
+  why?: string
+  /** The Witness bundle this report cites, when it had one. */
+  witnessId?: number
 }
+
+/* ---------------------------------------------------------------------------
+ * Lineup cases: one suspect, its comparisons, notices and notes.
+ * Shapes mirror the contract's §3 routes.
+ * ------------------------------------------------------------------------ */
+
+export type LineupCaseStatus = 'open' | 'notice_ready' | 'notice_sent' | 'resolved' | 'dismissed'
+
+/** Where a case came from: the user, Nightscope, a Perimeter session, or their agent. */
+export type LineupCaseSource = 'manual' | 'nightscope' | 'perimeter' | 'agent'
+
+/** The newest comparison under a case, reduced to what a list row shows. */
+export type LineupReportSummary = {
+  id: number
+  created: string
+  strength?: LineupStrength
+  why?: string
+  hits?: number
+  witnessId?: number
+}
+
+/** One row of GET /api/lineup/cases. */
+export type LineupCase = {
+  id: number
+  appId?: number
+  title?: string
+  suspect: LineupSuspect
+  source: LineupCaseSource
+  sourceRef?: string
+  status: LineupCaseStatus
+  strength?: LineupStrength
+  host?: string
+  created?: string
+  updated?: string
+  lastReport?: LineupReportSummary
+  reports?: number
+  notices?: number
+}
+
+/** One drafted notice, stored with the case. */
+export type LineupNotice = {
+  id: number
+  caseId: number
+  reportId: number
+  channel: string
+  recipient?: string
+  subject: string
+  body: string
+  created: string
+  sentAt?: string
+}
+
+/** One note, from the user, their agent, or Sentinel itself. */
+export type LineupCaseNote = {
+  id: number
+  caseId: number
+  at: string
+  author: 'you' | 'agent' | 'sentinel'
+  text: string
+}
+
+/** GET /api/lineup/cases/{id}: the case with everything filed under it. */
+export type LineupCaseDetail = LineupCase & {
+  appId?: number
+  reports: LineupReportSummary[]
+  notices: LineupNotice[]
+  notes: LineupCaseNote[]
+  /** The family preview the core computes for this case's app. */
+  marksSearched?: { marks: number; strong: number; apps: string[] }
+}
+
+/** GET /api/lineup/marks: what the form will search for, before running. */
+export type LineupMarksPreview = {
+  marks: number
+  strong: number
+  apps: { id: number; name: string; count: number }[]
+}
+
+/** GET /api/lineup/host: who serves the suspect, and how the core knows. */
+export type LineupHost = {
+  provider: string
+  evidence: string[]
+  abuseContact?: string
+  form?: string
+}
+
+/** One required field of a notice channel. */
+export type LineupChannelField = { key: string; label: string; required: boolean }
+
+/** One takedown channel: where it goes and what it needs. */
+export type LineupChannel = {
+  id: string
+  name: string
+  /** An address or a form URL. */
+  where: string
+  fields: LineupChannelField[]
+  notes?: string
+}
+
+/** A compiled notice, before the user edits or sends it. */
+export type LineupDraft = {
+  channel: string
+  recipient?: string
+  subject: string
+  body: string
+  attachments?: string[]
+}
+
+/** A required field that is empty. The core names it; the UI links to Settings. */
+export type LineupMissing = string | { key?: string; label?: string }
+
+/** POST /api/lineup/notice answers a draft plus what it still needs. */
+export type LineupNoticeResult = {
+  /** The stored draft's id, so the dialog can mark it sent. */
+  id?: number
+  draft: LineupDraft
+  missing?: LineupMissing[]
+}
+
+/** The notice profile: who is complaining, in the words a takedown needs. */
+export type LineupProfile = {
+  name: string
+  email: string
+  address: string
+  phone: string
+  company: string
+  signature: string
+}
+
+export type LineupProfileUpdate = Partial<LineupProfile>
 
 /**
  * One Nightscope hit: a Tripwire mark found in public code (`canary`) or an
@@ -956,8 +1200,14 @@ export type NightscopeSettingsUpdate = {
   intervalHours?: number
 }
 
-/** What POST /api/nightscope/open-in-lineup returns: where Lineup should look. */
-export type NightscopeSuspect = { suspect: { root?: string; url?: string } }
+/**
+ * What POST /api/nightscope/open-in-lineup returns: where Lineup should look,
+ * and the case the core created or found for this hit (source "nightscope").
+ */
+export type NightscopeSuspect = {
+  suspect: LineupSuspect
+  caseId?: number
+}
 
 /* ---------------------------------------------------------------------------
  * Carbon v2: scan the selected app, harden it with the user's agent, verify.
@@ -2186,10 +2436,11 @@ export const api = {
   // 404 (and an unfinished one 501). Lineup.tsx says so inline instead of
   // failing the screen.
   // originalUrl is the original's live address: a folder app has no url of its
-  // own, yet capture still walks the original in a browser. A suspect folder
-  // likewise carries its running url in suspect.url next to its root.
+  // own, yet capture still walks the original in a browser. `caseId` files the
+  // run under an existing case; without it the core creates or finds one.
   lineupRun: (input: {
     appId: number
+    caseId?: number
     originalUrl?: string
     suspect: LineupSuspect
     ai?: boolean
@@ -2202,6 +2453,54 @@ export const api = {
   lineupReports: (appId: number) =>
     request<LineupSummary[]>(`/api/lineup/reports?appId=${appId}`),
   lineupReport: (id: number) => request<LineupReport>(`/api/lineup/report?id=${id}`),
+  lineupCases: (appId: number) => request<LineupCase[]>(`/api/lineup/cases?app=${appId}`),
+  lineupCase: (id: number) => request<LineupCaseDetail>(`/api/lineup/cases/${id}`),
+  createLineupCase: (input: {
+    appId: number
+    suspect: LineupSuspect
+    title?: string
+    source?: LineupCaseSource
+    sourceRef?: string
+  }) =>
+    request<LineupCase>('/api/lineup/cases', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  patchLineupCase: (id: number, patch: { status?: LineupCaseStatus; title?: string }) =>
+    request<LineupCase>(`/api/lineup/cases/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteLineupCase: (id: number) =>
+    request<void>(`/api/lineup/cases/${id}`, { method: 'DELETE' }),
+  // The family preview the Compare form shows before anything runs.
+  lineupMarks: (appId: number) => request<LineupMarksPreview>(`/api/lineup/marks?app=${appId}`),
+  lineupHost: (url: string) => request<LineupHost>(`/api/lineup/host?url=${encodeURIComponent(url)}`),
+  lineupChannels: () => request<LineupChannel[]>('/api/lineup/channels'),
+  // A 409 carries `{error, next}`: not enough strength to draft yet.
+  lineupNotice: (input: { caseId: number; reportId: number; channel: string }) =>
+    request<LineupNoticeResult>('/api/lineup/notice', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  /**
+   * Saves the text the user edited in the dialog and answers the recomputed
+   * missing fields (profile/case fields still empty, plus any `[…]` placeholder
+   * left in the body). Call it before copying and before marking sent.
+   */
+  lineupNoticeUpdate: (id: number, patch: { subject: string; body: string }) =>
+    request<LineupNoticeResult>(`/api/lineup/notice/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  lineupNoticeSent: (id: number) =>
+    request<LineupNotice>(`/api/lineup/notice/${id}/sent`, { method: 'POST' }),
+  lineupProfile: () => request<LineupProfile>('/api/lineup/profile'),
+  saveLineupProfile: (profile: LineupProfileUpdate) =>
+    request<LineupProfile>('/api/lineup/profile', {
+      method: 'PUT',
+      body: JSON.stringify(profile),
+    }),
   // The evidence pack is a zip, not JSON: fetch it whole so the browser saves
   // exactly what the core built. Names are opaque to the UI.
   lineupExport: async (id: number): Promise<Blob> => {

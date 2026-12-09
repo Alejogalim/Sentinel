@@ -3,6 +3,8 @@ package lineup
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,11 +118,11 @@ func judge(ctx context.Context, client ai.Client, model string, flow []FlowStep,
 	ctx, cancel := context.WithTimeout(ctx, judgeTimeout)
 	defer cancel()
 
-	first, rawFirst, err := judgeOnce(ctx, client, flow, original, suspect, "original", "suspect")
+	first, rawFirst, textFirst, err := judgeOnce(ctx, client, flow, original, suspect, "original", "suspect", suspect)
 	if err != nil {
 		return Stage2{}, err
 	}
-	second, rawSecond, err := judgeOnce(ctx, client, flow, suspect, original, "suspect", "original")
+	second, rawSecond, textSecond, err := judgeOnce(ctx, client, flow, suspect, original, "suspect", "original", suspect)
 	if err != nil {
 		return Stage2{}, err
 	}
@@ -165,15 +167,19 @@ func judge(ctx context.Context, client ai.Client, model string, flow []FlowStep,
 		}
 		return kept[i].Feature < kept[j].Feature
 	})
-	return Stage2{Model: model, Runs: 2, Claims: kept, Dropped: dropped}, nil
+	sum := sha256.Sum256([]byte(textFirst + "\x00" + textSecond))
+	return Stage2{Model: model, Runs: 2, Claims: kept, Dropped: dropped, ReplySHA256: hex.EncodeToString(sum[:])}, nil
 }
 
 // judgeOnce sends one comparison. a is shown first, b second, so the swap is
-// the only difference between the two runs. Steps are batched so no call carries
+// the only difference between the two runs. suspect is the tree a citation must
+// exist in, passed explicitly so the swapped run still validates against the
+// copy rather than against the original. Steps are batched so no call carries
 // more screenshots than judgeMaxImages; every batch's claims make up the run.
 // The second result is how many claims the model made, before any was checked.
-func judgeOnce(ctx context.Context, client ai.Client, flow []FlowStep, a, b []stepShot, aName, bName string) ([]Claim, int, error) {
+func judgeOnce(ctx context.Context, client ai.Client, flow []FlowStep, a, b []stepShot, aName, bName string, suspect []stepShot) ([]Claim, int, string, error) {
 	var claims []Claim
+	var replies strings.Builder
 	total := 0
 	schema := claimSchemaFor(flow)
 	for _, steps := range judgeBatches(flow, a, b) {
@@ -183,30 +189,36 @@ func judgeOnce(ctx context.Context, client ai.Client, flow []FlowStep, a, b []st
 			{Role: "user", Content: prompt},
 		}, ai.ChatOpts{JSONSchema: schema, Images: images, MaxTokens: judgeMaxTokens})
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, "", err
 		}
 		batch, err := parseClaims(reply.Text)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, "", err
 		}
 		total += len(batch)
-		claims = append(claims, mergeClaims(filterCited(batch, flow, a, b))...)
+		replies.WriteString(reply.Text)
+		replies.WriteByte('\n')
+		claims = append(claims, mergeClaims(filterCited(batch, flow, suspect))...)
 	}
-	return claims, total, nil
+	return claims, total, replies.String(), nil
 }
 
 // filterCited keeps claims whose step exists in the flow and at least one of
 // whose evidence_nodes occurs, case-insensitively, in that step's real
-// accessibility names on either side. This is the "cite or it is discarded"
-// rule enforced on the data, not on the model's word.
-func filterCited(claims []Claim, flow []FlowStep, a, b []stepShot) []Claim {
+// accessibility names on the suspect's side. This is the "cite or it is
+// discarded" rule enforced on the data, not on the model's word: a claim about
+// a node the copy does not have is not evidence of copying. The suspect tree is
+// passed in explicitly: the swapped judge run shows the copy first, and a claim
+// from either run must be checked against the copy, never whichever side was
+// displayed second.
+func filterCited(claims []Claim, flow []FlowStep, suspect []stepShot) []Claim {
 	out := make([]Claim, 0, len(claims))
 	for _, c := range claims {
 		i := stepIndex(flow, c.Step)
 		if i < 0 {
 			continue
 		}
-		if !namesContain(nodesAt(a, i), nodesAt(b, i), c.EvidenceNodes) {
+		if !namesContain(nodesAt(suspect, i), c.EvidenceNodes) {
 			continue
 		}
 		out = append(out, c)
@@ -243,18 +255,16 @@ func nodesAt(shots []stepShot, i int) []a11yNode {
 }
 
 // namesContain reports whether one cited entry occurs, case-insensitively, in
-// an accessibility name of the same step on either side.
-func namesContain(a, b []a11yNode, cited []string) bool {
+// an accessibility name of the same step on the copy's side.
+func namesContain(nodes []a11yNode, cited []string) bool {
 	for _, c := range cited {
 		c = strings.ToLower(strings.TrimSpace(c))
 		if c == "" {
 			continue
 		}
-		for _, nodes := range [][]a11yNode{a, b} {
-			for _, n := range nodes {
-				if strings.Contains(strings.ToLower(n.Name), c) {
-					return true
-				}
+		for _, n := range nodes {
+			if strings.Contains(strings.ToLower(n.Name), c) {
+				return true
 			}
 		}
 	}

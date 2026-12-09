@@ -17,7 +17,6 @@ package evidence
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -130,7 +129,14 @@ type Signer struct {
 type Manifest struct {
 	V       int    `json:"v"`
 	Created string `json:"created"`
-	App     struct {
+	// Kind names the claim record for a sealed bundle (VBundle). A decode pack
+	// leaves it empty; a Lineup case pack says KindLineup.
+	Kind string `json:"kind,omitempty"`
+	// Claim is the machine-readable claim the signature covers, in the shape
+	// the kind defines. Kept raw so a reader can quote it without this package
+	// knowing its fields.
+	Claim json.RawMessage `json:"claim,omitempty"`
+	App   struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 		Kind string `json:"kind,omitempty"`
@@ -311,36 +317,14 @@ func buildWithDecoded(opts Options, decoded tripwire.Decoded) (Pack, error) {
 	add("ledger.jsonl", "ledger", ledgerBytes(entries, joined), "the watermark ledger lines for the sessions named below")
 	add("summary.txt", "summary", []byte(summarize(m)), "this pack in plain language")
 	add("suspect.json", "suspect", mustJSON(opts.Suspect), "which suspect was examined; the sample itself is not copied into the pack")
-	sort.Slice(m.Items, func(i, j int) bool { return m.Items[i].Name < m.Items[j].Name })
+	sortItems(m.Items)
 
 	m.Summary = summarize(m)
 	m.Warnings = warnings
 
-	// The manifest digest is computed without the signature, then signed. The
-	// signature therefore covers every item hash, the chain report and the
-	// claims — replacing any of them breaks verification.
-	unsigned := m
-	unsigned.Signer = Signer{}
-	unsigned.Digest = ""
-	body, err := json.Marshal(unsigned)
-	if err != nil {
-		return Pack{}, fmt.Errorf("evidence: marshal manifest: %w", err)
-	}
-	sum := sha256.Sum256(body)
-	m.Digest = hex.EncodeToString(sum[:])
-
-	priv, err := witness.LoadOrCreateKey()
-	if err != nil {
-		return Pack{}, fmt.Errorf("evidence: witness key: %w", err)
-	}
-	sig := ed25519.Sign(priv, sum[:])
-	m.Signer = Signer{Algorithm: "ed25519", PublicKey: string(witness.PublicKeyPEM(priv)), Signature: hex.EncodeToString(sig)}
-
-	z, err := zipBytes(m, files)
-	if err != nil {
-		return Pack{}, err
-	}
-	return Pack{Manifest: m, Zip: z}, nil
+	// The signature covers every item hash, the chain report and the claims, so
+	// replacing any of them breaks verification.
+	return signAndZip(m, files)
 }
 
 // decodeSuspect runs the decoder on whichever input the caller gave.

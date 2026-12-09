@@ -2,12 +2,15 @@ package lineup
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -72,9 +75,13 @@ type FlowStep struct {
 
 // stepShot is one side's capture of one step.
 type stepShot struct {
-	nodes []a11yNode
-	text  string
-	png   []byte
+	name       string
+	nodes      []a11yNode
+	text       string
+	png        []byte
+	at         string // RFC3339, when the suspect side was captured
+	httpStatus int    // HTTP status of the step's document
+	bodySHA    string
 	// responses are the JSON/HTML bodies the tab received during this step.
 	responses [][]byte
 	// status is what happened: stepOK, stepMissingControl or stepCaptureError.
@@ -83,6 +90,9 @@ type stepShot struct {
 	status string
 	// err says why a step failed, for the report's own record.
 	err string
+	// truncated records that a body or the page text hit a cap, so coverage
+	// can say what was cut rather than silently present a short read.
+	truncated bool
 }
 
 // a11yNode is one line of the accessibility tree as the report and the judge
@@ -209,12 +219,53 @@ func newTab(parent context.Context, path string) (context.Context, func()) {
 	return tctx, func() { cancelTab(); cancelAlloc() }
 }
 
+// guardLog records the origins a flow was not allowed to reach. It is what
+// coverage reports as "blocked", so a page that pulled data from somewhere
+// else is visible rather than silently missing.
+type guardLog struct {
+	mu      sync.Mutex
+	origins map[string]bool
+}
+
+// note records one refused URL's origin.
+func (g *guardLog) note(raw string) {
+	if g == nil {
+		return
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return
+	}
+	origin := strings.ToLower(u.Scheme + "://" + u.Host)
+	g.mu.Lock()
+	if g.origins == nil {
+		g.origins = map[string]bool{}
+	}
+	g.origins[origin] = true
+	g.mu.Unlock()
+}
+
+// blocked returns the refused origins in sorted order.
+func (g *guardLog) blocked() []string {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make([]string, 0, len(g.origins))
+	for origin := range g.origins {
+		out = append(out, origin)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // guardFlow confines the tab to one origin and keeps dialogs from stalling it:
 // every request is checked against the flow's origin and failed when it reaches
 // elsewhere, and any JavaScript dialog is dismissed. A suspect that frames the
 // admin API at 127.0.0.1:7701 or redirects to a cloud metadata endpoint gets
 // neither its bytes nor its screenshot into the report.
-func guardFlow(tctx context.Context, origin string) error {
+func guardFlow(tctx context.Context, origin string, log *guardLog) error {
 	want, err := url.Parse(origin)
 	if err != nil {
 		return fmt.Errorf("lineup: guard %q: %w", origin, err)
@@ -224,7 +275,7 @@ func guardFlow(tctx context.Context, origin string) error {
 		case *fetch.EventRequestPaused:
 			// The listener runs on the protocol reader, so the command is
 			// answered off it; the browser waits for the answer either way.
-			go answerRequest(tctx, want, e)
+			go answerRequest(tctx, want, e, log)
 		case *page.EventJavascriptDialogOpening:
 			go dismissDialog(tctx)
 		}
@@ -241,8 +292,9 @@ func guardFlow(tctx context.Context, origin string) error {
 
 // answerRequest continues a request that stays on the flow's origin and fails
 // one that does not.
-func answerRequest(ctx context.Context, want *url.URL, ev *fetch.EventRequestPaused) {
+func answerRequest(ctx context.Context, want *url.URL, ev *fetch.EventRequestPaused, log *guardLog) {
 	if ev.Request != nil && !sameOrigin(want, ev.Request.URL) {
+		log.note(ev.Request.URL)
 		_, _ = chromedp.Call(ctx, fetch.FailRequest, fetch.FailRequestParams{
 			RequestID:   ev.RequestID,
 			ErrorReason: network.ErrorReasonBlockedByClient,
@@ -339,7 +391,7 @@ func captureFlow(ctx context.Context, appURL, chromium string) ([]FlowStep, erro
 	defer cancel()
 	tctx, closeTab := newTab(ctx, bin)
 	defer closeTab()
-	if err := guardFlow(tctx, root); err != nil {
+	if err := guardFlow(tctx, root, nil); err != nil {
 		return nil, err
 	}
 
@@ -377,7 +429,10 @@ func captureFlow(ctx context.Context, appURL, chromium string) ([]FlowStep, erro
 // flow as a whole (no browser, no tab); a step that failed is recorded with its
 // status, because one screen the app cannot show is a difference while a flow
 // that captured nothing is a failure to look.
-func runFlow(ctx context.Context, baseURL string, steps []FlowStep, chromium string) ([]stepShot, error) {
+//
+// docLog, when non-nil, collects the origins the guard refused; the report's
+// coverage names them instead of pretending the page stood alone.
+func runFlow(ctx context.Context, baseURL string, steps []FlowStep, chromium string, docLog *guardLog) ([]stepShot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -397,14 +452,22 @@ func runFlow(ctx context.Context, baseURL string, steps []FlowStep, chromium str
 	defer cancel()
 	tctx, closeTab := newTab(ctx, bin)
 	defer closeTab()
-	if err := guardFlow(tctx, root); err != nil {
+	if err := guardFlow(tctx, root, docLog); err != nil {
 		return nil, err
 	}
 
 	// One listener for the whole flow: chromedp calls it on the protocol reader,
-	// so it only records ids and the step fetches the bodies afterwards.
+	// so it only records events and the step fetches the bodies afterwards.
+	// Document responses are kept even when their body is not decoded: the
+	// status and the body hash are this step's provenance.
+	type respEvent struct {
+		id       network.RequestID
+		status   int
+		isDoc    bool
+		captured bool
+	}
 	var mu sync.Mutex
-	var pending []network.RequestID
+	var events []respEvent
 	if err := chromedp.Do(tctx,
 		chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
 			if _, err := cdp.Call(ctx, t, network.Enable, network.EnableParams{}); err != nil {
@@ -412,12 +475,17 @@ func runFlow(ctx context.Context, baseURL string, steps []FlowStep, chromium str
 			}
 			return chromedp.Listen(ctx, func(ev any) {
 				rr, ok := ev.(*network.EventResponseReceived)
-				if !ok || rr.Response == nil || !capturedType(rr.Response.MimeType) {
+				if !ok || rr.Response == nil {
+					return
+				}
+				isDoc := rr.Type == network.ResourceTypeDocument
+				captured := capturedType(rr.Response.MimeType)
+				if !isDoc && !captured {
 					return
 				}
 				mu.Lock()
-				if len(pending) < maxPending {
-					pending = append(pending, rr.RequestID)
+				if len(events) < maxPending {
+					events = append(events, respEvent{id: rr.RequestID, status: int(rr.Response.Status), isDoc: isDoc, captured: captured})
 				}
 				mu.Unlock()
 			})
@@ -432,30 +500,46 @@ func runFlow(ctx context.Context, baseURL string, steps []FlowStep, chromium str
 	budget := maxResponsesBytes
 	for _, step := range steps {
 		mu.Lock()
-		from := len(pending)
+		from := len(events)
 		mu.Unlock()
 
 		shot, err := runStep(tctx, base, step)
+		shot.name = step.Name
+		if shot.at == "" {
+			shot.at = time.Now().UTC().Format(time.RFC3339)
+		}
 		if err != nil {
 			shot.status = stepStatusOf(err)
 			shot.err = err.Error()
 		}
 
 		mu.Lock()
-		ids := append([]network.RequestID(nil), pending[from:]...)
+		ids := append([]respEvent(nil), events[from:]...)
 		mu.Unlock()
-		for _, id := range ids {
-			if len(shot.responses) >= maxResponsesPerStep || budget <= 0 {
-				break
-			}
-			body, err := bodyOf(tctx, id)
+		for _, ev := range ids {
+			body, err := bodyOf(tctx, ev.id)
 			if err != nil || len(body) == 0 {
 				continue
 			}
+			if ev.isDoc && shot.httpStatus == 0 {
+				shot.httpStatus = ev.status
+				shot.bodySHA = sha256HexString(body)
+			}
+			if !ev.captured {
+				continue
+			}
+			if len(shot.responses) >= maxResponsesPerStep || budget <= 0 {
+				shot.truncated = true
+				break
+			}
 			if len(body) > budget {
 				body = body[:budget]
+				shot.truncated = true
 			}
 			budget -= len(body)
+			if len(body) == maxBodyBytes {
+				shot.truncated = true
+			}
 			shot.responses = append(shot.responses, body)
 		}
 		if shot.status == "" {
@@ -464,6 +548,12 @@ func runFlow(ctx context.Context, baseURL string, steps []FlowStep, chromium str
 		out = append(out, shot)
 	}
 	return out, nil
+}
+
+// sha256HexString hashes a captured body for the step's provenance.
+func sha256HexString(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
 // stepStatusOf classifies a failed step: a control the flow asked for and the
@@ -583,6 +673,10 @@ func runStep(ctx context.Context, base string, step FlowStep) (stepShot, error) 
 		return stepShot{}, err
 	}
 	out.text = capText(text)
+	out.at = time.Now().UTC().Format(time.RFC3339)
+	if len(text) > maxTextBytes {
+		out.truncated = true
+	}
 	return out, nil
 }
 
