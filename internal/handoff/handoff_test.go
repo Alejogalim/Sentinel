@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -274,6 +275,77 @@ func TestLaunchWritesPrivateFilesAndStartsTerminal(t *testing.T) {
 					if !strings.Contains(string(mcp), s) {
 						t.Errorf("mcp.json lacks %q:\n%s", s, mcp)
 					}
+				}
+			}
+		})
+	}
+}
+
+// TestLaunchReadOnlyAttachesNoWriteRoot: an analysis hand-off is read-only, so
+// every agent's MCP command starts the server with no --write folder, and no
+// file the hand-off wrote names one.
+func TestLaunchReadOnlyAttachesNoWriteRoot(t *testing.T) {
+	for _, agent := range []string{"claude", "codex", "opencode"} {
+		t.Run(agent, func(t *testing.T) {
+			_, started := setup(t, agent)
+			folder := t.TempDir()
+			if _, err := Launch(LaunchOptions{
+				Agent: agent, Model: "m1", Folder: folder, Prompt: "p",
+				CoreBin: "/opt/sentinel/sentinel-vantage", ReadOnly: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cmds := *started
+			if len(cmds) != 1 {
+				t.Fatalf("started %d commands, want 1", len(cmds))
+			}
+			script := cmds[0].Args[len(cmds[0].Args)-1]
+			dir := filepath.Dir(script)
+			body, err := os.ReadFile(script)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch agent {
+			case "claude":
+				raw, err := os.ReadFile(filepath.Join(dir, "mcp.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var cfg struct {
+					MCPServers map[string]struct {
+						Command string   `json:"command"`
+						Args    []string `json:"args"`
+					} `json:"mcpServers"`
+				}
+				if err := json.Unmarshal(raw, &cfg); err != nil {
+					t.Fatalf("mcp.json: %v\n%s", err, raw)
+				}
+				if got := cfg.MCPServers["sentinel"].Args; !slices.Equal(got, []string{"mcp"}) {
+					t.Errorf("claude MCP args = %q, want [mcp]", got)
+				}
+			case "codex":
+				if !strings.Contains(string(body), `mcp_servers.sentinel.args=["mcp"]`) {
+					t.Errorf("codex script has no read-only MCP args:\n%s", body)
+				}
+			case "opencode":
+				if !strings.Contains(string(body), `"command":["/opt/sentinel/sentinel-vantage","mcp"]`) {
+					t.Errorf("opencode config has no read-only MCP command:\n%s", body)
+				}
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(b), "--write") {
+					t.Errorf("%s names a write root:\n%s", e.Name(), b)
+				}
+				if strings.Contains(string(b), folder) && e.Name() != "run.sh" && e.Name() != "run.command" {
+					t.Errorf("%s names the folder's write root:\n%s", e.Name(), b)
 				}
 			}
 		})

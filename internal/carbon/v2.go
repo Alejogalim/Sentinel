@@ -163,6 +163,7 @@ type Rejected struct {
 const (
 	OriginAI       = "ai"
 	OriginTemplate = "template"
+	OriginAgent    = "agent" // written by the user's coding agent via MCP submit_hardening_plan
 )
 
 // Plan is what Scan writes (scan.go:
@@ -180,8 +181,10 @@ type Plan struct {
 	SentBytes   int          `json:"sentBytes"`
 	Origin      string       `json:"origin"`
 	Model       string       `json:"model,omitempty"`
-	AIError     string       `json:"aiError,omitempty"`
-	Summary     string       `json:"summary"` // two plain sentences: what is exposed and what to do first
+	Agent       string       `json:"agent,omitempty"`    // "claude" | "codex" | "opencode" when Origin is "agent"
+	AIError     string       `json:"aiError,omitempty"`  // one plain sentence a user reads; never a raw provider error
+	AIDetail    string       `json:"aiDetail,omitempty"` // the raw technical cause, shown only in a disclosure
+	Summary     string       `json:"summary"`            // two plain sentences: what is exposed and what to do first
 	Created     time.Time    `json:"created"`
 }
 

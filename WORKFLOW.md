@@ -158,8 +158,8 @@ POST   /api/dragnet/fix/plan { appId } -> { fixes:[{findingId,title,kind,path,fi
 GET    /api/dragnet/history?appId=&limit= -> [ { scannedAt, score, findings, critical, high, medium, low } ]   oldest first, one row per stored report
                                          verify_fix (every item kind) ends with a fresh scan stored the same way, so the screen and the score follow the folder.
 GET    /api/agents                       -> { terminal:{found,name}, agents:[{id:"claude|codex|opencode",name,installed,models[]}] }
-POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? | protectionIds? | hardeningIds? } -> { launched, agent, model, dir, terminal, prompt?, count? }
-                                         exactly one of findingId / findingIds[] / all:true / protectionIds[] / hardeningIds[] (400 otherwise);
+POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | findingIds? | all? | protectionIds? | hardeningIds? | analyze? } -> { launched, agent, model, dir, terminal, prompt?, count? }
+                                         exactly one of findingId / findingIds[] / all:true / protectionIds[] / hardeningIds[] / analyze:true (400 otherwise);
                                          protectionIds hands Fortify's protections over instead of findings: the prompt carries the profile,
                                          each item's files and state, and the full middleware spec for an agent_only M-trap. An id not in the
                                          plan is a 404. When T-canaries is among the ids the prompt also carries a Tripwire marks section:
@@ -176,6 +176,14 @@ POST   /api/dragnet/agent/launch { appId, agent, model?, dryRun?, findingId? | f
                                          obfuscate vendor code, keep behaviour and existing tests identical, verify_fix after each item
                                          at most 3 times, and `git revert <sha>` when its detail starts "BROKE THE APP:". It ends in an
                                          item | commit | verdict table. An id not in the stored plan is a 404; no plan is a 409.
+                                         analyze:true hands the ANALYSIS itself to the agent: the prompt is the app's Carbon brief
+                                         (handoff.BuildAnalysisPrompt) — the goal, what to read in the whole project, the detected
+                                         profile and crown-jewel hints, the full catalog with strength/risk, the theater Sentinel
+                                         refuses, how to choose (server-side first, at most six items, protection per unit of
+                                         breakage), the evidence rules, the strict analysis-only rules (no file changed, no git, no
+                                         installs), the exact `submit_hardening_plan` payload with an example built from this app,
+                                         and "Your plan is in Sentinel → Fortify → Carbon" as the finish line. Sentinel validates,
+                                         stores and measures it exactly as the cloud scan's own plan is validated, stored and measured.
                                          Fix with agent: opens a terminal in the app's folder and starts the chosen coding agent
                                          with a report of the finding and the Sentinel MCP server (`sentinel-vantage mcp --write <folder>`).
                                          dryRun launches nothing and returns the report as `prompt`. 400 unknown agent / bad model,
@@ -457,8 +465,11 @@ GET  /api/carbon/measurements?appId=           -> [ measurement ] oldest first, 
 GET  /api/carbon/verify?appId=                 -> VerifyResult | 404
 // job = { appId, kind:"scan"|"measure"|"verify", state:"running"|"done"|"error",
 //         steps:[{step,detail,at}], started, finished?, error? }
-// plan = { appId, commit?, profile, crownJewels[], items[], rejected[], read[], sentBytes, origin:"ai"|"template",
-//          model?, aiError?, summary, created }
+// plan = { appId, commit?, profile, crownJewels[], items[], rejected[], read[], sentBytes,
+//          origin:"ai"|"template"|"agent", model?, agent?:"claude|codex|opencode",
+//          aiError?, aiDetail?, summary, created }
+//          AIError is one plain sentence chosen by cause; AIDetail is the raw cause, shown only in a disclosure.
+//          origin "agent" = the user's coding agent submitted it through submit_hardening_plan (MCP).
 // item = { id:"C-...", title, why, protects, strength, risk, riskNote, evidence:[{file,line,note}], files[], steps[],
 //          verify[], status:"planned|verified|broke_app|skipped|still_open", detail? }
 // {GET /api/carbon/results, POST /api/carbon/run} above are unchanged: they are the lab benchmark on Sentinel's own code.
@@ -652,6 +663,16 @@ POST /api/vantage/verify { appId, fingerprints?, consent? } -> verifyResult
 //                 bytes. run = "sentinel-perimeter serve -config sentinel/perimeter.yaml" (the agent runs it).
 //                 Changes nothing. An existing sentinel/perimeter.yaml with other content is no_autofix.
 //                 protect writes coverage_per_hour: 600 (bare installs stay 0).
+//   submit_hardening_plan { appId, agent?, model?, plan:{summary,items[],crownJewels[],rejected[]} }  (write)
+//                 the analysis prompt's deliverable. Validates with the same gates as POST /api/carbon/scan:
+//                 catalog ids only, stack match, evidence file exists inside the folder (path escape dropped)
+//                 with line in range, at most six items, catalog strength/risk overwrite and order,
+//                 crown jewels merged with the finder (dedupe by file+name, cap 20). Stores the plan with
+//                 origin "agent" and starts the measure job (the same body as POST /api/carbon/measure;
+//                 a job already running is skipped and said so in next).
+//                 -> { accepted:true, items:[{id,title}], problems:[string], measuring, next }
+//                 A plan with no surviving item -> isError invalid_input listing the problems, nothing stored.
+//                 At most 10 submissions per session (budget_spent). Changes no file.
 //   measure       { appId } -> { numbers:[{name,value,unit?,source,at}], missing:[string] }
 //                 only stored or live-read values: dragnet.exposure, dragnet.structural and dragnet.findings (last scan, at =
 //                 its time), redteam.score and redteam.findings (last run), tripwire.canaries, fixes.applied,

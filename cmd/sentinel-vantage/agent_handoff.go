@@ -41,6 +41,7 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 			ProtectionIDs []string `json:"protectionIds"`
 			HardeningIDs  []string `json:"hardeningIds"`
 			All           bool     `json:"all"`
+			Analyze       bool     `json:"analyze"`
 			Agent         string   `json:"agent"`
 			Model         string   `json:"model"`
 			DryRun        bool     `json:"dryRun"`
@@ -52,13 +53,13 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 		protectionIDs := dedupStrings(body.ProtectionIDs)
 		hardeningIDs := dedupStrings(body.HardeningIDs)
 		scopes := 0
-		for _, set := range []bool{body.FindingID != "", len(body.FindingIDs) > 0, body.All, len(protectionIDs) > 0, len(hardeningIDs) > 0} {
+		for _, set := range []bool{body.FindingID != "", len(body.FindingIDs) > 0, body.All, len(protectionIDs) > 0, len(hardeningIDs) > 0, body.Analyze} {
 			if set {
 				scopes++
 			}
 		}
 		if scopes != 1 {
-			writeError(w, http.StatusBadRequest, errors.New("choose one scope: findingId, findingIds, all, protectionIds, or hardeningIds"))
+			writeError(w, http.StatusBadRequest, errors.New("choose one scope: findingId, findingIds, all, protectionIds, hardeningIds, or analyze"))
 			return
 		}
 		if !handoff.KnownAgent(body.Agent) {
@@ -100,6 +101,10 @@ func registerAgentRoutes(mux *http.ServeMux, st *store.Store) {
 		}
 		if len(hardeningIDs) > 0 {
 			writeHardeningHandoff(w, r, st, app, folder, hardeningIDs, body.Agent, body.Model, body.DryRun)
+			return
+		}
+		if body.Analyze {
+			writeAnalysisHandoff(w, app, folder, body.Agent, body.Model, body.DryRun)
 			return
 		}
 		findings, err := storedFindings(r.Context(), st, app.ID)
@@ -309,6 +314,45 @@ func writeHardeningHandoff(w http.ResponseWriter, r *http.Request, st *store.Sto
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{
 			"launched": true, "agent": res.Agent, "model": res.Model, "dir": res.Folder, "terminal": res.Terminal, "count": count,
+		})
+	}
+}
+
+// writeAnalysisHandoff answers the launch route when the scope is analyze: the
+// whole app's analysis brief, which asks the user's own agent to read the project
+// and submit the hardening plan through the Sentinel MCP tool. The prompt is the
+// deliverable, so dryRun is how the screen shows it without opening a terminal.
+func writeAnalysisHandoff(w http.ResponseWriter, app store.App, folder, agent, model string, dryRun bool) {
+	p := carbon.Detect(folder)
+	prompt := handoff.BuildAnalysisPrompt(handoff.AnalysisInput{
+		AppID:       app.ID,
+		AppName:     app.Name,
+		Folder:      folder,
+		Profile:     p,
+		CrownJewels: carbon.FindCrownJewels(folder, p),
+		Catalog:     carbon.Catalog(),
+		Theater:     carbon.Theater(),
+	})
+	if dryRun {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"launched": false, "agent": agent, "model": model, "prompt": prompt,
+		})
+		return
+	}
+	// The analysis prompt asks for a plan, never for a change: the attached
+	// server carries no --write root, so the agent can submit the plan and
+	// nothing else can touch the folder.
+	res, err := handoff.Launch(handoff.LaunchOptions{Agent: agent, Model: model, Folder: folder, Prompt: prompt, ReadOnly: true})
+	switch {
+	case errors.Is(err, handoff.ErrUnknownAgent), errors.Is(err, handoff.ErrBadModel):
+		writeError(w, http.StatusBadRequest, err)
+	case errors.Is(err, handoff.ErrBadFolder), errors.Is(err, handoff.ErrNotInstalled), errors.Is(err, handoff.ErrNoTerminal):
+		writeError(w, http.StatusConflict, err)
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"launched": true, "agent": res.Agent, "model": res.Model, "dir": res.Folder, "terminal": res.Terminal,
 		})
 	}
 }

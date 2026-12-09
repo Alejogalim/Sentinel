@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Alejogalim/sentinel/internal/ai"
 	"github.com/Alejogalim/sentinel/internal/store"
@@ -183,7 +184,7 @@ func TestScanValidationDropsInventedItems(t *testing.T) {
 	if len(items[0].Steps) == 0 {
 		t.Error("an item with no model steps must fall back to the catalog steps")
 	}
-	for _, want := range []string{"C-invented", TechDotnetAOT, "evidence"} {
+	for _, want := range []string{"C-invented", TechDotnetAOT, "past the end of the file"} {
 		if !strings.Contains(drops, want) {
 			t.Errorf("drop log %q does not explain %q", drops, want)
 		}
@@ -291,13 +292,23 @@ func TestScanBudgetCap(t *testing.T) {
 		t.Errorf("the loop made %d calls, cap is %d", fake.calls, scanMaxTurns)
 	}
 	truncated := false
+	control := false
 	for _, msg := range fake.seen {
 		if strings.Contains(msg, "budget for this scan is spent") {
 			truncated = true
 		}
+		if strings.Contains(msg, "no file content is sent") {
+			control = true
+			if !strings.Contains(msg, "turns left") {
+				t.Errorf("the control answer after the budget was spent carries no turn status: %q", msg)
+			}
+		}
 	}
 	if !truncated {
 		t.Error("the budget cap never told the model it was spent")
+	}
+	if !control {
+		t.Error("a read after the budget was spent got silence instead of a control message")
 	}
 	if len(plan.Read) != 1 || plan.Read[0] != "big.txt" {
 		t.Errorf("read = %v, want big.txt once", plan.Read)
@@ -316,8 +327,11 @@ func TestScanTemplateOnModelError(t *testing.T) {
 	if plan.Origin != OriginTemplate {
 		t.Errorf("origin = %q, want template", plan.Origin)
 	}
-	if !strings.Contains(plan.AIError, "model call failed") {
-		t.Errorf("aiError = %q, want the model failure named", plan.AIError)
+	if plan.AIError != scanErrorTimeout {
+		t.Errorf("aiError = %q, want the plain timeout sentence", plan.AIError)
+	}
+	if !strings.Contains(plan.AIDetail, "provider unreachable") {
+		t.Errorf("aiDetail = %q, want the raw provider error", plan.AIDetail)
 	}
 	if len(plan.Items) == 0 {
 		t.Fatal("template plan has no items")
@@ -356,6 +370,9 @@ func TestScanNilClientTemplate(t *testing.T) {
 	if plan.Origin != OriginTemplate || plan.AIError == "" {
 		t.Fatalf("origin/aiError = %q/%q, want template with a reason", plan.Origin, plan.AIError)
 	}
+	if plan.AIError != scanErrorNoProvider {
+		t.Errorf("aiError = %q, want the plain no-provider sentence", plan.AIError)
+	}
 	want := map[string]bool{TechServerLogic: false, TechSourcemaps: false, TechJSStrings: false}
 	for _, it := range plan.Items {
 		if _, ok := want[it.ID]; ok {
@@ -391,8 +408,11 @@ func TestScanUnusableModelPlanFallsBack(t *testing.T) {
 	if plan.Origin != OriginTemplate {
 		t.Errorf("origin = %q, want template", plan.Origin)
 	}
-	if !strings.Contains(plan.AIError, "usable plan") {
-		t.Errorf("aiError = %q, want the loop failure explained", plan.AIError)
+	if plan.AIError != scanErrorPlan {
+		t.Errorf("aiError = %q, want the plain unusable-plan sentence", plan.AIError)
+	}
+	if !strings.Contains(plan.AIDetail, "usable plan") {
+		t.Errorf("aiDetail = %q, want the loop failure explained", plan.AIDetail)
 	}
 	if len(plan.Items) == 0 {
 		t.Error("template plan has no items")
@@ -448,5 +468,296 @@ func scanTestWriteFile(t *testing.T, root, rel, body string) {
 	}
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatalf("write %s: %v", rel, err)
+	}
+}
+
+// scanOptsClient scripts one answer per call and records the options each call
+// used, so a test can see the budget the model was given.
+type scanOptsClient struct {
+	run   func(call int, opts ai.ChatOpts) (ai.Reply, error)
+	calls int
+	opts  []ai.ChatOpts
+}
+
+func (c *scanOptsClient) Chat(_ context.Context, _ []ai.Message, opts ai.ChatOpts) (ai.Reply, error) {
+	c.calls++
+	c.opts = append(c.opts, opts)
+	return c.run(c.calls, opts)
+}
+
+// scanTestTruncated is the provider error ai returns when a reply stopped on
+// max_tokens before any text.
+func scanTestTruncated() error { return &ai.TruncatedError{FinishReason: "length"} }
+
+func TestScanTruncatedRetriesOnceWithLargerBudget(t *testing.T) {
+	planJSON := scanTestPlanJSON(scanTestItemJSON(TechServerLogic, "web/src/lib/pricing.ts", 1, `[]`))
+	client := &scanOptsClient{run: func(call int, _ ai.ChatOpts) (ai.Reply, error) {
+		if call == 1 {
+			return ai.Reply{}, scanTestTruncated()
+		}
+		return ai.Reply{Text: planJSON, Model: "fake-model"}, nil
+	}}
+	plan, err := Scan(context.Background(), store.App{ID: 8, Name: "tq", Kind: "web", Root: scanTestFixture}, client, "fake-model", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if plan.Origin != OriginAI {
+		t.Errorf("origin = %q, want ai after the retry succeeds", plan.Origin)
+	}
+	if client.calls != 2 {
+		t.Fatalf("the model was called %d time(s), want one truncation and one retry", client.calls)
+	}
+	if client.opts[0].MaxTokens != scanMaxTokens {
+		t.Errorf("first budget = %d, want %d", client.opts[0].MaxTokens, scanMaxTokens)
+	}
+	if client.opts[1].MaxTokens != scanMaxTokensRetry {
+		t.Errorf("retry budget = %d, want %d", client.opts[1].MaxTokens, scanMaxTokensRetry)
+	}
+	if plan.AIError != "" || plan.AIDetail != "" {
+		t.Errorf("aiError/aiDetail = %q/%q, want none for a plan the model wrote", plan.AIError, plan.AIDetail)
+	}
+}
+
+func TestScanTruncatedTwiceFallsBackWithPlainReason(t *testing.T) {
+	client := &scanOptsClient{run: func(_ int, _ ai.ChatOpts) (ai.Reply, error) {
+		return ai.Reply{}, scanTestTruncated()
+	}}
+	plan, err := Scan(context.Background(), store.App{ID: 9, Name: "tq", Kind: "web", Root: scanTestFixture}, client, "fake-model", nil)
+	if err != nil {
+		t.Fatalf("Scan must not fail because of the model: %v", err)
+	}
+	if plan.Origin != OriginTemplate {
+		t.Errorf("origin = %q, want template", plan.Origin)
+	}
+	if plan.AIError != scanErrorTruncated {
+		t.Errorf("aiError = %q, want the plain truncated sentence", plan.AIError)
+	}
+	if !strings.Contains(plan.AIDetail, "max_tokens") {
+		t.Errorf("aiDetail = %q, want the raw truncation error", plan.AIDetail)
+	}
+	if strings.Contains(plan.AIError, "max_tokens") {
+		t.Errorf("aiError = %q, want no raw provider text in the user sentence", plan.AIError)
+	}
+	if client.calls != 2 {
+		t.Errorf("the model was called %d time(s), want exactly one retry", client.calls)
+	}
+	if len(plan.Items) == 0 {
+		t.Error("template plan has no items")
+	}
+}
+
+func TestScanTransientFailureRetriesOnce(t *testing.T) {
+	old := scanRetryDelay
+	scanRetryDelay = time.Millisecond
+	defer func() { scanRetryDelay = old }()
+
+	planJSON := scanTestPlanJSON(scanTestItemJSON(TechServerLogic, "web/src/lib/pricing.ts", 1, `[]`))
+	client := &scanOptsClient{run: func(call int, _ ai.ChatOpts) (ai.Reply, error) {
+		if call == 1 {
+			return ai.Reply{}, errors.New("ai: Sentinel Cloud: HTTP 503: upstream busy")
+		}
+		return ai.Reply{Text: planJSON, Model: "fake-model"}, nil
+	}}
+	plan, err := Scan(context.Background(), store.App{ID: 10, Name: "tq", Kind: "web", Root: scanTestFixture}, client, "fake-model", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if plan.Origin != OriginAI {
+		t.Errorf("origin = %q, want ai after the transient retry succeeds", plan.Origin)
+	}
+	if client.calls != 2 {
+		t.Errorf("the model was called %d time(s), want one retry", client.calls)
+	}
+}
+
+// scanHistoryClient records the whole message list and options of every call,
+// so a test can inspect the conversation the model actually received.
+type scanHistoryClient struct {
+	run  func(call int, msgs []ai.Message, opts ai.ChatOpts) (ai.Reply, error)
+	msgs [][]ai.Message
+	opts []ai.ChatOpts
+}
+
+func (c *scanHistoryClient) Chat(_ context.Context, msgs []ai.Message, opts ai.ChatOpts) (ai.Reply, error) {
+	c.msgs = append(c.msgs, append([]ai.Message(nil), msgs...))
+	c.opts = append(c.opts, opts)
+	return c.run(len(c.msgs), msgs, opts)
+}
+
+// scanHasAssistantReply reports whether history carries the model's own text as
+// an assistant message.
+func scanHasAssistantReply(history []ai.Message, text string) bool {
+	for _, m := range history {
+		if m.Role == "assistant" && strings.Contains(m.Content, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanLastMessage is the final message of one call's history.
+func scanLastMessage(history []ai.Message) ai.Message {
+	if len(history) == 0 {
+		return ai.Message{}
+	}
+	return history[len(history)-1]
+}
+
+func TestScanSendsItsOwnRepliesAndTurnStatus(t *testing.T) {
+	planJSON := scanTestPlanJSON(scanTestItemJSON(TechServerLogic, "web/src/lib/pricing.ts", 1, `[]`))
+	client := &scanHistoryClient{run: func(call int, _ []ai.Message, _ ai.ChatOpts) (ai.Reply, error) {
+		switch call {
+		case 1:
+			return ai.Reply{Text: `{"action":"list","path":"web/src/lib"}`}, nil
+		case 2:
+			return ai.Reply{Text: `{"action":"read","path":"web/src/lib/pricing.ts"}`}, nil
+		default:
+			return ai.Reply{Text: planJSON}, nil
+		}
+	}}
+	plan, err := Scan(context.Background(), store.App{ID: 11, Name: "tq", Kind: "web", Root: scanTestFixture}, client, "fake-model", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if plan.Origin != OriginAI {
+		t.Fatalf("origin = %q, want ai", plan.Origin)
+	}
+	if len(client.msgs) != 3 {
+		t.Fatalf("the model was called %d time(s), want list, read, plan", len(client.msgs))
+	}
+	// The model has to see what it already asked; otherwise the conversation is
+	// a stream of tool output and it keeps exploring.
+	if !scanHasAssistantReply(client.msgs[1], `"action":"list"`) {
+		t.Error("the second call's history does not carry the model's first reply as an assistant message")
+	}
+	if !scanHasAssistantReply(client.msgs[2], `"action":"read"`) {
+		t.Error("the third call's history does not carry the model's second reply as an assistant message")
+	}
+	// Every tool result ends with the turn status line.
+	for i := 1; i < len(client.msgs); i++ {
+		last := scanLastMessage(client.msgs[i])
+		if last.Role != "user" {
+			t.Fatalf("call %d ends with a %q message, want the tool result as user", i+1, last.Role)
+		}
+		want := fmt.Sprintf("Turn %d of %d.", i, scanMaxTurns)
+		if !strings.Contains(last.Content, want) {
+			t.Errorf("call %d's last message does not carry %q: %q", i+1, want, last.Content)
+		}
+		if !strings.Contains(last.Content, "turns left") {
+			t.Errorf("call %d's status line does not say how many turns are left: %q", i+1, last.Content)
+		}
+		if !strings.Contains(last.Content, "KB of 200 KB used") {
+			t.Errorf("call %d's status line does not report the budget: %q", i+1, last.Content)
+		}
+	}
+}
+
+func TestScanForcesAPlanOnTheLastTwoTurns(t *testing.T) {
+	planJSON := scanTestPlanJSON(scanTestItemJSON(TechServerLogic, "web/src/lib/pricing.ts", 1, `[]`))
+	client := &scanHistoryClient{run: func(call int, _ []ai.Message, opts ai.ChatOpts) (ai.Reply, error) {
+		if string(opts.JSONSchema) != scanPlanOnlySchema {
+			// Explore forever, as the real model did before the fix.
+			return ai.Reply{Text: `{"action":"list","path":"web/src/lib"}`}, nil
+		}
+		if call == scanMaxTurns {
+			return ai.Reply{Text: planJSON}, nil
+		}
+		// Misbehave on the first forced turn: the loop must refuse the action
+		// and only a plan can end the loop.
+		return ai.Reply{Text: `{"action":"list","path":"."}`}, nil
+	}}
+	plan, err := Scan(context.Background(), store.App{ID: 12, Name: "tq", Kind: "web", Root: scanTestFixture}, client, "fake-model", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if plan.Origin != OriginAI {
+		t.Fatalf("origin = %q, want ai: the last turns must force a plan", plan.Origin)
+	}
+	if len(client.opts) != scanMaxTurns {
+		t.Fatalf("the model was called %d time(s), want the forced plan on turn %d", len(client.opts), scanMaxTurns)
+	}
+	for i := 0; i < scanMaxTurns-2; i++ {
+		if string(client.opts[i].JSONSchema) == scanPlanOnlySchema {
+			t.Errorf("turn %d already sent the plan-only schema; only the last two turns may", i+1)
+		}
+	}
+	for _, i := range []int{scanMaxTurns - 2, scanMaxTurns - 1} {
+		if string(client.opts[i].JSONSchema) != scanPlanOnlySchema {
+			t.Errorf("turn %d did not send the plan-only schema", i+1)
+		}
+	}
+	// The refused list action must have been answered with the demand, not
+	// silently retried.
+	if !strings.Contains(scanLastMessage(client.msgs[scanMaxTurns-1]).Content, "Only a plan is accepted now") {
+		t.Errorf("the first forced turn did not tell the model a plan is required: %q",
+			scanLastMessage(client.msgs[scanMaxTurns-1]).Content)
+	}
+	if !strings.Contains(scanLastMessage(client.msgs[scanMaxTurns-1]).Content, "1 turn left") {
+		t.Errorf("the forced turn does not report the last turn: %q",
+			scanLastMessage(client.msgs[scanMaxTurns-1]).Content)
+	}
+}
+
+func TestScanPlanFeedbackListsEveryProblem(t *testing.T) {
+	bad := scanTestPlanJSON(
+		scanTestItemJSON("C-invented", "web/src/lib/pricing.ts", 1, `[]`),
+		scanTestItemJSON(TechDotnetAOT, "web/src/lib/pricing.ts", 1, `[]`),
+		scanTestItemJSON(TechSourcemaps, "web/vite.config.ts", 9999, `[]`),
+	)
+	good := scanTestPlanJSON(scanTestItemJSON(TechServerLogic, "web/src/lib/pricing.ts", 1, `[]`))
+	client := &scanHistoryClient{run: func(call int, _ []ai.Message, _ ai.ChatOpts) (ai.Reply, error) {
+		if call == 1 {
+			return ai.Reply{Text: bad}, nil
+		}
+		return ai.Reply{Text: good}, nil
+	}}
+	plan, err := Scan(context.Background(), store.App{ID: 13, Name: "tq", Kind: "web", Root: scanTestFixture}, client, "fake-model", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if plan.Origin != OriginAI {
+		t.Fatalf("origin = %q, want ai after the corrected plan", plan.Origin)
+	}
+	feedback := scanLastMessage(client.msgs[1]).Content
+	for _, want := range []string{
+		"item C-invented: unknown technique id",
+		"item " + TechDotnetAOT + ": does not apply to this app's stack",
+		"past the end of the file",
+		"turns left",
+	} {
+		if !strings.Contains(feedback, want) {
+			t.Errorf("validation feedback does not name %q: %q", want, feedback)
+		}
+	}
+}
+
+func TestScanTemplateWrappersAreNotServerLogic(t *testing.T) {
+	// A client whose quote and price calls only reach the API owns no pricing
+	// rule; the template plan must not tell the owner to move logic that
+	// already runs on the server.
+	root := t.TempDir()
+	scanTestWriteFile(t, root, "package.json", `{"name":"wrapped","dependencies":{"react":"^19","vite":"^7"},"scripts":{"build":"vite build"}}`)
+	scanTestWriteFile(t, root, "vite.config.ts", "export default { build: { sourcemap: true } }\n")
+	scanTestWriteFile(t, root, "src/api.ts", jewelTestWrapperAPI)
+
+	plan, err := Scan(context.Background(), store.App{ID: 22, Name: "wrapped", Kind: "web", Root: root}, nil, "", nil)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if plan.Origin != OriginTemplate {
+		t.Fatalf("origin = %q, want template", plan.Origin)
+	}
+	for _, it := range plan.Items {
+		if it.ID == TechServerLogic {
+			t.Fatalf("the template plan still asks to move client logic: %+v", it)
+		}
+	}
+	for _, j := range plan.CrownJewels {
+		if j.Client {
+			t.Errorf("client jewel %s:%d %s: only endpoint wrappers ship in this tree", j.File, j.Line, j.Name)
+		}
+	}
+	if len(plan.Items) == 0 {
+		t.Fatal("the template plan has no items, so the empty server-logic check proves nothing")
 	}
 }

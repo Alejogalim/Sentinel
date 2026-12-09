@@ -79,6 +79,15 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 			Call:        e.toolPlantCanaries,
 		},
 		{
+			// Write is set because the call stores a plan and starts a measurement;
+			// no file is written and no --write root is needed.
+			Name:        "submit_hardening_plan",
+			Write:       true,
+			Description: "Submit the hardening plan you read from the app's folder (the analysis prompt's deliverable). Sentinel runs the same gates as its cloud scan — catalog ids only, stack match, evidence file:line that exists inside the folder, at most six items, catalog strength and risk — stores the plan with origin agent, and starts a measurement of the app. Changes no file. A rejected plan answers isError with the problems to fix. If Sentinel is already running a job on the app, nothing is stored and the call answers a retryable conflict: submit the same plan again in a minute. At most 10 submissions per session.",
+			InputSchema: submitPlanSchema(),
+			Call:        e.toolSubmitHardeningPlan,
+		},
+		{
 			// Write is set because the call stores a dismissal; no file changes and no --write is needed.
 			Name:        "dismiss_finding",
 			Write:       true,
@@ -89,11 +98,29 @@ func (e *mcpEnv) writeTools() []mcp.Tool {
 	}
 }
 
+// readOnlyDropped are the tools an analysis hand-off (a session with no --write
+// root) is not offered: apply_fix writes a file, verify_fix with build:true runs
+// the project's own build, and plant_canaries / dismiss_finding change the
+// user's Tripwire and Dragnet state, which an analysis has no business touching.
+// submit_hardening_plan, which stores only the analysis result, stays.
+var readOnlyDropped = map[string]bool{"apply_fix": true, "verify_fix": true, "plant_canaries": true, "dismiss_finding": true}
+
 // allTools is every tool the server offers: the read tools, then the fix tools,
-// then the setup and measure tools.
+// then the setup and measure tools. In a read-only session the app-writing tools
+// are dropped from the list.
 func (e *mcpEnv) allTools() []mcp.Tool {
 	out := append(e.tools(), e.writeTools()...)
-	return append(out, e.setupTools()...)
+	out = append(out, e.setupTools()...)
+	if !e.readOnly {
+		return out
+	}
+	kept := make([]mcp.Tool, 0, len(out))
+	for _, t := range out {
+		if !readOnlyDropped[t.Name] {
+			kept = append(kept, t)
+		}
+	}
+	return kept
 }
 
 // toolProtect is protect: the P-perimeter preview, with the command that starts
@@ -1577,4 +1604,112 @@ func errCodeOf(err error) string {
 		return te.Code
 	}
 	return "internal"
+}
+
+// mcpSubmitPlanCap is how many hardening plans one MCP session may submit. The
+// analysis prompt asks for at most three; the cap is the hard edge behind it, so
+// a loop that keeps resubmitting the same rejected plan spends its budget and
+// stops, and Sentinel never measures the same app without end.
+const mcpSubmitPlanCap = 10
+
+// submitPlanSchema is the tool's input schema: the app, the agent the user picked
+// and the plan in the shape carbon.AcceptPlan reads. The plan's own schema comes
+// from carbon, so the ids the tool advertises are the catalog's, not a copy.
+func submitPlanSchema() json.RawMessage {
+	return schema(`{"appId":{"type":"integer","minimum":1},"agent":{"type":"string","minLength":1},"model":{"type":"string","minLength":1},"plan":`+string(carbon.SubmittedPlanSchema())+`}`, []string{"appId", "plan"})
+}
+
+// toolSubmitHardeningPlan takes the analysis the agent did and turns it into
+// Carbon's stored plan: the same validation gates as the cloud scan (AcceptPlan),
+// then the plan is saved and the app is measured, exactly as POST
+// /api/carbon/measure does. A rejected plan is a tool error that lists every
+// problem, so the agent can fix what was dropped and submit again. Nothing here
+// writes a file in the app's folder.
+func (e *mcpEnv) toolSubmitHardeningPlan(ctx context.Context, args json.RawMessage) (out any, err error) {
+	var a struct {
+		AppID int64                `json:"appId"`
+		Agent string               `json:"agent"`
+		Model string               `json:"model"`
+		Plan  carbon.SubmittedPlan `json:"plan"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	defer func() {
+		e.audit("submit_hardening_plan", a.AppID, "", "", false, err == nil, errCodeOf(err))
+	}()
+
+	app, err := e.app(ctx, a.AppID)
+	if err != nil {
+		return nil, err
+	}
+	if e.submitted >= mcpSubmitPlanCap {
+		return nil, &mcp.ToolError{
+			Code:    "budget_spent",
+			Message: fmt.Sprintf("this session has submitted %d hardening plans; the limit is %d", e.submitted, mcpSubmitPlanCap),
+		}
+	}
+
+	plan, problems, err := carbon.AcceptPlan(ctx, app, a.Plan, strings.TrimSpace(a.Agent), strings.TrimSpace(a.Model))
+	if errors.Is(err, carbon.ErrPlanRejected) {
+		e.submitted++ // a rejected plan spends one of the session's tries
+		msg := "the plan was rejected and nothing was stored"
+		if len(problems) > 0 {
+			msg += ": " + strings.Join(problems, "; ")
+		}
+		return nil, &mcp.ToolError{Code: "invalid_input", Message: msg}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if problems == nil {
+		problems = []string{}
+	}
+
+	// The app's job slot is taken before anything is stored: the plan and its
+	// measurement are one unit, so a scan, a measure or a verify already holding
+	// the app refuses this submission instead of racing it over the same folder.
+	// Saving the plan is the job's first step, and the tool answers only once it
+	// is written; the measurement follows in the background.
+	saved := make(chan error, 1)
+	job, err := carbon.Start(app.ID, carbon.JobKindMeasure, func(ctx context.Context, progress carbon.Progress) error {
+		if err := carbon.SavePlan(ctx, e.st, plan); err != nil {
+			saved <- err
+			return err
+		}
+		saved <- nil
+		return carbonMeasureRun(e.st, app, plan)(ctx, progress)
+	})
+	switch {
+	case errors.Is(err, carbon.ErrJobRunning):
+		// Nothing was stored and the try is not spent: the same plan can be
+		// submitted again once that job ends.
+		return nil, &mcp.ToolError{
+			Code:    "conflict",
+			Message: fmt.Sprintf("Sentinel is busy with a %s on this app; submit again in a minute", job.Kind),
+		}
+	case err != nil:
+		return nil, err
+	}
+	e.submitted++
+	select {
+	case err := <-saved:
+		if err != nil {
+			return nil, err
+		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
+	items := make([]map[string]any, 0, len(plan.Items))
+	for _, item := range plan.Items {
+		items = append(items, map[string]any{"id": item.ID, "title": item.Title})
+	}
+	return map[string]any{
+		"accepted":  true,
+		"items":     items,
+		"problems":  problems,
+		"measuring": true,
+		"next":      "Your plan is in Sentinel → Fortify → Carbon. Do not change any file: the user starts hardening from there.",
+	}, nil
 }
