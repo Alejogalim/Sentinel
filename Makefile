@@ -11,7 +11,7 @@ export
 
 # Ports `make dev` owns. A second `make dev` over a live one fails half-way
 # (the new core loses :7710 and the window says "core is not running").
-DEV_PORTS := 7700 7701 7710 8000 8080 5173 5174 34115
+DEV_PORTS := 7700 7701 7710 8000 8080 5173 5174 5175 34115
 
 comma := ,
 

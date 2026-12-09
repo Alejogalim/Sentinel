@@ -425,13 +425,15 @@ export type TrapPublish = {
 export type WitnessView = {
   id: number
   digest: string
+  /** Stable fingerprint of the files only; the history groups by this. */
+  contentDigest: string
   created: string
   subjectName: string
   kind: 'folder' | 'url'
   fileCount: number
-  /** A timestamp token is present. Press Verify to check it. */
+  /** A timestamp token is present. Press Check to verify it. */
   tsa: boolean
-  /** A transparency-log entry is present. Press Verify to check it. */
+  /** A transparency-log entry is present. Press Check to verify it. */
   rekor: boolean
   /** The authority that signed, and its own attested time. */
   tsaUrl?: string
@@ -441,17 +443,33 @@ export type WitnessView = {
   notes?: string[]
   /** Canaries the bundle names but did not find in the files. */
   canariesMissing?: string[]
+  /** Where each mark was found, for the detail view. */
+  canaryChecks?: { value: string; file?: string; line?: number; found: boolean }[]
+  /** True for a pre-v2 bundle whose date is not covered by the digest. */
+  legacy?: boolean
   /** "sha256-v2" or empty for a pre-v2 bundle. */
   digestAlg?: string
+  /** The public-log entry, for the detail view. */
+  rekorUuid?: string
+  rekorIndex?: number
+  /** Why a half is missing, when the snapshot could say. */
+  warnings?: string[]
 }
 
 /** What POST /api/witness/verify reports about one bundle. */
 export type VerifyResult = {
   ok: boolean
+  /** The bundle's own claims still hash to its digest. */
   digest: boolean
   tsa: boolean
   rekor: boolean
   problems?: string[]
+  /** The token's own time, not the editable bundle field. */
+  attestedTime?: string
+  /** Only meaningful when subjectChecked is true. */
+  matchesCurrent: boolean
+  subjectChecked: boolean
+  subjectError?: string
   /** Files whose hash no longer matches, named so the user knows what moved. */
   changed?: string[]
 }
@@ -476,6 +494,8 @@ export type EvidenceVerify = {
   items: boolean
   chain: boolean
   sig: boolean
+  /** The embedded witness bundle checked out and is older than the pack. */
+  witness: boolean
   version: number
   app?: string
   created?: string
@@ -493,7 +513,15 @@ export type EvidenceManifest = {
   decoded: { hits: unknown[]; sessions: unknown[]; candidates?: unknown[] }
   sessions: EvidenceSession[]
   chain: { lines: number; chained: number; legacy: number; ok: boolean; problems?: string[] }
-  witness?: { digest: string; created: string; tsa: boolean; rekor: boolean }
+  witness?: {
+    digest: string
+    created: string
+    attestedTime?: string
+    tsa: boolean
+    rekor: boolean
+    canariesMissing?: string[]
+    notes?: number
+  }
   items: { name: string; kind: string; sha256: string }[]
   digest: string
   warnings?: string[]
@@ -531,11 +559,22 @@ export type WitnessBundle = {
     files: { path: string; sha256: string }[]
     screenshots?: { name: string; sha256: string }[]
   }
+  digestAlg?: string
   canaries: string[]
+  canaryChecks?: { value: string; file?: string; line?: number; found: boolean }[]
+  notes?: string[]
   created: string
   digest: string
-  tsa?: { url: string; token: string }
-  rekor?: { uuid: string; logIndex: number; inclusionProof?: unknown }
+  tsa?: { url: string; token: string; genTime?: string; anchor?: string }
+  rekor?: {
+    uuid: string
+    logIndex: number
+    logID?: string
+    integratedTime?: number
+    body?: string
+    publicKey?: string
+    inclusionProof?: unknown
+  }
 }
 
 /** One fake thing only a flagged session may find. The canary marks what it copies. */

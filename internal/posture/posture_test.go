@@ -22,6 +22,7 @@ type fixture struct {
 	hits     []store.NightscopeHit
 	leaks    []dragnet.Finding
 	report   store.VantageRecord
+	witness  []store.WitnessRecord
 }
 
 func (f fixture) GetApp(context.Context, int64) (store.App, error) { return f.app, nil }
@@ -35,6 +36,9 @@ func (f fixture) ListVantageFindings(context.Context, int64, string) ([]store.Va
 func (f fixture) ListCanaries(context.Context, int64) ([]store.Canary, error) { return f.canaries, nil }
 func (f fixture) ListNightscopeHits(context.Context, int64, int) ([]store.NightscopeHit, error) {
 	return f.hits, nil
+}
+func (f fixture) ListWitness(context.Context, int64) ([]store.WitnessRecord, error) {
+	return f.witness, nil
 }
 func (f fixture) LoadReport(context.Context, int64) (dragnet.Report, bool, error) {
 	return dragnet.Report{Findings: f.leaks}, true, nil
@@ -329,4 +333,18 @@ func contains(hay, needle string) bool {
 		}
 		return false
 	})()
+}
+
+func TestBuildSeesAWitnessProof(t *testing.T) {
+	f := fixture{
+		app:     store.App{ID: 1, Name: "tradequote"},
+		witness: []store.WitnessRecord{{ID: 4, AppID: 1, Created: time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)}},
+	}
+	snap, err := Build(context.Background(), f, 1, GatewayCounts{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !snap.Inputs.Witnessed {
+		t.Fatal("a stored witness bundle must count as a proof")
+	}
 }

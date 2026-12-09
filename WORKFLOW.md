@@ -204,7 +204,12 @@ PUT    /api/settings { ai:{...} }         -> same as GET; an empty apiKey keeps 
 POST   /api/witness/snapshot { appId }    -> witness view (hashes, digest, TSA/Rekor state)
 GET    /api/witness/bundles?appId=        -> [ witness view ]
 GET    /api/witness/bundle?appId=&bundleId= -> <app>.witness.json
-POST   /api/witness/verify { appId, bundleId } -> { ok, digest, tsa, rekor, problems?, changed? }
+POST   /api/witness/verify { appId, bundleId } -> { ok, digest, tsa, rekor,
+                                             attestedTime?, matchesCurrent, subjectChecked, subjectError?,
+                                             problems?, changed? }
+                                         // ok = the stored proof is valid (bundle digest + time + log).
+                                         // matchesCurrent is a separate answer; a changed app is not a broken proof.
+                                         // The route returns 200 with subjectChecked:false when the app is gone.
 POST   /api/maze/draft { appId }          -> { bundle, problems[] } (no Tripwire canaries → no decoys; SENTINEL_MAZE_CONTACT sets the honest-file contact)
 POST   /api/maze/approve { appId }        -> { bundle, problems[], approved } (signs it)
 GET    /api/maze/bundle?appId=            -> signed bundle (404 before approval)
@@ -933,13 +938,21 @@ tripwire:
 // Witness bundle — <app>.witness.json
 { "v": 1, "subject": { "kind": "folder|url", "name": "tradequote",
     "files": [{ "path": "...", "sha256": "..." }], "screenshots": [{ "name": "...", "sha256": "..." }] },
+  "digestAlg": "sha256-v2", // omitted on pre-v2 bundles
   "canaries": ["<function canary>", "<sku canary>"],
-  "created": "...", "digest": "sha256 of canonical (sorted keys, Go JSON; not RFC 8785) subject+canaries",
-  "tsa": { "url": "https://freetsa.org/tsr", "token": "base64" },
+  "canaryChecks": [{ "value": "...", "file": "src/x.ts", "line": 12, "found": true }],
+  "notes": ["..."], // what the walk left out: caps, unreadable paths
+  "created": "...", "digest": "sha256-v2 over v, digestAlg, created, subject, canaries, canaryChecks and notes",
+  // The v2 digest covers the date and the claims; the original rule (empty digestAlg) covered only subject+canaries.
+  "tsa": { "url": "https://freetsa.org/tsr", "token": "base64", "genTime": "...", "anchor": "freetsa-embedded|system-roots" },
   // tsa.url is FreeTSA, DigiCert (http://timestamp.digicert.com) or Sectigo (http://timestamp.sectigo.com):
   // the first authority that grants a token is recorded; SENTINEL_TSA_URLS overrides the list.
   // A FreeTSA token verifies against the embedded root; any other against the OS trust store. Both offline.
-  "rekor": { "uuid": "...", "logIndex": 0, "inclusionProof": {} } }
+  // genTime is a stored copy; verification compares it with the token's own time.
+  "rekor": { "uuid": "...", "logIndex": 0, "logID": "...", "integratedTime": 0,
+             "body": "base64", "publicKey": "PEM", "inclusionProof": {} } }
+// A witness view adds contentDigest (files only, for grouping), canaryChecks,
+// legacy, digestAlg, tsaGenTime (token time), rekorUuid/rekorIndex and warnings.
 ```
 
 ```jsonc
@@ -958,7 +971,9 @@ POST /api/witness/evidence { appId, suspect:{ root? | url? | text? }, bundleId? 
                              -> { id, manifest, verify, warnings? } (201; exactly one suspect field)
 GET  /api/witness/evidence/list?appId= -> [ { id, file, app, appId, created, sessions, hits, chainOk, signed } ]
 GET  /api/witness/evidence?id=         -> application/zip (404 unknown or a path in the id)
-POST /api/witness/evidence/verify { id } -> { ok, items, chain, sig, version, app, created, sessions, problems? }
+POST /api/witness/evidence/verify { id } -> { ok, items, chain, sig, witness, version, app, created, sessions, problems? }
+// ok requires witness: a pack that cites no verified Witness bundle can be
+// internally consistent, but it cannot show that the marks predate the copy.
 // manifest = { v, created, app:{id,name,kind,url,root}, suspect, canaries[],
 //   decoded:{hits[],sessions[],candidates[],skipped?},
 //   sessions:[{ session, evidence[], firstSeen?, ip?, ua?, requests?, level?, risk?,
@@ -982,7 +997,9 @@ POST /api/witness/evidence/verify { id } -> { ok, items, chain, sig, version, ap
 // Perimeter now persists sessions and decoy/canary events to the shared store
 // (migration 0023); the live map is still the only thing used to score.
 //
-// CLI: sentinel-vantage witness evidence --app <id|name> (--root DIR | --url URL | --text FILE)
+// CLI: sentinel-vantage witness verify <file> [--self] [--root DIR | --url URL] [--offline]
+//        --self checks bundle integrity, the timestamp and the log proof with no folder.
+//      sentinel-vantage witness evidence --app <id|name> (--root DIR | --url URL | --text FILE)
 //        [--out pack.zip] [--json]
 //      sentinel-vantage witness pack <file.zip>     verify a pack with no store and no network
 ```

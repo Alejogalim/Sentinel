@@ -104,15 +104,29 @@ type Rekor struct {
 }
 
 // VerifyResult is what the UI and the CLI print.
+//
+// It answers two separate questions and never collapses them:
+//
+//   - Is the stored proof intact? Digest, TSA and Rekor are about the bundle.
+//   - Does the app still match the recorded version? MatchesCurrent and Changed
+//     are about the folder or URL as it is now.
+//
+// OK is the first question only. A normal code change makes MatchesCurrent
+// false; it does not make a valid historical proof invalid.
 type VerifyResult struct {
 	OK       bool     `json:"ok"`
-	Digest   bool     `json:"digest"` // recomputed digest matches the bundle
+	Digest   bool     `json:"digest"` // the bundle's own claims still hash to its digest
 	TSA      bool     `json:"tsa"`
 	Rekor    bool     `json:"rekor"`
 	Problems []string `json:"problems,omitempty"`
-	// Changed lists files whose hash no longer matches the bundle, so the user
-	// is told which file moved rather than that "verification failed".
-	Changed []string `json:"changed,omitempty"`
+	// AttestedTime is the timestamp token's own time, when one parses. It is
+	// the date a third party can check, never the bundle's editable GenTime.
+	AttestedTime string `json:"attestedTime,omitempty"`
+	// MatchesCurrent and Changed are only meaningful when SubjectChecked is true.
+	MatchesCurrent bool     `json:"matchesCurrent"`
+	SubjectChecked bool     `json:"subjectChecked"`
+	SubjectError   string   `json:"subjectError,omitempty"`
+	Changed        []string `json:"changed,omitempty"`
 }
 
 // Digest is SHA-256 over canonical JSON (sorted keys, Go encoding/json escaping) of the
@@ -276,66 +290,114 @@ func Load(path string) (Bundle, error) {
 	return b, nil
 }
 
-// CheckSubject recomputes the digest and reports which files no longer match.
-// It needs the subject as it is now, so a caller re-reads the folder (or URL)
-// and passes the fresh hashes.
-func CheckSubject(b Bundle, current Subject) VerifyResult {
+// CheckBundle proves the stored proof is internally consistent: the digest is
+// recomputed from the bundle's own claims. It needs no folder, no network and no
+// private key, so a proof file can still be checked after the app is gone.
+func CheckBundle(b Bundle) VerifyResult {
 	res := VerifyResult{}
 	if b.Digest == "" {
 		res.Problems = append(res.Problems, "bundle has no digest")
 		return res
 	}
-	// Recompute with the subject as it is now, under the rule the bundle was
-	// written with. The bundle's own claims (created, notes, canary sitings)
-	// come from the bundle, so editing any of them breaks the digest too.
-	fresh := b
-	fresh.Subject = current
-	d, err := expectedDigest(fresh)
+	d, err := expectedDigest(b)
 	if err != nil {
-		res.Problems = append(res.Problems, "cannot hash subject: "+err.Error())
+		res.Problems = append(res.Problems, "cannot hash the bundle's claims: "+err.Error())
 		return res
 	}
 	res.Digest = d == b.Digest
 	if !res.Digest {
-		// Under the v2 rule the digest also covers the date, the notes and the
-		// canary sitings, so naming only the subject would send a reader looking
-		// in the wrong place.
+		// Under the v2 rule the digest covers the date, notes and canary
+		// sitings as well as the files, so a reader must not be sent looking
+		// only at the folder.
 		if b.DigestAlg == "" {
-			res.Problems = append(res.Problems, "subject changed since it was witnessed")
+			res.Problems = append(res.Problems, "the legacy bundle's subject or canary list was edited after it was witnessed")
 		} else {
-			res.Problems = append(res.Problems, "the bundle no longer matches its digest: the subject, the date, the notes or the canary sitings were edited after it was stamped")
+			res.Problems = append(res.Problems, "the bundle does not match its digest: the files, the date, the notes or the canary sitings were edited after it was stamped")
 		}
 	}
-
-	old := map[string]string{}
-	for _, f := range b.Subject.Files {
-		old[f.Path] = f.SHA256
-	}
-	for _, f := range current.Files {
-		prev, ok := old[f.Path]
-		if !ok {
-			res.Changed = append(res.Changed, f.Path+" (new)")
-			continue
-		}
-		if prev != f.SHA256 {
-			res.Changed = append(res.Changed, f.Path)
-		}
-		delete(old, f.Path)
-	}
-	for p := range old {
-		res.Changed = append(res.Changed, p+" (removed)")
-	}
-	sort.Strings(res.Changed)
-
 	res.OK = res.Digest
 	return res
 }
 
-// When is the date a reader should quote: the authority's attested time when
-// there is one, otherwise the bundle's own claim. It never invents a time.
+// CompareSubject answers the other question: does the app as it is now still
+// contain the version that was recorded? It does not touch the bundle's proof.
+func CompareSubject(b Bundle, current Subject) (bool, []string) {
+	old := map[string]string{}
+	for _, f := range b.Subject.Files {
+		old[f.Path] = f.SHA256
+	}
+	changed := make([]string, 0)
+	for _, f := range current.Files {
+		prev, ok := old[f.Path]
+		if !ok {
+			changed = append(changed, f.Path+" (new)")
+			continue
+		}
+		if prev != f.SHA256 {
+			changed = append(changed, f.Path)
+		}
+		delete(old, f.Path)
+	}
+	for p := range old {
+		changed = append(changed, p+" (removed)")
+	}
+	sort.Strings(changed)
+	return len(changed) == 0, changed
+}
+
+// CheckSubject is kept for callers that want both questions in one result. The
+// Digest field is bundle integrity, not a match against current; MatchesCurrent
+// says whether the files still match. Use CheckBundle + CompareSubject when the
+// two answers need to be shown separately.
+func CheckSubject(b Bundle, current Subject) VerifyResult {
+	res := CheckBundle(b)
+	res.SubjectChecked = true
+	res.MatchesCurrent, res.Changed = CompareSubject(b, current)
+	return res
+}
+
+// SubjectDigest is the content fingerprint: a stable hash of the file paths and
+// hashes, with no date, notes or canaries. The proof digest deliberately covers
+// the recording time (so a date cannot be edited), which means two recordings of
+// the same content have different proof digests. This one is what the history
+// groups by.
+func SubjectDigest(subject Subject) string {
+	files := make([]FileHash, len(subject.Files))
+	copy(files, subject.Files)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	h := sha256.New()
+	for _, f := range files {
+		h.Write([]byte(f.Path))
+		h.Write([]byte{0})
+		h.Write([]byte(f.SHA256))
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// When is the date a reader should quote: the timestamp token's own time when
+// it parses, otherwise the bundle's recorded GenTime, otherwise the owner's
+// claim. It never invents a time.
 func (b Bundle) When() string {
+	if t, ok := AttestedTime(b); ok {
+		return t
+	}
 	if b.TSA != nil && b.TSA.GenTime != "" {
 		return b.TSA.GenTime
 	}
 	return b.Created
+}
+
+// AttestedTime returns the timestamp token's own genTime, parsed from the token
+// rather than trusted from the editable GenTime field. ok is false when there is
+// no token or it cannot be parsed.
+func AttestedTime(b Bundle) (string, bool) {
+	if b.TSA == nil || b.TSA.Token == "" {
+		return "", false
+	}
+	t, err := tokenTime(b.TSA.Token)
+	if err != nil {
+		return "", false
+	}
+	return t.UTC().Format(time.RFC3339), true
 }

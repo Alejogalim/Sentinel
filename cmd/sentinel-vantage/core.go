@@ -507,14 +507,15 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 
 	// witnessView is the timeline row; the full bundle stays in the store.
 	type witnessView struct {
-		ID          int64  `json:"id"`
-		Digest      string `json:"digest"`
-		Created     string `json:"created"`
-		SubjectName string `json:"subjectName"`
-		Kind        string `json:"kind"`
-		FileCount   int    `json:"fileCount"`
-		TSA         bool   `json:"tsa"`
-		Rekor       bool   `json:"rekor"`
+		ID            int64  `json:"id"`
+		Digest        string `json:"digest"`
+		ContentDigest string `json:"contentDigest"`
+		Created       string `json:"created"`
+		SubjectName   string `json:"subjectName"`
+		Kind          string `json:"kind"`
+		FileCount     int    `json:"fileCount"`
+		TSA           bool   `json:"tsa"`
+		Rekor         bool   `json:"rekor"`
 		// What the timestamp actually says, and which trust set proved it. The
 		// screen must show this rather than the bundle's own Created field,
 		// which is a claim the owner writes.
@@ -522,29 +523,45 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		TSAGenTime string `json:"tsaGenTime,omitempty"`
 		TSAAnchor  string `json:"tsaAnchor,omitempty"`
 		// Notes are what the snapshot left out; CanariesMissing are claims the
-		// bundle names but the files did not contain.
-		Notes           []string `json:"notes,omitempty"`
-		CanariesMissing []string `json:"canariesMissing,omitempty"`
-		DigestAlg       string   `json:"digestAlg,omitempty"`
-		Warnings        []string `json:"warnings,omitempty"`
+		// bundle names but the files did not contain. CanaryChecks carries the
+		// file:line for the marks that were found.
+		Notes           []string              `json:"notes,omitempty"`
+		CanariesMissing []string              `json:"canariesMissing,omitempty"`
+		CanaryChecks    []witness.CanaryCheck `json:"canaryChecks,omitempty"`
+		Legacy          bool                  `json:"legacy,omitempty"`
+		DigestAlg       string                `json:"digestAlg,omitempty"`
+		RekorUUID       string                `json:"rekorUuid,omitempty"`
+		RekorIndex      int64                 `json:"rekorIndex,omitempty"`
+		Warnings        []string              `json:"warnings,omitempty"`
 	}
 
 	viewOf := func(id int64, b witness.Bundle, warnings []string) witnessView {
 		v := witnessView{
-			ID:          id,
-			Digest:      b.Digest,
-			Created:     b.Created,
-			SubjectName: b.Subject.Name,
-			Kind:        b.Subject.Kind,
-			FileCount:   len(b.Subject.Files),
-			TSA:         b.TSA != nil,
-			Rekor:       b.Rekor != nil,
-			Notes:       b.Notes,
-			DigestAlg:   b.DigestAlg,
-			Warnings:    warnings,
+			ID:            id,
+			Digest:        b.Digest,
+			ContentDigest: witness.SubjectDigest(b.Subject),
+			Created:       b.Created,
+			SubjectName:   b.Subject.Name,
+			Kind:          b.Subject.Kind,
+			FileCount:     len(b.Subject.Files),
+			TSA:           b.TSA != nil,
+			Rekor:         b.Rekor != nil,
+			Notes:         b.Notes,
+			CanaryChecks:  b.CanaryChecks,
+			Legacy:        b.DigestAlg == "",
+			DigestAlg:     b.DigestAlg,
+			Warnings:      warnings,
 		}
 		if b.TSA != nil {
-			v.TSAURL, v.TSAGenTime, v.TSAAnchor = b.TSA.URL, b.TSA.GenTime, b.TSA.Anchor
+			v.TSAURL, v.TSAAnchor = b.TSA.URL, b.TSA.Anchor
+			if at, ok := witness.AttestedTime(b); ok {
+				v.TSAGenTime = at
+			} else if b.TSA.GenTime != "" {
+				v.TSAGenTime = b.TSA.GenTime
+			}
+		}
+		if b.Rekor != nil {
+			v.RekorUUID, v.RekorIndex = b.Rekor.UUID, b.Rekor.LogIndex
 		}
 		for _, c := range b.CanaryChecks {
 			if !c.Found {
@@ -554,16 +571,34 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		return v
 	}
 
+	// newestWitness returns the most recently stored bundle for an app. It is
+	// only used to decide whether a background snapshot would repeat content.
+	newestWitness := func(ctx context.Context, appID int64) (witness.Bundle, bool) {
+		records, err := st.ListWitness(ctx, appID)
+		if err != nil || len(records) == 0 {
+			return witness.Bundle{}, false
+		}
+		var b witness.Bundle
+		if err := json.Unmarshal(records[0].Bundle, &b); err != nil {
+			return witness.Bundle{}, false
+		}
+		return b, true
+	}
+
 	// takeWitness snapshots the app and asks for both proofs. A failing proof is
 	// a warning, not a failure: an offline machine must still produce a bundle
-	// that says "FreeTSA pending" rather than refusing to witness anything.
-	takeWitness := func(ctx context.Context, app store.App) (witness.Bundle, []string, error) {
-		// Canaries are chosen before the walk, not after: a canary the snapshot
-		// cannot find in the files is a mark that was declared, not planted, and
-		// the bundle has to say which it is.
-		cans, err := tripwire.Ensure(ctx, st, app, 1)
+	// that says what it has rather than refusing to witness anything.
+	//
+	// dedupe is for the background snapshot after a scan: when the content is
+	// identical to the newest record there is nothing new to prove, so it skips
+	// the timestamp/log calls and the row. A manual record always creates one.
+	takeWitness := func(ctx context.Context, app store.App, dedupe bool) (witness.Bundle, []string, bool, error) {
+		// Existing marks only. Witness must not mint a protection set as a side
+		// effect: unplanted marks are noise, and a URL page cannot carry a
+		// planted source mark at all.
+		cans, err := tripwire.List(ctx, st, app.ID)
 		if err != nil {
-			return witness.Bundle{}, nil, err
+			return witness.Bundle{}, nil, false, err
 		}
 		values := tripwire.Values(cans)
 
@@ -577,21 +612,27 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		// from its live page instead, where no planted canary can be located.
 		if strings.TrimSpace(app.Root) == "" {
 			if strings.TrimSpace(app.URL) == "" {
-				return witness.Bundle{}, nil, errAppNoURL
+				return witness.Bundle{}, nil, false, errAppNoURL
 			}
 			subj, err = witness.SnapshotURL(ctx, app.URL)
-			for _, v := range values {
-				checks = append(checks, witness.CanaryCheck{Value: v, Found: false})
-			}
+			// No checks: the page was not searched for marks, so claiming any
+			// were "not found" would be a fact the snapshot does not have.
 		} else {
 			subj, notes, checks, err = witness.SnapshotFolderChecked(ctx, app.Root, witness.DefaultSnapshotLimits(), values)
 		}
 		if err != nil {
-			return witness.Bundle{}, nil, err
+			return witness.Bundle{}, nil, false, err
 		}
 		b, err := witness.NewWith(subj, values, checks, notes, time.Now())
 		if err != nil {
-			return witness.Bundle{}, nil, err
+			return witness.Bundle{}, nil, false, err
+		}
+		if dedupe {
+			// The proof digest covers the recording time, so it cannot group
+			// identical content. The content fingerprint can.
+			if latest, ok := newestWitness(ctx, app.ID); ok && witness.SubjectDigest(latest.Subject) == witness.SubjectDigest(b.Subject) {
+				return b, nil, true, nil
+			}
 		}
 		var warnings []string
 		if tsa, err := witness.Stamp(ctx, b); err != nil {
@@ -604,7 +645,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		} else {
 			b.Rekor = &rk
 		}
-		return b, warnings, nil
+		return b, warnings, false, nil
 	}
 
 	saveWitness := func(ctx context.Context, appID int64, b witness.Bundle, warnings []string) (witnessView, error) {
@@ -690,20 +731,34 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 
 		writeJSON(w, http.StatusOK, rep)
 
-		// Auto-snapshot after every scan, in the background: FreeTSA and Rekor
-		// take seconds, and a scan should not wait for a proof to be filed. A
-		// failure is logged and shown in the Witness screen as a pending half.
+		// Auto-snapshot after a scan, in the background: the timestamp and log
+		// take seconds, and a scan should not wait for a proof. Identical
+		// content is skipped, so repeated scans do not flood the timeline. A
+		// failure is logged; the screen reports a missing half honestly.
 		go func(app store.App) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
-			b, warnings, err := takeWitness(ctx, app)
+			b, warnings, skipped, err := takeWitness(ctx, app, true)
 			if err != nil {
 				log.Printf("witness: auto-snapshot for %s failed: %v", app.Name, err)
 				return
 			}
-			if _, err := saveWitness(ctx, app.ID, b, warnings); err != nil {
-				log.Printf("witness: saving auto-snapshot for %s failed: %v", app.Name, err)
+			if skipped {
+				log.Printf("witness: auto-snapshot for %s skipped; content unchanged", app.Name)
+				return
 			}
+			view, err := saveWitness(ctx, app.ID, b, warnings)
+			if err != nil {
+				log.Printf("witness: saving auto-snapshot for %s failed: %v", app.Name, err)
+				return
+			}
+			bus.Publish(events.Event{
+				TS:      time.Now().UTC(),
+				Session: "witness",
+				Kind:    events.KindScore,
+				Path:    app.Root,
+				Reason:  fmt.Sprintf("witness: auto-snapshot %d for %s (%s)", view.ID, app.Name, view.Digest[:12]),
+			})
 		}(target)
 	})
 
@@ -955,7 +1010,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 		defer cancel()
-		b, warnings, err := takeWitness(ctx, target)
+		b, warnings, _, err := takeWitness(ctx, target, false)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err)
 			return
@@ -1052,30 +1107,34 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		// Re-read the subject now: verification is about whether the app still
-		// matches what was witnessed, not whether the bundle parses.
+
+		// The proof half never depends on the app still being there. Check it
+		// first, so a moved folder or an offline URL can still be shown as a
+		// valid historical record.
+		res := witness.VerifyBundle(ctx, b)
+
+		// The subject half is a separate question. Its absence or failure is a
+		// fact about today, not a broken proof.
 		var current witness.Subject
-		// The bundle records the SUBJECT kind ("url" | "folder"), which is not
-		// the app kind ("web" | "desktop"). Getting this wrong silently hashed
-		// the process working directory instead of the URL.
-		if b.Subject.Kind == "url" {
-			if strings.TrimSpace(target.URL) == "" {
-				writeError(w, http.StatusBadRequest, errAppNoURL)
-				return
-			}
+		switch {
+		case b.Subject.Kind == "url" && strings.TrimSpace(target.URL) == "":
+			res.SubjectError = "this app has no URL to compare against"
+		case b.Subject.Kind != "url" && strings.TrimSpace(target.Root) == "":
+			res.SubjectError = "this app has no folder to compare against"
+		case b.Subject.Kind == "url":
 			current, err = witness.SnapshotURL(ctx, target.URL)
-		} else {
-			if strings.TrimSpace(target.Root) == "" {
-				writeError(w, http.StatusBadRequest, errAppNoRoot)
-				return
-			}
+		default:
 			current, err = witness.SnapshotFolder(ctx, target.Root)
 		}
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err)
-			return
+		if res.SubjectError == "" {
+			if err != nil {
+				res.SubjectError = err.Error()
+			} else {
+				res.SubjectChecked = true
+				res.MatchesCurrent, res.Changed = witness.CompareSubject(b, current)
+			}
 		}
-		writeJSON(w, http.StatusOK, witness.Verify(ctx, b, current))
+		writeJSON(w, http.StatusOK, res)
 	})
 
 	// ---- Evidence ----

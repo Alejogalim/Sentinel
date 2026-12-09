@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -305,12 +306,32 @@ func decodeSuspect(s Suspect, canaries []string, ledger string) (tripwire.Decode
 	case s.Root != "":
 		return tripwire.DecodePath(s.Root, canaries, ledger)
 	case s.URL != "":
-		return tripwire.DecodePath(s.URL, canaries, ledger)
+		return decodeURL(s.URL, canaries, ledger)
 	case s.Text:
 		return tripwire.Decoded{}, errors.New("evidence: pasted text needs the caller's bytes; use BuildText")
 	default:
 		return tripwire.Decoded{}, errors.New("evidence: no suspect to decode")
 	}
+}
+
+// decodeURL fetches a live copy and runs the same decoder the folder path uses.
+// A URL is not a file path: treating it as one was why "A live copy" failed with
+// "no such file or directory".
+func decodeURL(raw string, canaries []string, ledger string) (tripwire.Decoded, error) {
+	req, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		return tripwire.Decoded{}, fmt.Errorf("evidence: suspect URL: %w", err)
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return tripwire.Decoded{}, fmt.Errorf("evidence: fetch %s: %w", raw, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return tripwire.Decoded{}, fmt.Errorf("evidence: %s answered %d", raw, resp.StatusCode)
+	}
+	return tripwire.Decode(resp.Body, canaries, ledger)
 }
 
 // matchedIDs returns the session ids a decode named, in a stable order. A
@@ -389,8 +410,8 @@ func parseBundle(raw []byte) (*WitnessRef, error) {
 		return nil, errors.New("evidence: stored witness bundle has no digest")
 	}
 	ref := &WitnessRef{Digest: b.Digest, Created: b.Created, TSA: b.TSA != nil, Rekor: b.Rekor != nil, Notes: len(b.Notes)}
-	if b.TSA != nil && b.TSA.GenTime != "" {
-		ref.AttestedTime = b.TSA.GenTime
+	if at, ok := witness.AttestedTime(b); ok {
+		ref.AttestedTime = at
 	}
 	for _, c := range b.CanaryChecks {
 		if !c.Found {

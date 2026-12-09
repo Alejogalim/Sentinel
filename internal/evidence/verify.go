@@ -112,18 +112,25 @@ func Verify(zipBytesIn []byte) (VerifyResult, error) {
 	// 4. The witness bundle the pack embeds has to hold up on its own. A bundle
 	// can be edited, backdated or unsigned inside an otherwise intact zip, and
 	// "the file is listed and hashes" says nothing about any of that.
-	res.Witness = true
-	if raw, ok := files["witness-bundle.json"]; ok {
+	//
+	// A pack that cites no witness can still be internally consistent, but it
+	// cannot show the marks predate the copy. It must not be called verified.
+	res.Witness = false
+	if m.Witness == nil {
+		res.Problems = append(res.Problems, "the pack cites no witness bundle, so it cannot show the marks predate the copy")
+	} else if raw, ok := files["witness-bundle.json"]; !ok {
+		res.Problems = append(res.Problems, "the pack names a witness bundle but does not include witness-bundle.json")
+	} else {
 		var b witness.Bundle
 		if err := json.Unmarshal(raw, &b); err != nil {
-			res.Witness = false
 			res.Problems = append(res.Problems, "the embedded witness bundle does not parse")
 		} else {
 			if ok, problems := witness.VerifyOffline(b); !ok {
-				res.Witness = false
 				for _, p := range problems {
 					res.Problems = append(res.Problems, "witness bundle: "+p)
 				}
+			} else {
+				res.Witness = true
 			}
 			// Chronology: proof that the original existed first is only proof if
 			// it is older than the thing it is compared against.

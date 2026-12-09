@@ -189,6 +189,17 @@ func VerifyTSA(b Bundle) (bool, []string) {
 	}
 
 	var problems []string
+	// GenTime is stored in the bundle and is not covered by the proof digest.
+	// The token is the authority's statement, so the stored copy must agree with
+	// it; otherwise the screen and the evidence pack would quote an edited date.
+	if b.TSA.GenTime != "" {
+		recorded, rerr := time.Parse(time.RFC3339, b.TSA.GenTime)
+		if rerr != nil {
+			problems = append(problems, "the bundle's recorded timestamp time is unreadable: "+rerr.Error())
+		} else if !recorded.UTC().Truncate(time.Second).Equal(ts.Time.UTC().Truncate(time.Second)) {
+			problems = append(problems, "the bundle's recorded timestamp time ("+recorded.UTC().Format(time.RFC3339)+") does not match the token ("+ts.Time.UTC().Format(time.RFC3339)+"): the date was edited after it was stamped")
+		}
+	}
 	if ts.Time.After(time.Now().Add(tsaFutureSkew)) {
 		problems = append(problems, "timestamp is dated "+ts.Time.UTC().Format(time.RFC3339)+", in the future")
 	}
@@ -208,6 +219,20 @@ func VerifyTSA(b Bundle) (bool, []string) {
 		problems = append(problems, err.Error())
 	}
 	return len(problems) == 0, problems
+}
+
+// tokenTime is the only timestamp a reader should quote: the one inside the
+// token the authority signed, not the copy in the bundle's GenTime field.
+func tokenTime(token string) (time.Time, error) {
+	der, err := base64.StdEncoding.DecodeString(token)
+	if err != nil {
+		return time.Time{}, err
+	}
+	ts, err := timestamp.ParseResponse(der)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return ts.Time, nil
 }
 
 // isFreeTSA reports whether a bundle's recorded authority is FreeTSA. An empty

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -707,5 +708,21 @@ func TestMigrateFromV1KeepsFindings(t *testing.T) {
 		`INSERT INTO findings (id, app_id, severity, category, evidence, why, fix, created)
 		 VALUES ('F-001', 8, 'low', 'debug_artifact', 'console.log', 'noise', 'strip', '2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatalf("second app cannot hold F-001: %v", err)
+	}
+}
+
+func TestOpenProtectsTheDatabaseFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sentinel.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if got := st.Mode().Perm(); got != 0o600 {
+		t.Fatalf("mode = %o, want 600", got)
 	}
 }

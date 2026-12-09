@@ -388,7 +388,9 @@ function Shell({
         />
       )}
       {group === 'copies' && sub === 'lineup' && <Lineup apps={apps} status={core.status} />}
-      {group === 'copies' && sub === 'witness' && <Witness apps={apps} status={core.status} />}
+      {group === 'copies' && sub === 'witness' && (
+        <Witness apps={apps} status={core.status} onGoTo={goToScreen} />
+      )}
       {group === 'settings' && sub === 'general' && (
         <Settings
           status={core.status}
@@ -526,8 +528,8 @@ function Shell({
                     }))}
                     aria-label="App"
                     size="sm"
-                    className="w-56 normal-case tracking-normal"
-                    minMenuWidth={208}
+                    className="w-80 normal-case tracking-normal"
+                    minMenuWidth={320}
                   />
                 </label>
               )}

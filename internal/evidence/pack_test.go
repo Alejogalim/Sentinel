@@ -1,7 +1,10 @@
 package evidence
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,8 +93,13 @@ func TestVerifyAcceptsAnUntouchedPack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
-	if !res.OK || !res.Items || !res.Sig {
-		t.Fatalf("verify = %+v, want a clean pack", res)
+	// The pack is internally consistent, but it cites no witness bundle, so it
+	// cannot prove that the marks predate the copy. It must not be called OK.
+	if res.OK {
+		t.Fatalf("verify = %+v, want no precedence proof without a witness bundle", res)
+	}
+	if !res.Items || !res.Sig || !res.Chain || res.Witness {
+		t.Fatalf("verify = %+v, want items/signature/chain true and witness false", res)
 	}
 	if res.Sessions != 1 {
 		t.Fatalf("sessions = %d, want 1", res.Sessions)
@@ -176,7 +184,19 @@ func TestEvidenceUsesAttestedTimeAndFlagsUnplantedCanaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.TSA = &witness.TSA{URL: "http://timestamp.digicert.com", Token: "x", GenTime: "2026-12-08T10:00:01Z", Anchor: "system-roots"}
+	b.TSA = &witness.TSA{URL: "http://timestamp.digicert.com", GenTime: "2026-12-08T10:00:01Z", Anchor: "system-roots"}
+	// A timestamp token is the authority's statement; the pack must quote the
+	// token's time, not the editable GenTime field. Use a real RFC 3161 reply
+	// captured from DigiCert so the token parses.
+	der, err := os.ReadFile("../witness/testdata/digicert-tsr.der")
+	if err != nil {
+		t.Fatalf("read timestamp fixture: %v", err)
+	}
+	b.TSA.Token = base64.StdEncoding.EncodeToString(der)
+	attested, ok := witness.AttestedTime(b)
+	if !ok {
+		t.Fatal("timestamp fixture did not parse")
+	}
 	raw, err := json.Marshal(b)
 	if err != nil {
 		t.Fatal(err)
@@ -187,8 +207,8 @@ func TestEvidenceUsesAttestedTimeAndFlagsUnplantedCanaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildText: %v", err)
 	}
-	if pack.Manifest.Witness == nil || pack.Manifest.Witness.AttestedTime != "2026-12-08T10:00:01Z" {
-		t.Fatalf("witness ref = %+v, want the attested time", pack.Manifest.Witness)
+	if pack.Manifest.Witness == nil || pack.Manifest.Witness.AttestedTime != attested {
+		t.Fatalf("witness ref = %+v, want the token time %s", pack.Manifest.Witness, attested)
 	}
 	if len(pack.Manifest.Witness.CanariesMissing) != 1 {
 		t.Fatalf("canaries missing = %v, want the unplanted one", pack.Manifest.Witness.CanariesMissing)
@@ -202,7 +222,7 @@ func TestEvidenceUsesAttestedTimeAndFlagsUnplantedCanaries(t *testing.T) {
 	if !warned {
 		t.Fatalf("warnings = %v, want the unplanted-canary warning", pack.Manifest.Warnings)
 	}
-	if !strings.Contains(pack.Manifest.Summary, "2026-12-08T10:00:01Z") {
+	if !strings.Contains(pack.Manifest.Summary, attested) {
 		t.Fatalf("summary does not cite the attested time:\n%s", pack.Manifest.Summary)
 	}
 	if strings.Contains(pack.Manifest.Summary, "witnessed before this suspect was seen:\n  digest") &&
@@ -293,5 +313,27 @@ func TestVerifyRejectsABundleNewerThanThePack(t *testing.T) {
 	}
 	if !cited {
 		t.Fatalf("problems = %v, want the chronology problem named", res.Problems)
+	}
+}
+
+// "A live copy" is a supported suspect kind. It must fetch the page and run the
+// same decoder as the folder path, not call os.Stat on a URL.
+func TestBuildFromAURLAttributesAMark(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"resolveTenantLedgerAliasV7-ABCDEFGH","price":12}`))
+	}))
+	defer srv.Close()
+
+	opts := fixtureOptions(t)
+	opts.Suspect = Suspect{URL: srv.URL}
+	pack, err := Build(opts)
+	if err != nil {
+		t.Fatalf("Build from URL: %v", err)
+	}
+	if len(pack.Manifest.Sessions) != 1 {
+		t.Fatalf("sessions = %+v, want the one the mark names", pack.Manifest.Sessions)
+	}
+	if len(pack.Manifest.Decoded.Hits) == 0 {
+		t.Fatal("URL decode found no mark")
 	}
 }

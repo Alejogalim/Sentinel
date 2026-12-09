@@ -32,8 +32,14 @@ func TestCheckSubjectReportsRemovedAndAddedFiles(t *testing.T) {
 		},
 	}
 	res := CheckSubject(b, current)
-	if res.Digest {
-		t.Fatal("digest should differ when files were removed and added")
+	if !res.Digest {
+		t.Fatal("the stored proof should still be intact when only the app changed")
+	}
+	if res.MatchesCurrent {
+		t.Fatal("matchesCurrent should be false when files were removed and added")
+	}
+	if !res.OK {
+		t.Fatal("a changed app must not make a valid historical proof invalid")
 	}
 	want := []string{"b.ts (removed)", "c.ts (new)"}
 	if len(res.Changed) != len(want) {
@@ -43,6 +49,52 @@ func TestCheckSubjectReportsRemovedAndAddedFiles(t *testing.T) {
 		if res.Changed[i] != want[i] {
 			t.Errorf("changed[%d] = %q, want %q", i, res.Changed[i], want[i])
 		}
+	}
+}
+
+// Editing the bundle itself is a different failure from the app changing. It
+// must fail even when the current files happen to match.
+func TestCheckBundleRejectsAnEditedBundle(t *testing.T) {
+	subj := Subject{Kind: "folder", Name: "app", Files: []FileHash{{Path: "a.ts", SHA256: "111"}}}
+	b, err := NewWith(subj, nil, nil, nil, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := CheckBundle(b); !res.Digest || !res.OK {
+		t.Fatalf("fresh bundle did not check out: %+v", res.Problems)
+	}
+	edited := b
+	edited.Subject = Subject{Kind: b.Subject.Kind, Name: b.Subject.Name, Files: []FileHash{{Path: "a.ts", SHA256: "222"}}}
+	res := CheckBundle(edited)
+	if res.Digest || res.OK {
+		t.Fatal("an edited bundle must not pass its own digest check")
+	}
+	if len(res.Problems) == 0 {
+		t.Fatal("an edited bundle must say what is wrong")
+	}
+}
+
+// The token's time is the checkable date. The stored copy is not covered by the
+// digest, so a mismatch has to fail rather than be quoted.
+func TestVerifyTSARejectsAnEditedGenTime(t *testing.T) {
+	b := fixtureBundle(t)
+	b.TSA = &TSA{URL: TSAURL, Token: freetsaFixtureToken}
+	if _, ok := AttestedTime(b); !ok {
+		t.Fatal("fixture token should carry a parseable time")
+	}
+	b.TSA.GenTime = "2025-01-01T00:00:00Z"
+	ok, problems := VerifyTSA(b)
+	if ok {
+		t.Fatal("an edited GenTime must not verify")
+	}
+	found := false
+	for _, p := range problems {
+		if strings.Contains(p, "does not match the token") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("problems = %v, want the token-time mismatch", problems)
 	}
 }
 
@@ -120,13 +172,10 @@ func TestLegacyDigestStillVerifies(t *testing.T) {
 
 // A wrong clock is a warning, not a failure: the stamp is still real.
 func TestVerifyFlagsADateThatDisagreesWithTheStamp(t *testing.T) {
-	subj := Subject{Kind: "folder", Name: "app", Files: []FileHash{{Path: "a.ts", SHA256: "00"}}}
-	b, err := NewWith(subj, nil, nil, nil, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.TSA = &TSA{URL: "http://timestamp.digicert.com", Token: "x", GenTime: "2026-12-08T10:00:00Z"}
-	res := Verify(context.Background(), b, subj)
+	b := fixtureBundle(t)
+	b.Created = "2025-01-01T00:00:00Z"
+	b.TSA = &TSA{URL: TSAURL, Token: freetsaFixtureToken}
+	res := VerifyBundle(context.Background(), b)
 	found := false
 	for _, p := range res.Problems {
 		if strings.Contains(p, "claimed date") {

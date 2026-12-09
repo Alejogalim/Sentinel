@@ -115,7 +115,7 @@ func TestSnapshotDigestIgnoresFileOrder(t *testing.T) {
 	}
 }
 
-func TestCheckSubjectNamesTamperedFile(t *testing.T) {
+func TestCheckSubjectNamesChangedFile(t *testing.T) {
 	ctx := context.Background()
 	copyRoot := filepath.Join(t.TempDir(), "tradequote")
 	copyTree(t, demoTradequote, copyRoot)
@@ -144,11 +144,14 @@ func TestCheckSubjectNamesTamperedFile(t *testing.T) {
 		t.Fatalf("re-snapshot copy: %v", err)
 	}
 	res := CheckSubject(bundle, after)
-	if res.Digest {
-		t.Error("digest still matches after a file changed")
+	if !res.Digest {
+		t.Error("the stored proof should still be intact after a file changed")
 	}
-	if res.OK {
-		t.Error("verify reported OK after a file changed")
+	if res.MatchesCurrent {
+		t.Error("matchesCurrent should be false after a file changed")
+	}
+	if !res.OK {
+		t.Error("a changed file must not make the historical proof invalid")
 	}
 	if len(res.Changed) != 1 || res.Changed[0] != "web/src/lib/pricing.ts" {
 		t.Fatalf("changed = %v, want exactly [web/src/lib/pricing.ts]", res.Changed)

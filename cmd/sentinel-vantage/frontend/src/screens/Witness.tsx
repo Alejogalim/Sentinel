@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  Download,
+  FileCheck2,
+  Fingerprint,
+  Minus,
+  ShieldCheck,
+} from 'lucide-react'
 import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
@@ -7,34 +17,58 @@ import { EvidencePanel } from '../components/EvidencePanel'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardTitle } from '../components/ui/card'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { copyText } from '../lib/clipboard'
 import { cn } from '../lib/utils'
 
-/** Files are listed up to this many in the bundle dialog; the count stays honest. */
+/** Files are listed up to this many in technical details; the count stays honest. */
 const FILES_SHOWN = 100
+/** Changed files are named up to this many before the list says "and N more". */
+const CHANGED_SHOWN = 20
 
 type Problem = { message: string; hint: string; unavailable: boolean }
+type CheckRecord = { result: VerifyResult; at: string }
+
+type Version = {
+  key: string
+  views: WitnessView[]
+  first: WitnessView
+  latest: WitnessView
+  /** The recording that carries both proofs, when one exists. */
+  proof: WitnessView
+}
+
+type ProofStatus = {
+  kind: 'verified' | 'recorded' | 'incomplete' | 'problem'
+  label: string
+  tone: 'verdigris' | 'ash' | 'amber' | 'ember'
+}
 
 /**
  * The core answers {"error": "..."}, which lib/api turns into a CoreError.
- * A core built before the Witness routes is a normal state this week, so 404 and
- * 501 become a plain sentence instead of an error page.
+ * 404 means this record or app is gone; 501 means a core built before the
+ * Witness routes. Neither is the same as "the proof failed".
  */
 function readProblem(e: unknown): Problem {
   if (e instanceof CoreError) {
     const said = e.message.trim()
-    if (e.status === 404 || e.status === 501) {
+    if (e.status === 501) {
       return {
         message: 'This core build has no Witness routes yet.',
-        hint: 'Snapshots and verify start working once the Go side ships them. No code was uploaded.',
+        hint: 'Restart Vantage from this checkout. No code was uploaded.',
         unavailable: true,
+      }
+    }
+    if (e.status === 404) {
+      return {
+        message: 'That record no longer exists.',
+        hint: 'It may belong to an app that was removed. Nothing was uploaded by the check.',
+        unavailable: false,
       }
     }
     return {
       message: said || `The core answered ${e.status}.`,
-      hint: 'No code was uploaded. Try again; if it keeps failing, the core log on :7710 has the reason.',
+      hint: 'Nothing was uploaded. Try again; if it keeps failing, the core log on :7710 has the reason.',
       unavailable: false,
     }
   }
@@ -46,63 +80,202 @@ function readProblem(e: unknown): Problem {
   }
 }
 
-/** Zone-free, human date for a real ISO stamp; an unreadable one is shown as-is. */
+/** Local, human date; an unreadable ISO value is shown as-is. */
 function stamp(iso: string) {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
+/** UTC is the unambiguous form a receipt and a third party should read. */
+function stampUTC(iso: string) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('en-GB', {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+    timeZone: 'UTC',
+  }) + ' UTC'
+}
+
 function shortDigest(digest: string) {
   return digest.length > 26 ? `${digest.slice(0, 16)}…${digest.slice(-8)}` : digest
 }
 
-/** Which half of the proof is missing, in the order the UI names them. */
-function missingHalves(b: { tsa: boolean; rekor: boolean }): string[] {
-  const missing: string[] = []
-  if (!b.tsa) missing.push('FreeTSA')
-  if (!b.rekor) missing.push('Rekor')
-  return missing
+/** A fingerprint is easier to compare in four-character groups. */
+function groupedDigest(digest: string) {
+  if (!digest) return 'No fingerprint recorded'
+  return (digest.match(/.{1,4}/g) ?? [digest]).join(' ')
+}
+
+function slug(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app'
+}
+
+/** The name a downloaded proof file gets, and the name the receipt quotes. */
+function proofFileName(view: WitnessView) {
+  return `${slug(view.subjectName || 'proof')}-${view.created.slice(0, 10)}.witness.json`
+}
+
+/** The brand, not the hostname, on the surface a person reads. */
+function authorityName(endpoint?: string) {
+  if (!endpoint) return 'timestamp authority'
+  try {
+    const host = new URL(endpoint).hostname
+    if (host === 'freetsa.org') return 'FreeTSA'
+    if (host === 'timestamp.digicert.com') return 'DigiCert'
+    if (host === 'timestamp.sectigo.com') return 'Sectigo'
+    return host
+  } catch {
+    return endpoint
+  }
+}
+
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+function oldestFirst(a: WitnessView, b: WitnessView) {
+  const ta = Date.parse(a.created)
+  const tb = Date.parse(b.created)
+  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return ta - tb
+  return a.id - b.id
 }
 
 function newestFirst(a: WitnessView, b: WitnessView) {
-  const ta = Date.parse(a.created)
-  const tb = Date.parse(b.created)
-  if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return tb - ta
-  if (a.created !== b.created) return b.created.localeCompare(a.created)
-  return b.id - a.id
+  return oldestFirst(b, a)
 }
 
-export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus }) {
+/**
+ * Group recordings into versions by the content fingerprint. The proof digest
+ * deliberately covers the recording time, so two recordings of the same files
+ * have different proof digests; contentDigest is the stable one.
+ */
+function makeVersions(bundles: WitnessView[]): Version[] {
+  const groups = new Map<string, WitnessView[]>()
+  for (const b of bundles) {
+    const key = b.contentDigest || b.digest || `id:${b.id}`
+    const list = groups.get(key)
+    if (list) list.push(b)
+    else groups.set(key, [b])
+  }
+  return [...groups.entries()]
+    .map(([key, views]) => {
+      const sorted = [...views].sort(oldestFirst)
+      const first = sorted[0]
+      const latest = sorted[sorted.length - 1]
+      const proof = sorted.find((v) => v.tsa && v.rekor) ?? first
+      return { key, views: sorted, first, latest, proof }
+    })
+    .sort((a, b) => newestFirst(a.latest, b.latest))
+}
+
+function statusOf(version: Version, check?: CheckRecord): ProofStatus {
+  if (!version.proof.tsa || !version.proof.rekor) {
+    return { kind: 'incomplete', label: 'Incomplete', tone: 'amber' }
+  }
+  if (!check) return { kind: 'recorded', label: 'Recorded', tone: 'ash' }
+  const r = check.result
+  if (r.ok && r.digest && r.tsa && r.rekor) {
+    return { kind: 'verified', label: 'Verified', tone: 'verdigris' }
+  }
+  return { kind: 'problem', label: 'Proof problem', tone: 'ember' }
+}
+
+function changedCount(check?: CheckRecord) {
+  if (!check?.result.subjectChecked || check.result.matchesCurrent) return 0
+  return check.result.changed?.length ?? 0
+}
+
+function sizeLabel(b: WitnessView) {
+  return b.kind === 'url' ? 'live page' : plural(b.fileCount, 'file')
+}
+
+function receiptText(version: Version, check: CheckRecord | undefined, appName: string): string {
+  const v = version.proof
+  const lines: string[] = []
+  lines.push(`Proof of ${v.subjectName || appName}`)
+  lines.push('')
+  lines.push(`Recorded: ${stampUTC(version.first.created)}`)
+  if (version.views.length > 1) lines.push(`Last recording: ${stampUTC(version.latest.created)} (${version.views.length} recordings of this version)`)
+  lines.push(`Fingerprint (SHA-256): ${v.digest}`)
+  if (v.tsa) lines.push(`Time signed: ${authorityName(v.tsaUrl)} · ${v.tsaGenTime ? stampUTC(v.tsaGenTime) : 'time not recorded'}`)
+  else lines.push('Time signed: none')
+  if (v.rekor) lines.push(`Public log: Rekor entry ${v.rekorUuid || 'recorded'}${v.rekorIndex ? ` (#${v.rekorIndex})` : ''}`)
+  else lines.push('Public log: none')
+  lines.push(`Files: ${sizeLabel(v)}`)
+
+  if (check) {
+    lines.push('')
+    lines.push(`Checked: ${stampUTC(check.at)}`)
+    if (check.result.subjectChecked) {
+      lines.push(check.result.matchesCurrent ? 'Files match: yes' : `Files match: no (${changedCount(check)} changed since this record)`)
+    } else {
+      lines.push(`Files match: not compared${check.result.subjectError ? ` (${check.result.subjectError})` : ''}`)
+    }
+    lines.push(`Bundle intact: ${check.result.digest ? 'yes' : 'no'}`)
+    lines.push(`Timestamp checks out: ${check.result.tsa ? 'yes' : 'no'}`)
+    lines.push(`Log checks out: ${check.result.rekor ? 'yes' : 'no'}`)
+    if (check.result.problems?.length) {
+      lines.push('')
+      lines.push('Problems:')
+      for (const p of check.result.problems) lines.push(`- ${p}`)
+    }
+  } else {
+    lines.push('')
+    lines.push('Checked: not yet')
+  }
+
+  lines.push('')
+  lines.push('What this proves')
+  if (check?.result.ok && check.result.tsa && check.result.rekor) {
+    lines.push(`This exact version existed by ${v.tsaGenTime ? stampUTC(v.tsaGenTime) : stampUTC(version.first.created)}.`)
+    lines.push(`The timestamp authority signed that time and the public log recorded the fingerprint.`)
+    if (check.result.subjectChecked && check.result.matchesCurrent) {
+      lines.push(`The files still matched when checked on ${stampUTC(check.at)}.`)
+    } else if (check.result.subjectChecked) {
+      lines.push(`The app has changed since; this receipt is about the version recorded on ${stampUTC(version.first.created)}, not today's files.`)
+    }
+  } else {
+    lines.push('This record has not passed all three checks, so it is not yet a complete proof.')
+  }
+  lines.push('')
+  lines.push('What this does not prove')
+  lines.push('That you wrote it, that the idea is original, or who copied it. A timestamp')
+  lines.push('proves existence at a time, not authorship.')
+  lines.push('')
+  lines.push('Verify it yourself')
+  lines.push(`  sentinel-vantage witness verify ${proofFileName(v)} --self`)
+  lines.push('The proof file alone checks the time and the public log. To check the')
+  lines.push('files as well, pass --root <folder> or --url <address>.')
+  return lines.join('\n')
+}
+
+export function Witness({
+  apps,
+  status,
+  onGoTo,
+}: {
+  apps: AppView[]
+  status: CoreStatus
+  onGoTo: (id: string) => void
+}) {
   const { selectedId: selected } = useAppSelection()
   const [bundles, setBundles] = useState<WitnessView[]>([])
   const [listLoading, setListLoading] = useState(false)
   const [listProblem, setListProblem] = useState<Problem | null>(null)
   const [snapshotting, setSnapshotting] = useState(false)
   const [snapshotProblem, setSnapshotProblem] = useState<Problem | null>(null)
-  const [verifying, setVerifying] = useState<number | null>(null)
-  const [results, setResults] = useState<Record<number, VerifyResult>>({})
-  const [verifyErrors, setVerifyErrors] = useState<Record<number, Problem>>({})
-  const [detailFor, setDetailFor] = useState<WitnessView | null>(null)
-  /** The button that opened the bundle dialog, so focus returns there on close. */
-  const bundleTrigger = useRef<HTMLButtonElement | null>(null)
-  /** One sentence per action for screen readers; the visible panels say the rest. */
+  const [checking, setChecking] = useState<number | null>(null)
+  const [checks, setChecks] = useState<Record<number, CheckRecord>>({})
+  const [checkErrors, setCheckErrors] = useState<Record<number, Problem>>({})
+  const [detailFor, setDetailFor] = useState<Version | null>(null)
+  const [receiptFor, setReceiptFor] = useState<Version | null>(null)
+  const [showEvidence, setShowEvidence] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const [toasts, setToasts] = useState<Toast[]>([])
-  const toastSeq = useRef(0)
-  const pushToast = useCallback((text: string, tone: Toast['tone'] = 'ok') => {
-    toastSeq.current += 1
-    const id = toastSeq.current
-    setToasts((list) => [...list.slice(-2), { id, text, tone }])
-    setAnnouncement(text)
-  }, [])
-  const dismissToast = useCallback(
-    (id: number) => setToasts((list) => list.filter((t) => t.id !== id)),
-    [],
-  )
-  const selectedApp = apps.find((a) => a.id === selected) ?? null
+  const detailTrigger = useRef<HTMLButtonElement | null>(null)
 
-  /** The app on screen, so an answer for a previous app is never shown as this one's. */
   const selectedRef = useRef<number | null>(selected)
   const listSeq = useRef(0)
 
@@ -113,12 +286,15 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
   // A result and a timeline belong to one app; switching starts clean.
   useEffect(() => {
     setBundles([])
-    setResults({})
-    setVerifyErrors({})
+    setChecks({})
+    setCheckErrors({})
     setSnapshotProblem(null)
     setListProblem(null)
     setDetailFor(null)
-    setVerifying(null)
+    setReceiptFor(null)
+    setShowEvidence(false)
+    setChecking(null)
+    setSnapshotting(false)
     setAnnouncement('')
   }, [selected])
 
@@ -147,70 +323,98 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
     void loadList(selected)
   }, [selected, status, loadList])
 
+  async function runCheck(id: number) {
+    if (selected === null || checking !== null) return
+    const appId = selected
+    setChecking(id)
+    setCheckErrors((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    try {
+      const result = await api.witnessVerify(appId, id)
+      if (appId !== selectedRef.current) return
+      setChecks((prev) => ({ ...prev, [id]: { result, at: new Date().toISOString() } }))
+      if (result.ok && result.digest && result.tsa && result.rekor) {
+        setAnnouncement(
+          result.subjectChecked && result.matchesCurrent
+            ? 'Check passed. The files match and the proof checks out.'
+            : result.subjectChecked
+              ? `Check passed. The proof is valid; ${plural(result.changed?.length ?? 0, 'file')} changed since this record.`
+              : 'Check passed. The proof is valid; the app could not be compared.',
+        )
+      } else {
+        setAnnouncement(`Check did not pass. ${result.problems?.join('. ') || 'The proof is incomplete.'}`)
+      }
+    } catch (e) {
+      if (appId !== selectedRef.current) return
+      const problem = readProblem(e)
+      setCheckErrors((prev) => ({ ...prev, [id]: problem }))
+      setAnnouncement(`The check could not run. ${problem.message}`)
+    } finally {
+      if (appId === selectedRef.current) setChecking(null)
+    }
+  }
+
   async function takeSnapshot() {
     if (selected === null || snapshotting) return
     const appId = selected
     const name = apps.find((a) => a.id === appId)?.name ?? 'the app'
     setSnapshotting(true)
     setSnapshotProblem(null)
-    setAnnouncement(`Taking a snapshot of ${name}. Hashing the files now.`)
+    setAnnouncement(`Recording ${name}. Hashing the files and asking for a timestamp.`)
     try {
       const view = await api.witnessSnapshot(appId)
       if (appId !== selectedRef.current) return
-      // Show the new snapshot immediately, then read the list the core stored
-      // once. That is the only refetch; there is no background polling.
       setBundles((prev) => [view, ...prev.filter((b) => b.id !== view.id)].sort(newestFirst))
       await loadList(appId, true)
-      const missing = missingHalves(view)
       setAnnouncement(
-        missing.length === 0
-          ? `Snapshot taken. FreeTSA and Rekor both recorded. Digest ${shortDigest(view.digest)}.`
-          : `Snapshot taken. ${missing.join(' and ')} pending. Digest ${shortDigest(view.digest)}.`,
+        view.tsa && view.rekor
+          ? 'Version recorded. The time is signed and the fingerprint is in the public log.'
+          : 'Version recorded, but one half of the proof is missing. The record says which.',
       )
+      // A fresh record should earn its status, not sit on "Recorded" until the
+      // user clicks. If this content already had a version, check that version's
+      // existing proof so the ledger row updates; otherwise check the new one.
+      const key = view.contentDigest || view.digest
+      const peers = bundles.filter((b) => (b.contentDigest || b.digest) === key)
+      const peerProof =
+        [...peers].sort(oldestFirst).find((b) => b.tsa && b.rekor) ??
+        (view.tsa && view.rekor ? view : peers[0])
+      void runCheck(peerProof?.id ?? view.id)
     } catch (e) {
       if (appId !== selectedRef.current) return
       const problem = readProblem(e)
       setSnapshotProblem(problem)
-      setAnnouncement(`Snapshot failed: ${problem.message}`)
+      setAnnouncement(`Recording failed: ${problem.message}`)
     } finally {
-      setSnapshotting(false)
+      if (appId === selectedRef.current) setSnapshotting(false)
     }
   }
 
-  async function verify(b: WitnessView) {
-    if (selected === null || verifying !== null) return
-    const appId = selected
-    setVerifying(b.id)
-    setVerifyErrors((prev) => {
-      const next = { ...prev }
-      delete next[b.id]
-      return next
-    })
+  function pushToast(message: string, kind: 'ok' | 'error') {
+    setToasts((prev) => [...prev.slice(-2), { id: Date.now() + Math.random(), text: message, tone: kind }])
+  }
+
+  function dismissToast(id: number) {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }
+
+  async function downloadProof(view: WitnessView) {
+    if (selected === null) return
     try {
-      const res = await api.witnessVerify(appId, b.id)
-      if (appId !== selectedRef.current) return
-      setResults((prev) => ({ ...prev, [b.id]: res }))
-      const complete = res.ok && res.digest && res.tsa && res.rekor
-      if (complete) {
-        setAnnouncement(
-          `Verified. FreeTSA and Rekor both check out for the snapshot from ${stamp(b.created)}.`,
-        )
-      } else {
-        const problems = res.problems ?? []
-        const changed = res.changed ?? []
-        setAnnouncement(
-          `Verification failed. ${problems.join('. ') || 'The proof does not add up.'}${
-            changed.length > 0 ? ` Changed files: ${changed.join(', ')}.` : ''
-          }`,
-        )
-      }
+      const bundle = await api.witnessBundle(selected, view.id)
+      const body = JSON.stringify(bundle, null, 2)
+      const url = URL.createObjectURL(new Blob([body], { type: 'application/json' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = proofFileName(view)
+      a.click()
+      URL.revokeObjectURL(url)
+      pushToast('Proof file downloaded.', 'ok')
     } catch (e) {
-      if (appId !== selectedRef.current) return
-      const problem = readProblem(e)
-      setVerifyErrors((prev) => ({ ...prev, [b.id]: problem }))
-      setAnnouncement(`Verification could not run. ${problem.message}`)
-    } finally {
-      setVerifying(null)
+      pushToast((e as Error).message, 'error')
     }
   }
 
@@ -221,20 +425,32 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
       ? 'The core is offline, so nothing can be hashed or timestamped.'
       : selected === null
         ? apps.length === 0
-          ? 'Add an app first — a snapshot belongs to one.'
+          ? 'Add an app first — a proof belongs to one.'
           : 'Pick an app above.'
         : unavailable
           ? 'This core build has no Witness routes yet.'
           : null
-  const pendingHalves = bundles.some((b) => missingHalves(b).length > 0)
+
+  const versions = makeVersions(bundles)
+  const earliest = [...bundles].sort(oldestFirst)[0]
+  const firstSigned = [...bundles]
+    .filter((b) => b.tsa && b.tsaGenTime)
+    .sort((a, b) => Date.parse(a.tsaGenTime ?? '') - Date.parse(b.tsaGenTime ?? ''))[0]
+  const latest = versions[0]?.latest
 
   return (
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div className="max-w-xl">
-          <p className="text-[13px] leading-[1.55] text-ash">
-            A timestamped record of what your app was and when — enough to prove you had it first,
-            without uploading your code.
+        <div className="max-w-2xl">
+          <p className="text-[10px] uppercase tracking-widest text-ash">
+            Witness{app ? ` · ${app.name}` : ''}
+          </p>
+          <h2 className="mt-1 font-display text-[26px] leading-tight text-ivory">
+            Proof of what this app was
+          </h2>
+          <p className="mt-1.5 max-w-xl text-[13px] leading-[1.55] text-ash">
+            Record a version before you ship or share it. Only fingerprints leave this machine — never
+            your code.
           </p>
         </div>
         <div className="flex flex-col items-end gap-1.5">
@@ -243,13 +459,18 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
             variant="primary"
             onClick={() => void takeSnapshot()}
             disabled={status !== 'online' || selected === null || snapshotting || unavailable}
-            aria-describedby={blockedReason ? 'witness-snapshot-why' : undefined}
+            loading={snapshotting}
+            aria-describedby={blockedReason ? 'witness-record-why' : undefined}
           >
-            {snapshotting ? 'Taking snapshot…' : 'Take snapshot'}
+            Record this version
           </Button>
-          {blockedReason && (
-            <p id="witness-snapshot-why" className="max-w-[240px] text-right text-[11px] text-ash">
+          {blockedReason ? (
+            <p id="witness-record-why" className="max-w-[260px] text-right text-[11px] text-ash">
               {blockedReason}
+            </p>
+          ) : (
+            <p className="max-w-[260px] text-right text-[11px] text-ash">
+              Hashes the files here. Nothing is uploaded.
             </p>
           )}
         </div>
@@ -260,572 +481,688 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
       </p>
 
       {status !== 'online' && (
-        <div className="mb-5 rounded-md border border-seam bg-basalt px-4 py-3 text-sm text-ash">
-          <span className="font-medium text-ivory">Vantage core is not running.</span> Snapshots are
-          hashed and stored by the core on <code className="font-mono text-ivory">:7710</code>; start
-          it with <code className="font-mono text-ivory">make dev</code> and this screen fills in.
+        <div className="mb-5 border border-seam bg-basalt px-4 py-3 text-sm text-ash">
+          <span className="font-medium text-ivory">Vantage core is not running.</span> Records are made
+          and checked by the local core on <code className="font-mono text-ivory">:7710</code>. Start it
+          with <code className="font-mono text-ivory">make dev</code>; existing records stay listed.
         </div>
       )}
 
-      {apps.length === 0 && (
-        <Card className="py-10 text-center">
-          <CardTitle className="text-base">Nothing to witness yet</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-md">
-            Add an app on the Apps screen first. A snapshot belongs to one app — a live URL or a
-            source folder — and every snapshot you take is kept here in order.
-          </CardBody>
-        </Card>
-      )}
-
       {snapshotProblem && (
-        <div role="alert" className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3">
+        <div role="alert" className="mb-5 border border-ember/40 bg-basalt px-4 py-3">
           <p className="text-sm text-ember">{snapshotProblem.message}</p>
           <p className="mt-1 text-xs text-ash">{snapshotProblem.hint}</p>
         </div>
       )}
 
-      {listProblem && !listProblem.unavailable && (
-        <div role="alert" className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3">
-          <p className="text-sm text-ember">{listProblem.message}</p>
-          <p className="mt-1 text-xs text-ash">{listProblem.hint}</p>
-        </div>
-      )}
-
-      {listProblem?.unavailable && (
-        <div className="mb-5 rounded-md border border-seam bg-basalt px-4 py-3 text-sm text-ash">
-          <span className="font-medium text-ivory">{listProblem.message}</span> {listProblem.hint}
-        </div>
-      )}
-
-      {selected !== null && listLoading && bundles.length === 0 && !listProblem && (
-        <p role="status" className="text-sm text-ash">
-          Reading snapshots…
-        </p>
-      )}
-
-      {selected !== null && !listLoading && !listProblem && bundles.length === 0 && (
-        <Card>
-          <CardTitle>No snapshots yet</CardTitle>
-          <CardBody className="mt-2 max-w-2xl space-y-2">
-            <p>
-              A snapshot reads the app as it is right now, hashes every file, and folds those hashes
-              into one digest — a fingerprint for that exact version. FreeTSA, an outside timestamp
-              authority, stamps the fingerprint with a time. Rekor, a public transparency log, writes
-              it down. Anyone can then check that this version existed when you say it did.
-            </p>
-            <p>
-              Nothing leaves this machine except the hashes and the fingerprint — never your code.
-              Verifying later re-reads the app and names the files that changed since.
-            </p>
-          </CardBody>
-        </Card>
-      )}
-
-      {bundles.length > 0 && (
-        <section aria-labelledby="witness-timeline" className="mb-2">
-          <div className="mb-2 flex items-baseline justify-between gap-3">
-            <h2
-              id="witness-timeline"
-              className="text-[11px] uppercase tracking-widest text-ash"
-            >
-              Snapshots · {bundles.length}
-            </h2>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => selected !== null && void loadList(selected)}
-              disabled={status !== 'online' || selected === null || listLoading}
-            >
-              {listLoading ? 'Refreshing…' : 'Refresh'}
-            </Button>
-          </div>
-          <p className="mb-3 text-[11px] leading-snug text-ash">
-            FreeTSA is an outside timestamp authority; Rekor is a public transparency log. A snapshot
-            is only verified when both halves check out.
+      {listProblem && (
+        <div
+          role={listProblem.unavailable ? 'status' : 'alert'}
+          className={cn(
+            'mb-5 border bg-basalt px-4 py-3',
+            listProblem.unavailable ? 'border-seam text-sm text-ash' : 'border-ember/40',
+          )}
+        >
+          <p className={cn(listProblem.unavailable ? 'text-sm text-ash' : 'text-sm text-ember')}>
+            <span className="font-medium text-ivory">{listProblem.message}</span> {listProblem.hint}
           </p>
+        </div>
+      )}
 
-          <ol className="space-y-3">
-            {bundles.map((b) => {
-              const missing = missingHalves(b)
-              const result = results[b.id]
-              const error = verifyErrors[b.id]
-              const failed = result
-                ? !(result.ok && result.digest && result.tsa && result.rekor)
-                : false
-              // Recorded halves only earn "Verified" until a verify says otherwise.
-              const verified = missing.length === 0 && !failed
-              return (
-                <li key={b.id}>
-                  <Card>
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h3 className="font-mono text-[13px] font-normal text-ivory">
-                          <time dateTime={b.created}>{stamp(b.created)}</time>
-                        </h3>
-                        <p className="mt-0.5 text-xs text-ash">
-                          {b.subjectName || app?.name || 'Snapshot'}
-                          <span aria-hidden> · </span>
-                          {b.kind === 'url' ? 'live URL' : 'source folder'}
-                          <span aria-hidden> · </span>
-                          {b.fileCount} {b.fileCount === 1 ? 'file' : 'files'}
-                        </p>
-                        {/* The attested time is the only date a third party can
-                            check; the date above is the bundle's own claim. */}
-                        {b.tsaGenTime && (
-                          <p className="mt-0.5 text-[11px] text-ash">
-                            Attested by {authorityOf(b)} at{' '}
-                            <time dateTime={b.tsaGenTime}>{stamp(b.tsaGenTime)}</time>
+      {apps.length === 0 ? (
+        <section className="border border-seam bg-panel px-6 py-10 text-center">
+          <h3 className="text-sm font-semibold text-ivory">Add an app first</h3>
+          <p className="mx-auto mt-1.5 max-w-md text-[13px] text-ash">
+            A proof belongs to one app — a live URL or a source folder. Add it, then record the version
+            you want to be able to prove.
+          </p>
+          <Button type="button" variant="secondary" className="mt-4" onClick={() => onGoTo('apps')}>
+            Add an app
+          </Button>
+        </section>
+      ) : selected === null ? (
+        <section className="border border-seam bg-panel px-6 py-10 text-center">
+          <p className="text-sm text-ash">Pick an app above to see its proof.</p>
+        </section>
+      ) : (
+        <>
+          <section aria-labelledby="witness-hero" className="border border-seam bg-panel px-6 py-5">
+            <div className="flex flex-wrap items-end justify-between gap-5">
+              <div>
+                <p id="witness-hero" className="text-[10px] uppercase tracking-widest text-ash">
+                  {firstSigned ? 'Earliest signed record' : earliest ? 'Earliest record' : 'No proof yet'}
+                </p>
+                <p className="mt-1 font-display text-[30px] leading-none text-ivory">
+                  {firstSigned?.tsaGenTime
+                    ? stamp(firstSigned.tsaGenTime)
+                    : earliest
+                      ? stamp(earliest.created)
+                      : 'Nothing recorded'}
+                </p>
+                <p className="mt-2 text-xs text-ash">
+                  {firstSigned
+                    ? `${checks[firstSigned.id]?.result.tsa ? 'Time signed by' : 'Timestamp recorded by'} ${authorityName(firstSigned.tsaUrl)}.`
+                    : earliest
+                      ? 'This record has no timestamp; the date is the machine’s claim.'
+                      : 'A record is a fingerprint plus an outside timestamp.'}
+                </p>
+              </div>
+              <div className="text-right text-xs text-ash">
+                <p>
+                  {plural(versions.length, 'version')} · {plural(bundles.length, 'recording')}
+                </p>
+                {latest && <p className="mt-1">Latest {stamp(latest.created)}</p>}
+              </div>
+            </div>
+
+            <details className="mt-4 border-t border-seam pt-3">
+              <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
+                How this works <span aria-hidden>▸</span>
+              </summary>
+              <div className="mt-3 grid gap-4 text-[12px] leading-snug text-ash sm:grid-cols-3">
+                <p>
+                  <span className="text-ivory">1 · Fingerprint.</span> Hash every file here. One byte
+                  changes it.
+                </p>
+                <p>
+                  <span className="text-ivory">2 · Sign the time.</span> An outside service signs the
+                  fingerprint; it never sees the files.
+                </p>
+                <p>
+                  <span className="text-ivory">3 · Log it publicly.</span> A public log records the
+                  fingerprint so anyone can check it later.
+                </p>
+              </div>
+              <p className="mt-3 max-w-2xl text-[11px] leading-snug text-ash">
+                Recorded: file names, fingerprints, any tracing marks, and the time. Not recorded: file
+                contents, code, or absolute paths. A changed app does not invalidate an old record; it
+                just means the record describes that older version.
+              </p>
+            </details>
+          </section>
+
+          <section aria-labelledby="witness-versions" className="mt-6">
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-3">
+              <h3 id="witness-versions" className="text-[11px] uppercase tracking-widest text-ash">
+                Recorded versions · {versions.length}
+              </h3>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => selected !== null && void loadList(selected)}
+                disabled={status !== 'online' || selected === null || listLoading}
+              >
+                {listLoading ? 'Refreshing…' : 'Refresh'}
+              </Button>
+            </div>
+
+            {listLoading && bundles.length === 0 ? (
+              <p role="status" className="text-sm text-ash">
+                Reading records…
+              </p>
+            ) : versions.length === 0 ? (
+              <div className="border border-seam bg-panel px-6 py-8">
+                <h4 className="text-sm font-semibold text-ivory">No proof yet</h4>
+                <p className="mt-1.5 max-w-xl text-[13px] leading-snug text-ash">
+                  Record this version to prove it existed today. It takes a few seconds; your code
+                  never leaves this machine.
+                </p>
+                <div className="mt-4 grid gap-3 text-[12px] leading-snug text-ash sm:grid-cols-3">
+                  <p>
+                    <span className="text-ivory">Fingerprint</span> · every file hashed locally.
+                  </p>
+                  <p>
+                    <span className="text-ivory">Signed time</span> · an outside authority attests the
+                    date.
+                  </p>
+                  <p>
+                    <span className="text-ivory">Public log</span> · a checkable receipt anyone can
+                    verify.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className="border border-seam bg-panel">
+                <ol className="divide-y divide-seam">
+                  {versions.map((version) => {
+                    const check = checks[version.proof.id]
+                    const state = statusOf(version, check)
+                    const changed = changedCount(check)
+                    const isChecking = checking === version.proof.id
+                    return (
+                      <li key={version.key} className="transition-colors hover:bg-raised/40">
+                        <div className="flex flex-wrap items-center gap-3 px-5 py-3.5">
+                          <button
+                            type="button"
+                            className="min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+                            onClick={(e) => {
+                              detailTrigger.current = e.currentTarget
+                              setDetailFor(version)
+                            }}
+                            aria-label={`Open the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
+                          >
+                            <span className="block text-[13px] font-medium text-ivory">
+                              {stamp(version.views.length > 1 ? version.latest.created : version.first.created)}
+                            </span>
+                            <span className="mt-0.5 block text-[11px] text-ash">
+                              {version.proof.subjectName || app?.name || 'app'} · {sizeLabel(version.proof)}
+                              {version.views.length > 1
+                                ? ` · first ${stamp(version.first.created)} · ${plural(version.views.length, 'recording')}`
+                                : ''}
+                            </span>
+                            {changed > 0 && (
+                              <span className="mt-1 block text-[11px] text-amber">
+                                {plural(changed, 'file')} changed since this record
+                              </span>
+                            )}
+                            {version.proof.kind === 'folder' &&
+                              (version.proof.canariesMissing?.length ?? 0) > 0 && (
+                                <span className="mt-1 block text-[11px] text-amber">
+                                  {plural(version.proof.canariesMissing!.length, 'mark')} not found in
+                                  the files
+                                </span>
+                              )}
+                          </button>
+                          <Badge tone={state.tone}>{state.label}</Badge>
+                          <div className="flex items-center gap-1">
+                            {state.kind === 'verified' ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setReceiptFor(version)}
+                              >
+                                Receipt
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => void runCheck(version.proof.id)}
+                                disabled={status !== 'online' || checking !== null}
+                                loading={isChecking}
+                              >
+                                {isChecking ? 'Checking…' : 'Check'}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={(e) => {
+                                detailTrigger.current = e.currentTarget
+                                setDetailFor(version)
+                              }}
+                              aria-label={`Open details for the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
+                            >
+                              <ChevronDown className="size-4" strokeWidth={1.5} aria-hidden />
+                            </Button>
+                          </div>
+                        </div>
+                        {checkErrors[version.proof.id] && (
+                          <p role="alert" className="border-t border-ember/30 px-5 py-2 text-[11px] text-ember">
+                            {checkErrors[version.proof.id].message}{' '}
+                            <span className="text-ash">{checkErrors[version.proof.id].hint}</span>
                           </p>
                         )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge tone={b.tsa ? 'verdigris' : 'ash'}>
-                          {authorityOf(b)} {b.tsa ? 'recorded' : 'pending'}
-                        </Badge>
-                        <Badge tone={b.rekor ? 'verdigris' : 'ash'}>
-                          Rekor {b.rekor ? 'logged' : 'pending'}
-                        </Badge>
-                      </div>
-                    </div>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </div>
+            )}
+          </section>
 
-                    {(b.canariesMissing?.length ?? 0) > 0 && (
-                      <p className="mt-3 rounded border border-ember/40 px-3 py-2 text-[11px] leading-snug text-ember">
-                        {b.canariesMissing!.length} canary {b.canariesMissing!.length === 1 ? 'mark is' : 'marks are'} named
-                        but were not found in the witnessed files: {b.canariesMissing!.join(', ')}. They are
-                        declared, not planted, so they do not prove the code carried them.
-                      </p>
-                    )}
-                    {(b.notes?.length ?? 0) > 0 && (
-                      <details className="mt-3 rounded border border-seam px-3 py-2 text-[11px] text-ash">
-                        <summary className="cursor-pointer text-ivory">
-                          Partial snapshot · {b.notes!.length} {b.notes!.length === 1 ? 'thing' : 'things'} left out
-                        </summary>
-                        <ul className="mt-1 list-disc pl-4">
-                          {b.notes!.map((n) => (
-                            <li key={n}>{n}</li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-
-                    <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-seam bg-void/60 px-3 py-2">
-                      <span className="text-[10px] uppercase tracking-widest text-ash">
-                        Digest (fingerprint)
-                      </span>
-                      {b.digest ? (
-                        <>
-                          <code
-                            className="min-w-0 flex-1 truncate font-mono text-[11px] text-ivory"
-                            title={b.digest}
-                          >
-                            {shortDigest(b.digest)}
-                          </code>
-                          <CopyDigest digest={b.digest} what={`snapshot from ${stamp(b.created)}`} />
-                        </>
-                      ) : (
-                        <span className="text-[11px] text-ash">No digest recorded in this entry.</span>
-                      )}
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                      <p
-                        className={cn(
-                          'text-xs',
-                          verified ? 'text-verdigris' : failed ? 'text-ember' : 'text-ash',
-                        )}
-                      >
-                        {failed
-                          ? 'Verification did not pass — see below'
-                          : verified
-                            ? `Verified · ${authorityOf(b)} + Rekor recorded`
-                            : `${missing.join(' and ')} pending`}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => void verify(b)}
-                          disabled={status !== 'online' || verifying !== null}
-                        >
-                          {verifying === b.id ? 'Verifying…' : 'Verify'}
-                          <span className="sr-only"> snapshot from {stamp(b.created)}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={(e) => {
-                            bundleTrigger.current = e.currentTarget
-                            setDetailFor(b)
-                          }}
-                          disabled={status !== 'online'}
-                        >
-                          Details
-                          <span className="sr-only"> of the snapshot from {stamp(b.created)}</span>
-                        </Button>
-                      </div>
-                    </div>
-
-                    {error && (
-                      <div role="alert" className="mt-3 rounded-md border border-ember/40 bg-void px-4 py-3">
-                        <p className="text-xs text-ember">{error.message}</p>
-                        <p className="mt-1 text-[11px] text-ash">{error.hint}</p>
-                      </div>
-                    )}
-
-                    {result && <VerifyPanel result={result} when={b.created} digest={b.digest} />}
-                  </Card>
-                </li>
-              )
-            })}
-          </ol>
-
-          {pendingHalves && (
-            <p className="mt-3 text-[11px] leading-snug text-ash">
-              A half that was still pending when the snapshot was taken can land a moment later.
-              Refresh to pick it up; a snapshot is only called verified when both FreeTSA and Rekor
-              check out.
-            </p>
-          )}
-        </section>
-      )}
-
-      {selected !== null && selectedApp && (
-        <div className="mt-6">
-          <EvidencePanel app={selectedApp} status={status} onToast={pushToast} />
-        </div>
+          <section className="mt-6 border border-seam bg-panel">
+            <button
+              type="button"
+              className="flex w-full flex-wrap items-center gap-3 px-5 py-4 text-left"
+              aria-expanded={showEvidence}
+              onClick={() => setShowEvidence((v) => !v)}
+            >
+              <ShieldCheck className="size-4 text-ash" strokeWidth={1.5} aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-medium text-ivory">Evidence packs</span>
+                <span className="mt-0.5 block text-[11px] text-ash">
+                  Name a copy and cite a proof. This is the “who copied us” artifact, separate from a
+                  snapshot.
+                </span>
+              </span>
+              <ChevronDown
+                className={cn('size-4 text-ash transition-transform', showEvidence && 'rotate-180')}
+                strokeWidth={1.5}
+                aria-hidden
+              />
+            </button>
+            {showEvidence && app && (
+              <div className="border-t border-seam p-4">
+                <EvidencePanel
+                  app={{ id: app.id, name: app.name, root: app.root, url: app.url }}
+                  status={status}
+                  onToast={pushToast}
+                  proofs={bundles}
+                />
+              </div>
+            )}
+          </section>
+        </>
       )}
 
       <Toaster toasts={toasts} onDismiss={dismissToast} />
 
-      {selected !== null && (
-        <BundleDialog
-          // Remount per snapshot so a previous bundle never flashes in the new one.
-          key={detailFor?.id ?? 'none'}
+      {detailFor && (
+        <ProofDetail
+          key={detailFor.proof.id}
+          appId={selected ?? 0}
+          version={detailFor}
+          check={checks[detailFor.proof.id]}          checking={checking === detailFor.proof.id}
           open={detailFor !== null}
           onOpenChange={(open) => {
             if (!open) {
               setDetailFor(null)
-              // The remount above takes Radix's own focus restore with it, so put
-              // the keyboard user back on the Bundle button they came from.
-              window.requestAnimationFrame(() => bundleTrigger.current?.focus())
+              window.requestAnimationFrame(() => detailTrigger.current?.focus())
             }
           }}
-          appId={selected}
-          view={detailFor}
+          onCheck={() => void runCheck(detailFor.proof.id)}
+          onReceipt={() => {
+            setDetailFor(null)
+            setReceiptFor(detailFor)
+          }}
+          onDownload={() => void downloadProof(detailFor.proof)}
+          onGoTo={onGoTo}
+        />
+      )}
+
+      {receiptFor && (
+        <ReceiptDialog
+          key={`receipt-${receiptFor.proof.id}`}
+          open={receiptFor !== null}
+          version={receiptFor}
+          check={checks[receiptFor.proof.id]}
+          appName={app?.name ?? 'app'}
+          onOpenChange={(open) => {
+            if (!open) setReceiptFor(null)
+          }}
+          onDownload={() => void downloadProof(receiptFor.proof)}
         />
       )}
     </>
   )
 }
 
-/**
- * What a verify actually proved. Both halves plus the digest are the only
- * combination that earns "Verified"; anything else says which half is missing
- * and, when the core names them, which files no longer match.
- */
-function VerifyPanel({
-  result,
-  when,
-  digest,
+function CheckLine({
+  label,
+  state,
+  detail,
+  children,
 }: {
-  result: VerifyResult
-  when: string
-  digest: string
+  label: string
+  state: 'ok' | 'warn' | 'missing' | 'idle'
+  detail: string
+  children?: ReactNode
 }) {
-  const complete = result.ok && result.digest && result.tsa && result.rekor
-  if (complete) {
-    return (
-      <div role="status" className="mt-3 rounded-md border border-verdigris/40 bg-void px-4 py-3">
-        <p className="text-sm text-verdigris">
-          Verified · {stamp(when)} · FreeTSA + Rekor
-        </p>
-        {digest && <p className="mt-1.5 break-all font-mono text-[11px] text-ivory">{digest}</p>}
-      </div>
-    )
-  }
-
-  const problems = result.problems ?? []
-  const changed = result.changed ?? []
-  const halves = [
-    `Digest ${result.digest ? 'matches' : 'does not match'}`,
-    `FreeTSA ${result.tsa ? 'checks out' : 'missing'}`,
-    `Rekor ${result.rekor ? 'checks out' : 'missing'}`,
-  ]
-
+  const Icon = state === 'ok' ? Check : state === 'warn' ? AlertTriangle : Minus
   return (
-    <div role="alert" className="mt-3 rounded-md border border-ember/40 bg-void px-4 py-3">
-      <p className="text-sm font-medium text-ember">
-        {result.digest ? 'Snapshot matches, but the proof is incomplete' : 'Verification failed'}
-      </p>
-      <p className="mt-1 text-xs text-ash">{halves.join(' · ')}</p>
-
-      {problems.length > 0 && (
-        <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-ivory/90">
-          {problems.map((p, i) => (
-            <li key={`${i}-${p}`}>{p}</li>
-          ))}
-        </ul>
-      )}
-
-      {changed.length > 0 && (
-        <div className="mt-3">
-          <p className="text-xs text-ash">
-            {changed.length === 1
-              ? 'File that changed since the snapshot'
-              : `Files that changed since the snapshot (${changed.length})`}
-          </p>
-          <ul className="mt-1 space-y-0.5">
-            {changed.map((f) => (
-              <li key={f} className="break-all font-mono text-[11px] text-ivory">
-                {f}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {problems.length === 0 && changed.length === 0 && (
-        <p className="mt-2 text-xs text-ash">
-          The core did not return a reason for this result. Nothing was uploaded by the check.
-        </p>
-      )}
+    <div className="flex gap-3 py-2.5">
+      <Icon
+        className={cn(
+          'mt-0.5 size-4 shrink-0',
+          state === 'ok' && 'text-verdigris',
+          state === 'warn' && 'text-amber',
+          state === 'missing' && 'text-ash',
+          state === 'idle' && 'text-ash',
+        )}
+        strokeWidth={1.5}
+        aria-hidden
+      />
+      <div className="min-w-0">
+        <p className="text-[13px] text-ivory">{label}</p>
+        <p className="mt-0.5 text-[11px] leading-snug text-ash">{detail}</p>
+        {children}
+      </div>
     </div>
   )
 }
 
-function CopyDigest({ digest, what }: { digest: string; what: string }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const timer = useRef<number | undefined>(undefined)
-
-  useEffect(
-    () => () => {
-      if (timer.current) window.clearTimeout(timer.current)
-    },
-    [],
-  )
-
-  async function copy() {
-    const ok = await copyText(digest)
-    if (timer.current) window.clearTimeout(timer.current)
-    setState(ok ? 'copied' : 'failed')
-    timer.current = window.setTimeout(() => setState('idle'), 3000)
-  }
-
-  return (
-    <span className="flex items-center gap-2">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="h-7 px-2 text-[11px]"
-        onClick={() => void copy()}
-      >
-        Copy
-        <span className="sr-only"> digest for the {what}</span>
-      </Button>
-      <span
-        role="status"
-        aria-live="polite"
-        className={cn('text-[11px]', state === 'failed' ? 'text-ember' : 'text-verdigris')}
-      >
-        {state === 'copied'
-          ? 'Copied'
-          : state === 'failed'
-            ? 'Copy failed — select the digest text instead.'
-            : ''}
-      </span>
-    </span>
-  )
-}
-
-/** The stored artifact, for someone who wants to see what the proof carries. */
-function BundleDialog({
+function ProofDetail({
+  appId,
+  version,
+  check,
+  checking,
   open,
   onOpenChange,
-  appId,
-  view,
+  onCheck,
+  onReceipt,
+  onDownload,
+  onGoTo,
 }: {
+  appId: number
+  version: Version
+  check?: CheckRecord
+  checking: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
-  appId: number
-  view: WitnessView | null
+  onCheck: () => void
+  onReceipt: () => void
+  onDownload: () => void
+  onGoTo: (id: string) => void
 }) {
   const [bundle, setBundle] = useState<WitnessBundle | null>(null)
-  const [problem, setProblem] = useState<Problem | null>(null)
+  const [bundleProblem, setBundleProblem] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const seq = useRef(0)
-
-  const bundleId = view?.id ?? null
+  const v = version.proof
+  const result = check?.result
+  const state = statusOf(version, check)
+  const changed = result?.changed ?? []
 
   useEffect(() => {
-    if (!open || bundleId === null) return
-    const mine = ++seq.current
+    if (!open) return
+    let live = true
     setLoading(true)
     setBundle(null)
-    setProblem(null)
+    setBundleProblem(null)
     api
-      .witnessBundle(appId, bundleId)
+      .witnessBundle(appId, v.id)
       .then((b) => {
-        if (mine === seq.current) setBundle(b)
+        if (live) setBundle(b)
       })
       .catch((e) => {
-        if (mine === seq.current) setProblem(readProblem(e))
+        if (live) setBundleProblem((e as Error).message)
       })
       .finally(() => {
-        if (mine === seq.current) setLoading(false)
+        if (live) setLoading(false)
       })
     return () => {
-      seq.current++
+      live = false
     }
-  }, [open, appId, bundleId])
+  }, [appId, open, v.id])
 
+  const marks = bundle?.canaryChecks ?? v.canaryChecks ?? []
+  const found = marks.filter((m) => m.found)
+  const missing = marks.filter((m) => !m.found)
+  const notes = bundle?.notes ?? v.notes ?? []
   const files = bundle?.subject?.files ?? []
-  const canaries = bundle?.canaries ?? []
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby="bundle-desc" className="w-[min(640px,calc(100vw-2rem))]">
-        <DialogTitle>Snapshot details</DialogTitle>
-        <DialogDescription id="bundle-desc">
-          What the core stored for this snapshot — the artifact you would hand to someone who doubts
-          the date. FreeTSA is an outside timestamp authority; Rekor is a public transparency log.
+      <DialogContent
+        aria-describedby="witness-detail-desc"
+        className="w-[min(720px,calc(100vw-2rem))] max-h-[85vh] overflow-y-auto"
+      >
+        <DialogTitle>Proof of {v.subjectName || 'this app'}</DialogTitle>
+        <DialogDescription id="witness-detail-desc">
+          Recorded {stamp(version.first.created)}
+          {version.views.length > 1
+            ? ` · ${version.views.length} recordings of this version · last ${stamp(version.latest.created)}`
+            : ''}
         </DialogDescription>
 
-        {loading && (
-          <p role="status" className="mt-4 text-sm text-ash">
-            Reading the bundle…
-          </p>
-        )}
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Badge tone={state.tone}>{state.label}</Badge>
+          {result?.subjectChecked && !result.matchesCurrent && (
+            <span className="text-[11px] text-amber">
+              {plural(changed.length, 'file')} changed since this record
+            </span>
+          )}
+          {v.legacy && <Badge tone="ash">legacy proof</Badge>}
+        </div>
 
-        {problem && (
-          <div role="alert" className="mt-4 rounded-md border border-ember/40 bg-void px-4 py-3">
-            <p className="text-sm text-ember">{problem.message}</p>
-            <p className="mt-1 text-xs text-ash">{problem.hint}</p>
+        <div className="mt-4 divide-y divide-seam border border-seam px-4">
+          <CheckLine
+            label={v.kind === 'url' ? 'Page matches' : 'Files match'}
+            state={
+              !result
+                ? 'idle'
+                : !result.subjectChecked
+                  ? 'warn'
+                  : result.matchesCurrent
+                    ? 'ok'
+                    : 'warn'
+            }
+            detail={
+              !result
+                ? 'Not checked yet. Check the proof to compare today’s app.'
+                : !result.subjectChecked
+                  ? `Not compared: ${result.subjectError || 'the app is unavailable'}`
+                  : result.matchesCurrent
+                    ? v.kind === 'url'
+                      ? 'The page hash matches the recorded fingerprint.'
+                      : `${plural(v.fileCount, 'file')} hash to the recorded fingerprint.`
+                    : `${plural(changed.length, 'file')} no longer ${changed.length === 1 ? 'matches' : 'match'}. The proof still stands for the version recorded on ${stamp(version.first.created)}.`
+            }
+          >
+            {v.kind === 'url' && (
+              <p className="mt-1 text-[10px] leading-snug text-ash">
+                This record hashes the page body at {v.subjectName}. The path, query and status are
+                not part of this bundle version.
+              </p>
+            )}
+            {changed.length > 0 && (
+              <ul className="mt-1.5 space-y-0.5">
+                {changed.slice(0, CHANGED_SHOWN).map((f) => (
+                  <li key={f} className="break-all font-mono text-[11px] text-ivory/90">
+                    {f}
+                  </li>
+                ))}
+                {changed.length > CHANGED_SHOWN && (
+                  <li className="text-[11px] text-ash">
+                    and {changed.length - CHANGED_SHOWN} more in technical details
+                  </li>
+                )}
+              </ul>
+            )}
+          </CheckLine>
+
+          <CheckLine
+            label="Time signed"
+            state={!v.tsa ? 'missing' : result && !result.tsa ? 'warn' : result?.tsa ? 'ok' : 'idle'}
+            detail={
+              !v.tsa
+                ? 'No timestamp was recorded. This record’s date is the machine’s claim.'
+                : result && !result.tsa
+                  ? 'The timestamp did not check out. Keep the proof file and check again.'
+                  : v.tsaGenTime
+                    ? `${authorityName(v.tsaUrl)} · ${stampUTC(v.tsaGenTime)}`
+                    : `${authorityName(v.tsaUrl)} · time not recorded`
+            }
+          />
+
+          <CheckLine
+            label="Public log"
+            state={!v.rekor ? 'missing' : result && !result.rekor ? 'warn' : result?.rekor ? 'ok' : 'idle'}
+            detail={
+              !v.rekor
+                ? 'No public log entry was recorded.'
+                : result && !result.rekor
+                  ? 'The log entry did not check out.'
+                  : v.rekorUuid
+                    ? `Rekor entry ${v.rekorUuid}${v.rekorIndex ? ` (#${v.rekorIndex})` : ''}`
+                    : 'Public log entry recorded.'
+            }
+          />
+        </div>
+
+        <div className="mt-4 border border-seam px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[10px] uppercase tracking-widest text-ash">Fingerprint</p>
+            <CopyValue value={v.digest} label="Copy fingerprint" what="proof fingerprint" />
+          </div>
+          <p className="mt-1 break-all font-mono text-[12px] leading-relaxed text-ivory">
+            {groupedDigest(v.digest)}
+          </p>
+          <p className="mt-1 text-[11px] text-ash">
+            Same files, same fingerprint. One byte changes it.
+          </p>
+        </div>
+
+        {result?.problems && result.problems.length > 0 && (
+          <div role="alert" className="mt-4 border border-amber/40 px-4 py-3">
+            <p className="text-[12px] font-medium text-amber">What the check reported</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] leading-snug text-ivory/90">
+              {result.problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
           </div>
         )}
 
-        {bundle && (
-          <div
-            className="scroll-thin mt-4 max-h-[60vh] space-y-4 overflow-y-auto pr-1 text-sm"
-            tabIndex={0}
-            role="group"
-            aria-label="Bundle contents"
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={onCheck}
+            disabled={checking}
+            loading={checking}
           >
-            <dl className="space-y-1.5 text-xs">
-              <div className="flex justify-between gap-4">
-                <dt className="text-ash">Taken</dt>
-                <dd className="text-ivory">{stamp(bundle.created)}</dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-ash">Subject</dt>
-                <dd className="text-ivory">
-                  {bundle.subject?.name || 'unnamed'} ·{' '}
-                  {bundle.subject?.kind === 'url' ? 'live URL' : 'source folder'}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-4">
-                <dt className="text-ash">Files hashed</dt>
-                <dd className="text-ivory">{files.length}</dd>
-              </div>
-            </dl>
+            {checking ? 'Checking…' : result ? 'Check again' : 'Check proof'}
+          </Button>
+          <Button type="button" variant="secondary" size="sm" onClick={onReceipt}>
+            <FileCheck2 className="size-4" strokeWidth={1.5} aria-hidden />
+            Receipt
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={onDownload}>
+            <Download className="size-4" strokeWidth={1.5} aria-hidden />
+            Download proof file
+          </Button>
+        </div>
 
-            <div>
-              <div className="text-[10px] uppercase tracking-widest text-ash">
-                Digest (fingerprint)
-              </div>
-              <p className="mt-1 break-all rounded border border-seam bg-void px-3 py-2 font-mono text-[11px] text-ivory">
-                {bundle.digest || 'No digest recorded in this bundle.'}
-              </p>
-            </div>
+        <details className="mt-4 border-t border-seam pt-3">
+          <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
+            Recordings of this version · {version.views.length}
+          </summary>
+          <ul className="mt-2 space-y-1 text-[11px] text-ash">
+            {version.views.map((r) => (
+              <li key={r.id} className="flex flex-wrap justify-between gap-2">
+                <span>{stamp(r.created)}</span>
+                <span className="font-mono">{r.tsa ? 'time signed' : 'no timestamp'} · {r.rekor ? 'logged' : 'no log'}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded border border-seam px-3 py-2">
-                <div className="text-[10px] uppercase tracking-widest text-ash">FreeTSA</div>
-                {bundle.tsa ? (
-                  <>
-                    <p className="mt-1 truncate font-mono text-[11px] text-ivory" title={bundle.tsa.url}>
-                      {bundle.tsa.url || 'URL not recorded'}
-                    </p>
-                    <p className="mt-1 text-[11px] text-verdigris">Timestamp token present</p>
-                  </>
-                ) : (
-                  <p className="mt-1 text-[11px] text-ash">No timestamp in this bundle yet.</p>
-                )}
-              </div>
-              <div className="rounded border border-seam px-3 py-2">
-                <div className="text-[10px] uppercase tracking-widest text-ash">
-                  Rekor (public log)
-                </div>
-                {bundle.rekor ? (
-                  <>
-                    <p className="mt-1 truncate font-mono text-[11px] text-ivory" title={bundle.rekor.uuid}>
-                      {bundle.rekor.uuid || 'UUID not recorded'}
-                    </p>
-                    <p className="mt-1 text-[11px] text-verdigris">
-                      Logged at index {bundle.rekor.logIndex}
-                    </p>
-                  </>
-                ) : (
-                  <p className="mt-1 text-[11px] text-ash">No transparency-log entry yet.</p>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <div className="text-[10px] uppercase tracking-widest text-ash">
-                Canaries · {canaries.length}
-              </div>
-              {canaries.length > 0 ? (
-                <ul className="mt-1 flex flex-wrap gap-1.5">
-                  {canaries.map((c) => (
-                    <li
-                      key={c}
-                      className="rounded border border-seam px-2 py-0.5 font-mono text-[11px] text-ivory"
-                    >
-                      {c}
+        <details className="mt-3 border-t border-seam pt-3">
+          <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
+            Tracing marks
+          </summary>
+          {v.kind === 'url' ? (
+            <p className="mt-2 text-[11px] leading-snug text-ash">
+              A URL record hashes the page it fetched. It cannot locate marks planted in source files,
+              so none are claimed here.
+            </p>
+          ) : marks.length === 0 ? (
+            <p className="mt-2 text-[11px] leading-snug text-ash">
+              This version carried no tracing marks. Set them up in Tripwire before your next record
+              if you want a copy to be traceable.
+            </p>
+          ) : (
+            <>
+              {found.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {found.map((m) => (
+                    <li key={`${m.value}-${m.file}-${m.line}`} className="font-mono text-[11px] text-ivory">
+                      {m.value}
+                      <span className="ml-2 text-ash">
+                        {m.file}
+                        {m.line ? `:${m.line}` : ''}
+                      </span>
                     </li>
                   ))}
                 </ul>
-              ) : (
-                <p className="mt-1 text-[11px] text-ash">No canaries in this bundle.</p>
+              )}
+              {missing.length > 0 && (
+                <>
+                  <p className="mt-2 text-[11px] text-amber">
+                    {plural(missing.length, 'mark')} named but not found in the files. They are
+                    declared, not planted, so they do not trace this copy.
+                  </p>
+                  <div className="mt-2">
+                    <Button type="button" variant="ghost" size="sm" onClick={() => onGoTo('tripwire')}>
+                      Plant marks in Tripwire
+                    </Button>
+                  </div>
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-[11px] text-ash">Show the marks</summary>
+                    <ul className="mt-1 flex flex-wrap gap-1.5">
+                      {missing.map((m) => (
+                        <li key={m.value} className="border border-seam px-1.5 py-0.5 font-mono text-[10px] text-ash">
+                          {m.value}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </>
+              )}
+            </>
+          )}
+        </details>
+
+        {notes.length > 0 && (
+          <details className="mt-3 border-t border-seam pt-3">
+            <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
+              Partial record · {plural(notes.length, 'thing')} left out
+            </summary>
+            <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] leading-snug text-ash">
+              {notes.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
+          </details>
+        )}
+
+        <details className="mt-3 border-t border-seam pt-3">
+          <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
+            Technical details
+          </summary>
+          <dl className="mt-2 space-y-1.5 text-[11px]">
+            <div className="flex justify-between gap-4">
+              <dt className="text-ash">Digest rule</dt>
+              <dd className="text-ivory">{v.digestAlg || 'legacy (sha256-v1)'}</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-ash">Timestamp authority</dt>
+              <dd className="truncate text-ivory" title={v.tsaUrl}>{v.tsaUrl || 'none'}</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-ash">Trust anchor</dt>
+              <dd className="text-ivory">{v.tsaAnchor || 'none'}</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-ash">Rekor entry</dt>
+              <dd className="truncate font-mono text-ivory" title={v.rekorUuid}>{v.rekorUuid || 'none'}</dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-ash">Proof digest</dt>
+              <dd className="break-all font-mono text-ivory">{v.digest}</dd>
+            </div>
+          </dl>
+          {loading && <p role="status" className="mt-2 text-[11px] text-ash">Reading the proof file…</p>}
+          {bundleProblem && <p className="mt-2 text-[11px] text-amber">{bundleProblem}</p>}
+          {files.length > 0 && (
+            <div className="mt-3">
+              <p className="text-[10px] uppercase tracking-widest text-ash">File hashes</p>
+              <ul className="mt-1 space-y-0.5">
+                {files.slice(0, FILES_SHOWN).map((f) => (
+                  <li key={f.path} className="flex justify-between gap-3 text-[11px]">
+                    <span className="truncate font-mono text-ivory" title={f.path}>{f.path}</span>
+                    <span className="shrink-0 font-mono text-ash">{shortDigest(f.sha256)}</span>
+                  </li>
+                ))}
+              </ul>
+              {files.length > FILES_SHOWN && (
+                <p className="mt-1 text-[11px] text-ash">
+                  Showing {FILES_SHOWN} of {files.length} files. The fingerprint covers all of them.
+                </p>
               )}
             </div>
-
-            {files.length > 0 && (
-              <div>
-                <div className="text-[10px] uppercase tracking-widest text-ash">
-                  File hashes
-                </div>
-                <ul className="mt-1 space-y-0.5">
-                  {files.slice(0, FILES_SHOWN).map((f) => (
-                    <li key={f.path} className="flex justify-between gap-3 text-[11px]">
-                      <span className="truncate font-mono text-ivory" title={f.path}>
-                        {f.path}
-                      </span>
-                      <span className="shrink-0 font-mono text-ash">
-                        {f.sha256 ? shortDigest(f.sha256) : 'no hash'}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                {files.length > FILES_SHOWN && (
-                  <p className="mt-1 text-[11px] text-ash">
-                    Showing {FILES_SHOWN} of {files.length} files. The digest covers all of them.
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+          )}
+        </details>
 
         <div className="mt-5 flex justify-end">
           <DialogClose asChild>
-            <Button type="button" variant="ghost">
-              Close
-            </Button>
+            <Button type="button" variant="ghost">Close</Button>
           </DialogClose>
         </div>
       </DialogContent>
@@ -833,14 +1170,95 @@ function BundleDialog({
   )
 }
 
-/** The authority's host, so the badge never says "FreeTSA" for a DigiCert token. */
-function authorityOf(b: WitnessView): string {
-  const url = b.tsaUrl ?? ''
-  if (!url) return 'timestamp authority'
-  try {
-    const host = new URL(url).host
-    return host === 'freetsa.org' ? 'FreeTSA' : host
-  } catch {
-    return url
+function ReceiptDialog({
+  open,
+  version,
+  check,
+  appName,
+  onOpenChange,
+  onDownload,
+}: {
+  open: boolean
+  version: Version
+  check?: CheckRecord
+  appName: string
+  onOpenChange: (open: boolean) => void
+  onDownload: () => void
+}) {
+  const text = receiptText(version, check, appName)
+  const [copied, setCopied] = useState<'idle' | 'ok' | 'failed'>('idle')
+  const timer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current)
+  }, [])
+
+  async function copy() {
+    const ok = await copyText(text)
+    if (timer.current) window.clearTimeout(timer.current)
+    setCopied(ok ? 'ok' : 'failed')
+    timer.current = window.setTimeout(() => setCopied('idle'), 3000)
   }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        aria-describedby="receipt-desc"
+        className="w-[min(680px,calc(100vw-2rem))] max-h-[85vh] overflow-y-auto"
+      >
+        <DialogTitle>Proof receipt</DialogTitle>
+        <DialogDescription id="receipt-desc">
+          A plain-language summary you can hand to someone who doubts the date. It is not the proof
+          file; send that too.
+        </DialogDescription>
+        <pre className="scroll-thin mt-4 max-h-[52vh] overflow-auto whitespace-pre-wrap border border-seam bg-void/60 p-4 font-mono text-[11px] leading-relaxed text-ivory">
+          {text}
+        </pre>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <Button type="button" variant="primary" size="sm" onClick={() => void copy()}>
+            Copy receipt
+          </Button>
+          <Button type="button" variant="secondary" size="sm" onClick={onDownload}>
+            <Download className="size-4" strokeWidth={1.5} aria-hidden />
+            Download proof file
+          </Button>
+          <span role="status" aria-live="polite" className={cn('text-[11px]', copied === 'failed' ? 'text-ember' : 'text-verdigris')}>
+            {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Copy failed — select the text instead.' : ''}
+          </span>
+          <DialogClose asChild>
+            <Button type="button" variant="ghost" size="sm" className="ml-auto">Close</Button>
+          </DialogClose>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function CopyValue({ value, label, what }: { value: string; label: string; what: string }) {
+  const [state, setState] = useState<'idle' | 'ok' | 'failed'>('idle')
+  const timer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current)
+  }, [])
+
+  async function copy() {
+    const ok = await copyText(value)
+    if (timer.current) window.clearTimeout(timer.current)
+    setState(ok ? 'ok' : 'failed')
+    timer.current = window.setTimeout(() => setState('idle'), 3000)
+  }
+
+  return (
+    <span className="inline-flex items-center gap-2">
+      <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => void copy()}>
+        <Fingerprint className="size-3.5" strokeWidth={1.5} aria-hidden />
+        {label}
+        <span className="sr-only"> for the {what}</span>
+      </Button>
+      <span role="status" aria-live="polite" className={cn('text-[11px]', state === 'failed' ? 'text-ember' : 'text-verdigris')}>
+        {state === 'ok' ? 'Copied' : state === 'failed' ? 'Copy failed' : ''}
+      </span>
+    </span>
+  )
 }

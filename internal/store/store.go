@@ -73,6 +73,16 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if !memory {
+		// The store holds file paths, canary values and evidence metadata. Keep
+		// it private to the user even when the process umask would say otherwise.
+		for _, p := range []string{path, path + "-wal", path + "-shm"} {
+			if err := os.Chmod(p, 0o600); err != nil && !os.IsNotExist(err) {
+				db.Close()
+				return nil, fmt.Errorf("store: protect %s: %w", p, err)
+			}
+		}
+	}
 	return &Store{DB: db}, nil
 }
 

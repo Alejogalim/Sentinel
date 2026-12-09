@@ -147,6 +147,7 @@ type Reader interface {
 	ListVantageFindings(ctx context.Context, appID int64, status string) ([]store.VantageFinding, error)
 	ListCanaries(ctx context.Context, appID int64) ([]store.Canary, error)
 	ListNightscopeHits(ctx context.Context, appID int64, limit int) ([]store.NightscopeHit, error)
+	ListWitness(ctx context.Context, appID int64) ([]store.WitnessRecord, error)
 	// LoadReport is Dragnet's stored report: what the shipped code leaks.
 	LoadReport(ctx context.Context, appID int64) (dragnet.Report, bool, error)
 	// LoadVantageRun is one stored report, for its mode.
@@ -231,10 +232,13 @@ func Build(ctx context.Context, r Reader, appID int64, gateway GatewayCounts) (S
 	snap.Inputs.GatewayEvents = gateway.Total
 	snap.Inputs.GatewayBlocked = gateway.Blocked
 
-	// A witness proof is an app-level fact; the store exposes it through the
-	// apps list's companion call on the writer path, so this reader reports it
-	// only when a caller passes it in.
-	snap.Inputs.Witnessed = false
+	// A witness proof is an app-level fact: one recorded version is enough to
+	// say the operator holds a timestamped proof.
+	proofs, err := r.ListWitness(ctx, appID)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("posture: witness proofs: %w", err)
+	}
+	snap.Inputs.Witnessed = len(proofs) > 0
 
 	snap.Exposure = exposure(snap.Inputs)
 	snap.Defense = defense(snap.Inputs)
@@ -350,6 +354,18 @@ func Timeline(ctx context.Context, r Reader, appID int64, limit int) ([]Timeline
 			// A canary found is the defense working; a lookalike is a problem.
 			Good: h.Kind == "canary",
 			Bad:  h.Kind != "canary",
+		})
+	}
+
+	proofs, err := r.ListWitness(ctx, appID)
+	if err != nil {
+		return nil, fmt.Errorf("posture: timeline witness: %w", err)
+	}
+	if len(proofs) > 0 {
+		out = append(out, TimelineEntry{
+			At: proofs[0].Created, Kind: "witness",
+			Detail: "Witness recorded a timestamped proof",
+			Good:   true,
 		})
 	}
 
