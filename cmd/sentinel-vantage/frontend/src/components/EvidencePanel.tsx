@@ -69,8 +69,9 @@ export function EvidencePanel({
   const [loading, setLoading] = useState(false)
   const [listProblem, setListProblem] = useState<string | null>(null)
   const [kind, setKind] = useState<Kind>(app.root ? 'folder' : 'url')
-  const [target, setTarget] = useState(app.root ?? app.url ?? '')
+  const [target, setTarget] = useState('')
   const [proofId, setProofId] = useState(0)
+  const radioRefs = useRef<(HTMLButtonElement | null)[]>([])
   const [busy, setBusy] = useState(false)
   const [created, setCreated] = useState<EvidenceCreated | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -87,7 +88,7 @@ export function EvidencePanel({
     setListProblem(null)
     setKind(app.root ? 'folder' : 'url')
     setProofId(0)
-    setTarget(app.root ?? app.url ?? '')
+    setTarget('')
   }, [app.id, app.root, app.url])
 
   const load = useCallback(async (id: number) => {
@@ -114,7 +115,15 @@ export function EvidencePanel({
   async function build() {
     const value = target.trim()
     if (!value) {
-      setProblem(kind === 'folder' ? 'Give the folder to examine.' : 'Give the address to examine.')
+      setProblem(kind === 'folder' ? 'Give the copy’s folder to examine.' : kind === 'url' ? 'Give the copy’s address to examine.' : 'Paste the copy’s text to examine.')
+      return
+    }
+    if (kind === 'folder' && value === app.root) {
+      setProblem('That is this app’s own folder. Point the decoder at the suspected copy instead.')
+      return
+    }
+    if (kind === 'url' && value === app.url) {
+      setProblem('That is this app’s own address. Point the decoder at the suspected copy instead.')
       return
     }
     setBusy(true)
@@ -128,6 +137,7 @@ export function EvidencePanel({
         bundleId: proofId || undefined,
         suspect,
       })
+      if (appRef.current !== app.id) return
       setCreated(res)
       for (const w of res.warnings ?? []) {
         // A warning means the pack exists but is weaker than it looks; say why.
@@ -160,8 +170,10 @@ export function EvidencePanel({
       const a = document.createElement('a')
       a.href = url
       a.download = `${id}.zip`
+      document.body.appendChild(a)
       a.click()
-      URL.revokeObjectURL(url)
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (e) {
       onToast((e as Error).message, 'error')
     }
@@ -217,11 +229,15 @@ export function EvidencePanel({
             const i = order.indexOf(kind)
             const next = order[(i + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]
             setKind(next)
+            radioRefs.current[order.indexOf(next)]?.focus()
           }}
         >
-          {(['folder', 'url', 'text'] as Kind[]).map((k) => (
+          {(['folder', 'url', 'text'] as Kind[]).map((k, index) => (
             <button
               key={k}
+              ref={(el) => {
+                radioRefs.current[index] = el
+              }}
               type="button"
               role="radio"
               aria-checked={kind === k}
@@ -245,13 +261,13 @@ export function EvidencePanel({
               onChange={setProofId}
               aria-label="Proof the pack cites"
               size="sm"
-              className="w-72"
+              className="w-full sm:w-72"
               options={[
                 { value: 0, label: 'Newest record', hint: 'the default' },
                 ...proofs.map((p) => ({
                   value: p.id,
                   label: when(p.created),
-                  hint: short(p.digest),
+                  hint: p.tsa && p.rekor ? short(p.digest) : 'incomplete',
                 })),
               ]}
             />
@@ -350,7 +366,11 @@ export function EvidencePanel({
             </p>
           )}
           {!loading && !listProblem && packs.length === 0 && (
-            <p className="mt-1 text-[12px]">No packs yet. Build one to document a copy.</p>
+            <p className="mt-1 text-[12px]">
+              {status === 'online'
+                ? 'No packs yet. Build one to document a copy.'
+                : 'Packs can’t be read while the core is offline.'}
+            </p>
           )}
           <ul className="mt-2 divide-y divide-seam/60">
             {packs.map((p) => {
@@ -382,6 +402,15 @@ export function EvidencePanel({
                       <Mark ok={res.witness} label="witness" />
                       <Mark ok={res.ok} label="pack" />
                     </>
+                  )}
+                  {res && !res.ok && (res.problems?.length ?? 0) > 0 && (
+                    <div role="alert" className="basis-full text-[11px] text-amber">
+                      <ul className="list-disc space-y-0.5 pl-4">
+                        {res.problems!.slice(0, 6).map((p) => (
+                          <li key={p}>{p}</li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                 </li>
               )

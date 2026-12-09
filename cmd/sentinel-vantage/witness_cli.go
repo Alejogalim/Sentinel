@@ -28,26 +28,31 @@ func runWitnessCLI(args []string) int {
 		return 2
 	}
 	// Flags may come before or after the file: `flag` stops at the first
-	// positional argument, so split them out first.
+	// positional argument, so split them out first. Only root/url take a value;
+	// --self and --offline are booleans and must not swallow the file name.
+	valueFlags := map[string]bool{"--root": true, "-root": true, "--url": true, "-url": true}
 	var flags, positional []string
-	for i := 0; i < len(args)-1; i++ {
-		a := args[i+1]
-		if len(a) > 1 && a[0] == '-' {
-			flags = append(flags, a)
-			if !strings.Contains(a, "=") && i+2 < len(args) {
-				flags = append(flags, args[i+2])
-				i++
-			}
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			positional = append(positional, a)
 			continue
 		}
-		positional = append(positional, a)
+		flags = append(flags, a)
+		if strings.Contains(a, "=") || !valueFlags[a] {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flags = append(flags, args[i])
+		}
 	}
 
 	fs := flag.NewFlagSet("witness verify", flag.ContinueOnError)
 	self := fs.Bool("self", false, "check only the proof file: bundle integrity, timestamp and log (no folder needed)")
 	root := fs.String("root", "", "folder the bundle was taken from; when given, also compare today's files")
 	urlFlag := fs.String("url", "", "URL the bundle was taken from; when given, also compare today's page")
-	offline := fs.Bool("offline", false, "do not touch the network; still checks the bundle, timestamp and offline log proof")
+	offline := fs.Bool("offline", false, "do not use the network; still checks the proof file, timestamp and offline log proof (a --url is still fetched)")
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
@@ -75,6 +80,10 @@ func runWitnessCLI(args []string) int {
 			}
 			current, err = witness.SnapshotURL(ctx, *urlFlag)
 		} else {
+			if *root == "" {
+				fmt.Fprintln(os.Stderr, "witness: this bundle is for a folder; pass --root (or --self to check the proof alone)")
+				return 2
+			}
 			current, err = witness.SnapshotFolder(ctx, *root)
 		}
 		if err != nil {
@@ -103,7 +112,11 @@ func runWitnessCLI(args []string) int {
 	fmt.Printf("created  %s\n", b.Created)
 	fmt.Printf("digest   %s\n", b.Digest)
 	if at, ok := witness.AttestedTime(b); ok {
-		fmt.Printf("signed   %s (%s)\n", at, authorityName(b.TSA.URL))
+		if res.TSA {
+			fmt.Printf("signed   %s (%s)\n", at, authorityName(b.TSA.URL))
+		} else {
+			fmt.Printf("timestamp %s (%s) — not verified\n", at, authorityName(b.TSA.URL))
+		}
 	}
 	fmt.Printf("proof    %s\n", check(res.Digest))
 	if !res.SubjectChecked {
@@ -115,7 +128,11 @@ func runWitnessCLI(args []string) int {
 	}
 	fmt.Printf("time     %s\n", check(res.TSA))
 	if *offline {
-		fmt.Printf("log      %s (offline; checked from the proof it carries)\n", check(res.Rekor))
+		if b.Rekor != nil && (b.Rekor.Body == "" || b.Rekor.PublicKey == "") {
+			fmt.Printf("log      unverifiable offline (legacy entry)\n")
+		} else {
+			fmt.Printf("log      %s (offline; checked from the proof it carries)\n", check(res.Rekor))
+		}
 	} else {
 		fmt.Printf("log      %s\n", check(res.Rekor))
 	}

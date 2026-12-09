@@ -485,8 +485,6 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 			v.TSAURL, v.TSAAnchor = b.TSA.URL, b.TSA.Anchor
 			if at, ok := witness.AttestedTime(b); ok {
 				v.TSAGenTime = at
-			} else if b.TSA.GenTime != "" {
-				v.TSAGenTime = b.TSA.GenTime
 			}
 		}
 		if b.Rekor != nil {
@@ -560,8 +558,12 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 		}
 		if dedupe {
 			// The proof digest covers the recording time, so it cannot group
-			// identical content. The content fingerprint can.
-			if latest, ok := newestWitness(ctx, app.ID); ok && witness.SubjectDigest(latest.Subject) == witness.SubjectDigest(b.Subject) {
+			// identical content. The content fingerprint can. Only a complete
+			// newest proof suppresses a repeat: an incomplete one must get
+			// another chance to acquire its missing half.
+			if latest, ok := newestWitness(ctx, app.ID); ok &&
+				latest.TSA != nil && latest.Rekor != nil &&
+				witness.SubjectDigest(latest.Subject) == witness.SubjectDigest(b.Subject) {
 				return b, nil, true, nil
 			}
 		}

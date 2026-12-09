@@ -122,6 +122,8 @@ type WitnessRef struct {
 	AttestedTime    string   `json:"attestedTime,omitempty"`
 	TSA             bool     `json:"tsa"`
 	Rekor           bool     `json:"rekor"`
+	SubjectKind     string   `json:"subjectKind,omitempty"`
+	Canaries        []string `json:"canaries,omitempty"`
 	CanariesMissing []string `json:"canariesMissing,omitempty"`
 	Notes           int      `json:"notes,omitempty"`
 }
@@ -468,7 +470,10 @@ func parseBundle(raw []byte) (*WitnessRef, error) {
 	if b.Digest == "" {
 		return nil, errors.New("evidence: stored witness bundle has no digest")
 	}
-	ref := &WitnessRef{Digest: b.Digest, Created: b.Created, TSA: b.TSA != nil, Rekor: b.Rekor != nil, Notes: len(b.Notes)}
+	ref := &WitnessRef{
+		Digest: b.Digest, Created: b.Created, TSA: b.TSA != nil, Rekor: b.Rekor != nil,
+		SubjectKind: b.Subject.Kind, Canaries: append([]string{}, b.Canaries...), Notes: len(b.Notes),
+	}
 	if at, ok := witness.AttestedTime(b); ok {
 		ref.AttestedTime = at
 	}
@@ -532,15 +537,15 @@ func summarize(m Manifest) string {
 		if when == "" {
 			when = m.Witness.Created + " (claimed, not attested)"
 		}
-		fmt.Fprintf(&b, "The canary values were witnessed before this suspect was seen:\n  digest %s, attested %s", m.Witness.Digest, when)
+		fmt.Fprintf(&b, "The pack cites a Witness proof for the marks:\n  digest %s, recorded %s", m.Witness.Digest, when)
 		if m.Witness.TSA || m.Witness.Rekor {
-			b.WriteString(" (third-party timestamped)")
+			b.WriteString(" (timestamp/log entry present; the verify half says whether they check out)")
 		}
 		if len(m.Witness.CanariesMissing) > 0 {
-			fmt.Fprintf(&b, "\n  BUT %d of those marks were not found in the witnessed files: %s",
+			fmt.Fprintf(&b, "\n  BUT %d of the marks the proof names were not found in the witnessed files: %s",
 				len(m.Witness.CanariesMissing), strings.Join(m.Witness.CanariesMissing, ", "))
 		}
-		b.WriteString("\n\n")
+		b.WriteString("\nThis summary does not re-verify the proof; the signed manifest and verify.json do.\n\n")
 	} else {
 		b.WriteString("No witness bundle exists for this app, so this pack does not yet prove the marks predate the suspect.\n\n")
 	}

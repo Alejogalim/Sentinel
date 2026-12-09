@@ -125,13 +125,56 @@ func Verify(zipBytesIn []byte) (VerifyResult, error) {
 		if err := json.Unmarshal(raw, &b); err != nil {
 			res.Problems = append(res.Problems, "the embedded witness bundle does not parse")
 		} else {
+			// The manifest and the embedded file must name the same proof. A
+			// signed pack that cites D1 while carrying D2 is internally
+			// inconsistent, however well D2 verifies.
+			consistent := true
+			if m.Witness.Digest != b.Digest {
+				consistent = false
+				res.Problems = append(res.Problems, "the manifest cites a different proof than the embedded witness bundle")
+			}
+			if m.Witness.Created != b.Created {
+				consistent = false
+				res.Problems = append(res.Problems, "the manifest's recorded date differs from the embedded witness bundle")
+			}
+			if at, ok := witness.AttestedTime(b); ok && m.Witness.AttestedTime != "" && at != m.Witness.AttestedTime {
+				consistent = false
+				res.Problems = append(res.Problems, "the manifest's attested time differs from the embedded witness bundle")
+			}
+			if m.Witness.TSA != (b.TSA != nil) || m.Witness.Rekor != (b.Rekor != nil) {
+				consistent = false
+				res.Problems = append(res.Problems, "the manifest's proof halves differ from the embedded witness bundle")
+			}
+
 			if ok, problems := witness.VerifyOffline(b); !ok {
 				for _, p := range problems {
 					res.Problems = append(res.Problems, "witness bundle: "+p)
 				}
-			} else {
+			} else if consistent {
 				res.Witness = true
 			}
+
+			// A mark can only be called witnessed if the cited proof names it.
+			// This is the difference between "the copy has your mark" and "your
+			// proof shows that mark existed first".
+			named := map[string]bool{}
+			for _, c := range b.Canaries {
+				named[c] = true
+			}
+			for _, h := range m.Decoded.Hits {
+				if h.Canary == "" {
+					continue
+				}
+				if !named[h.Canary] {
+					res.Witness = false
+					res.Problems = append(res.Problems, "the cited proof does not name the mark "+h.Canary+", so it cannot show that mark came first")
+				}
+			}
+			if b.Subject.Kind == "url" && len(m.Decoded.Hits) > 0 {
+				res.Witness = false
+				res.Problems = append(res.Problems, "the cited proof is a page record, not a source tree, so it cannot locate planted marks")
+			}
+
 			// Chronology: proof that the original existed first is only proof if
 			// it is older than the thing it is compared against.
 			when := b.When()

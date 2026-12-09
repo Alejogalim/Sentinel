@@ -295,6 +295,10 @@ func Load(path string) (Bundle, error) {
 // private key, so a proof file can still be checked after the app is gone.
 func CheckBundle(b Bundle) VerifyResult {
 	res := VerifyResult{}
+	if b.V != 1 {
+		res.Problems = append(res.Problems, "unsupported witness bundle version")
+		return res
+	}
 	if b.Digest == "" {
 		res.Problems = append(res.Problems, "bundle has no digest")
 		return res
@@ -389,8 +393,10 @@ func (b Bundle) When() string {
 }
 
 // AttestedTime returns the timestamp token's own genTime, parsed from the token
-// rather than trusted from the editable GenTime field. ok is false when there is
-// no token or it cannot be parsed.
+// rather than trusted from the editable GenTime field. It parses the token; it
+// does not check its signature or imprint, so a caller that needs a trusted date
+// must also run VerifyTSA. ok is false when there is no token or it cannot be
+// parsed.
 func AttestedTime(b Bundle) (string, bool) {
 	if b.TSA == nil || b.TSA.Token == "" {
 		return "", false
