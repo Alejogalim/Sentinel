@@ -950,16 +950,17 @@ await step('13. Perimeter: product sentence, no-server state, Fortify link', asy
   check('the link opens Fortify → Dragnet', await seeText(/Exposure|Open findings/))
 })
 
-// ---------------------------------------------------------------- 14. Maze: authoring only
-await step('14. Maze: gateway status line, authoring, no absorbed counters', async () => {
+// ---------------------------------------------------------------- 14. Maze: check, plan, apply
+await step('14. Maze: no gateway, plan with terms, publish in the footer', async () => {
   await goScreen('Maze')
   check(
-    'Maze says Perimeter is not connected instead of inventing a served bundle',
-    await seeText(/Perimeter is not connected/)
+    'Maze says Perimeter must be put in front instead of inventing a served bundle',
+    await seeText(/Until it sits in front of/)
   )
-  check('authoring still offers Generate draft', await visible(page.getByRole('button', { name: 'Generate draft' })))
-  check('terms for agents are still authored here', await visible(page.getByLabel('Licence')))
-  check('the permanent stage primer is gone', !(await visible(page.getByText('What a draft contains', { exact: true }))))
+  check('it offers the Perimeter setup with my agent', await visible(page.getByRole('button', { name: 'Set up with my agent' })))
+  check('the plan is shown', await visible(page.getByRole('heading', { name: 'The plan' })))
+  check('terms for agents are still authored here', await visible(page.getByLabel('Licence line')))
+  check('publishing is offered', await visible(page.getByRole('button', { name: 'Publish to Perimeter' })))
   check('the absorbed counters are gone', !(await visible(page.getByText('Absorbed and stopped', { exact: true }))))
 })
 
