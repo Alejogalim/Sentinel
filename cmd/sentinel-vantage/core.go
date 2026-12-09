@@ -607,18 +607,20 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			notes  []string
 			checks []witness.CanaryCheck
 		)
-		// A folder is the stronger subject: it is the code itself, and it is
-		// what a claim of authorship is about. A URL-only app is snapshotted
-		// from its live page instead, where no planted canary can be located.
-		if strings.TrimSpace(app.Root) == "" {
-			if strings.TrimSpace(app.URL) == "" {
-				return witness.Bundle{}, nil, false, errAppNoURL
-			}
+		// Match Dragnet's target choice: a web app is scanned at its URL, a
+		// desktop app at its folder. When both exist, the snapshot must describe
+		// the same thing the scan read, not a different one.
+		useURL := app.Kind == "web" && strings.TrimSpace(app.URL) != ""
+		if useURL {
 			subj, err = witness.SnapshotURL(ctx, app.URL)
 			// No checks: the page was not searched for marks, so claiming any
 			// were "not found" would be a fact the snapshot does not have.
-		} else {
+		} else if strings.TrimSpace(app.Root) != "" {
 			subj, notes, checks, err = witness.SnapshotFolderChecked(ctx, app.Root, witness.DefaultSnapshotLimits(), values)
+		} else if strings.TrimSpace(app.URL) != "" {
+			subj, err = witness.SnapshotURL(ctx, app.URL)
+		} else {
+			return witness.Bundle{}, nil, false, errAppNoURL
 		}
 		if err != nil {
 			return witness.Bundle{}, nil, false, err

@@ -16,6 +16,7 @@ function when(iso: string): string {
   const t = Date.parse(iso)
   if (Number.isNaN(t)) return iso
   return new Date(t).toLocaleString(undefined, {
+    year: 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -205,13 +206,26 @@ export function EvidencePanel({
           when; naming the person behind it needs a subpoena or a takedown.
         </p>
 
-        <div role="radiogroup" aria-label="What to examine" className="flex gap-1 rounded-md border border-seam p-1">
+        <div
+          role="radiogroup"
+          aria-label="What to examine"
+          className="flex gap-1 rounded-md border border-seam p-1"
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+            e.preventDefault()
+            const order: Kind[] = ['folder', 'url', 'text']
+            const i = order.indexOf(kind)
+            const next = order[(i + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length]
+            setKind(next)
+          }}
+        >
           {(['folder', 'url', 'text'] as Kind[]).map((k) => (
             <button
               key={k}
               type="button"
               role="radio"
               aria-checked={kind === k}
+              tabIndex={kind === k ? 0 : -1}
               onClick={() => setKind(k)}
               className={cn(
                 'flex-1 px-3 py-2 text-[13px]',
@@ -288,8 +302,11 @@ export function EvidencePanel({
               {created.id}
             </p>
             <p className="mt-1 text-[12px]">
-              {created.manifest.sessions.length} session(s) named · {created.manifest.decoded.hits.length}{' '}
-              canary hit(s) · {created.manifest.chain.ok ? 'ledger chain verifies' : 'ledger chain broken'}
+              {created.manifest.sessions.length}{' '}
+              {created.manifest.sessions.length === 1 ? 'session' : 'sessions'} named ·{' '}
+              {created.manifest.decoded.hits.length}{' '}
+              {created.manifest.decoded.hits.length === 1 ? 'canary hit' : 'canary hits'} ·{' '}
+              {created.manifest.chain.ok ? 'ledger chain verifies' : 'ledger chain broken'}
             </p>
             <p className="mt-1 text-[12px] text-ash">
               {created.manifest.witness
@@ -343,7 +360,8 @@ export function EvidencePanel({
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] text-ivory">{when(p.created)}</span>
                     <span className="block text-[11px]">
-                      {p.sessions} session(s) · {p.hits} hit(s) · {p.signed ? 'signed' : 'unsigned'} ·{' '}
+                      {p.sessions} {p.sessions === 1 ? 'session' : 'sessions'} · {p.hits}{' '}
+                      {p.hits === 1 ? 'hit' : 'hits'} · {p.signed ? 'signed' : 'unsigned'} ·{' '}
                       {p.chainOk ? 'chain ok' : 'chain broken'}
                     </span>
                   </span>

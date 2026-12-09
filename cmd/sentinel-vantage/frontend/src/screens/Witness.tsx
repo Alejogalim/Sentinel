@@ -437,6 +437,7 @@ export function Witness({
     .filter((b) => b.tsa && b.tsaGenTime)
     .sort((a, b) => Date.parse(a.tsaGenTime ?? '') - Date.parse(b.tsaGenTime ?? ''))[0]
   const latest = versions[0]?.latest
+  const cannotRead = (status !== 'online' || listProblem !== null) && bundles.length === 0
 
   return (
     <>
@@ -530,21 +531,31 @@ export function Witness({
             <div className="flex flex-wrap items-end justify-between gap-5">
               <div>
                 <p id="witness-hero" className="text-[10px] uppercase tracking-widest text-ash">
-                  {firstSigned ? 'Earliest signed record' : earliest ? 'Earliest record' : 'No proof yet'}
+                  {cannotRead
+                    ? 'Records unavailable'
+                    : firstSigned
+                      ? 'Earliest timestamped record'
+                      : earliest
+                        ? 'Earliest record'
+                        : 'No proof yet'}
                 </p>
                 <p className="mt-1 font-display text-[30px] leading-none text-ivory">
-                  {firstSigned?.tsaGenTime
-                    ? stamp(firstSigned.tsaGenTime)
-                    : earliest
-                      ? stamp(earliest.created)
-                      : 'Nothing recorded'}
+                  {cannotRead
+                    ? 'Can’t read records'
+                    : firstSigned?.tsaGenTime
+                      ? stamp(firstSigned.tsaGenTime)
+                      : earliest
+                        ? stamp(earliest.created)
+                        : 'Nothing recorded'}
                 </p>
                 <p className="mt-2 text-xs text-ash">
-                  {firstSigned
-                    ? `${checks[firstSigned.id]?.result.tsa ? 'Time signed by' : 'Timestamp recorded by'} ${authorityName(firstSigned.tsaUrl)}.`
-                    : earliest
-                      ? 'This record has no timestamp; the date is the machine’s claim.'
-                      : 'A record is a fingerprint plus an outside timestamp.'}
+                  {cannotRead
+                    ? 'Start the local core on :7710 with make dev, then refresh. Existing records stay on disk.'
+                    : firstSigned
+                      ? `${checks[firstSigned.id]?.result.tsa ? 'Time signed by' : 'Timestamp recorded by'} ${authorityName(firstSigned.tsaUrl)}.`
+                      : earliest
+                        ? 'This record has no timestamp; the date is the machine’s claim.'
+                        : 'A record is a fingerprint plus an outside timestamp.'}
                 </p>
               </div>
               <div className="text-right text-xs text-ash">
@@ -603,24 +614,29 @@ export function Witness({
               </p>
             ) : versions.length === 0 ? (
               <div className="border border-seam bg-panel px-6 py-8">
-                <h4 className="text-sm font-semibold text-ivory">No proof yet</h4>
+                <h4 className="text-sm font-semibold text-ivory">
+                  {cannotRead ? 'Records can’t be read right now' : 'No proof yet'}
+                </h4>
                 <p className="mt-1.5 max-w-xl text-[13px] leading-snug text-ash">
-                  Record this version to prove it existed today. It takes a few seconds; your code
-                  never leaves this machine.
+                  {cannotRead
+                    ? 'The local core is not answering, so this screen cannot tell you whether records exist. Start it with make dev and refresh.'
+                    : 'Record this version to prove it existed today. It takes a few seconds; your code never leaves this machine.'}
                 </p>
-                <div className="mt-4 grid gap-3 text-[12px] leading-snug text-ash sm:grid-cols-3">
-                  <p>
-                    <span className="text-ivory">Fingerprint</span> · every file hashed locally.
-                  </p>
-                  <p>
-                    <span className="text-ivory">Signed time</span> · an outside authority attests the
-                    date.
-                  </p>
-                  <p>
-                    <span className="text-ivory">Public log</span> · a checkable receipt anyone can
-                    verify.
-                  </p>
-                </div>
+                {!cannotRead && (
+                  <div className="mt-4 grid gap-3 text-[12px] leading-snug text-ash sm:grid-cols-3">
+                    <p>
+                      <span className="text-ivory">Fingerprint</span> · every file hashed locally.
+                    </p>
+                    <p>
+                      <span className="text-ivory">Signed time</span> · an outside authority attests the
+                      date.
+                    </p>
+                    <p>
+                      <span className="text-ivory">Public log</span> · a checkable receipt anyone can
+                      verify.
+                    </p>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="border border-seam bg-panel">
@@ -640,7 +656,6 @@ export function Witness({
                               detailTrigger.current = e.currentTarget
                               setDetailFor(version)
                             }}
-                            aria-label={`Open the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
                           >
                             <span className="block text-[13px] font-medium text-ivory">
                               {stamp(version.views.length > 1 ? version.latest.created : version.first.created)}
@@ -650,6 +665,7 @@ export function Witness({
                               {version.views.length > 1
                                 ? ` · first ${stamp(version.first.created)} · ${plural(version.views.length, 'recording')}`
                                 : ''}
+                              {version.proof.legacy ? ' · legacy proof' : ''}
                             </span>
                             {changed > 0 && (
                               <span className="mt-1 block text-[11px] text-amber">
@@ -671,6 +687,7 @@ export function Witness({
                                 type="button"
                                 variant="ghost"
                                 size="sm"
+                                aria-label={`Open the receipt for the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
                                 onClick={() => setReceiptFor(version)}
                               >
                                 Receipt
@@ -680,6 +697,7 @@ export function Witness({
                                 type="button"
                                 variant="secondary"
                                 size="sm"
+                                aria-label={`Check the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
                                 onClick={() => void runCheck(version.proof.id)}
                                 disabled={status !== 'online' || checking !== null}
                                 loading={isChecking}
@@ -783,7 +801,10 @@ export function Witness({
           check={checks[receiptFor.proof.id]}
           appName={app?.name ?? 'app'}
           onOpenChange={(open) => {
-            if (!open) setReceiptFor(null)
+            if (!open) {
+              setReceiptFor(null)
+              window.requestAnimationFrame(() => detailTrigger.current?.focus())
+            }
           }}
           onDownload={() => void downloadProof(receiptFor.proof)}
         />
@@ -1053,10 +1074,15 @@ function ProofDetail({
               so none are claimed here.
             </p>
           ) : marks.length === 0 ? (
-            <p className="mt-2 text-[11px] leading-snug text-ash">
-              This version carried no tracing marks. Set them up in Tripwire before your next record
-              if you want a copy to be traceable.
-            </p>
+            <>
+              <p className="mt-2 text-[11px] leading-snug text-ash">
+                This version carried no tracing marks. Set them up in Tripwire before your next record
+                if you want a copy to be traceable.
+              </p>
+              <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => onGoTo('tripwire')}>
+                Set up marks in Tripwire
+              </Button>
+            </>
           ) : (
             <>
               {found.length > 0 && (
@@ -1211,7 +1237,12 @@ function ReceiptDialog({
           A plain-language summary you can hand to someone who doubts the date. It is not the proof
           file; send that too.
         </DialogDescription>
-        <pre className="scroll-thin mt-4 max-h-[52vh] overflow-auto whitespace-pre-wrap border border-seam bg-void/60 p-4 font-mono text-[11px] leading-relaxed text-ivory">
+        <pre
+          tabIndex={0}
+          role="group"
+          aria-label="Receipt text"
+          className="scroll-thin mt-4 max-h-[52vh] overflow-auto whitespace-pre-wrap border border-seam bg-void/60 p-4 font-mono text-[11px] leading-relaxed text-ivory"
+        >
           {text}
         </pre>
         <div className="mt-4 flex flex-wrap items-center gap-2">
