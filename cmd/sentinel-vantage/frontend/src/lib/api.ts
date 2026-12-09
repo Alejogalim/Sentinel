@@ -921,80 +921,6 @@ export type NightscopeSettingsUpdate = {
 /** What POST /api/nightscope/open-in-lineup returns: where Lineup should look. */
 export type NightscopeSuspect = { suspect: { root?: string; url?: string } }
 
-/**
- * One before/after row of the Carbon table, aggregated from the stored run
- * logs: the mean on the plain build, the mean on the hardened one, and the
- * per-run min/max so the noise is visible instead of implied.
- */
-export type CarbonRow = {
-  kind: 'go' | 'js'
-  target: string
-  /** Display name, e.g. "Binary size". */
-  metric: string
-  plain: number
-  hardened: number
-  /** All counted runs for the pair, both variants. */
-  n: number
-  plainN: number
-  hardenedN: number
-  unit: string
-  /** Which direction favours the defender: fewer names recovered, more tokens. */
-  better: 'lower' | 'higher'
-  plainMin: number
-  plainMax: number
-  hardenedMin: number
-  hardenedMax: number
-  /** JS: the model that did the reconstruction. Empty for Go. */
-  model?: string
-  /** The build tool on each side, part of the row's group key. */
-  plainTool?: string
-  hardenedTool?: string
-  /** JS: the token budget, and per-side runs that hit it (tokens out is then ≥). */
-  maxTokens?: number
-  plainCapped?: number
-  hardenedCapped?: number
-  /** Go: names and strings a dependencies-only build already contains. */
-  baselineExcluded?: number
-}
-
-/** One stored run log, compacted for the "what was measured" line. */
-export type CarbonRunBrief = {
-  kind: 'go' | 'js'
-  target: string
-  variant: 'plain' | 'hardened'
-  n: number
-  started: string
-  finished: string
-  seconds: number
-  tool: string
-  error?: string
-}
-
-/** GET /api/carbon/results and the answer POST /api/carbon/run gives back. */
-export type CarbonResults = {
-  /** Where the logs live on this machine. */
-  dir: string
-  rows: CarbonRow[]
-  /** Newest first, capped; `logs` is the full stored count. */
-  runs: CarbonRunBrief[]
-  logs: number
-  /** Runs that could not measure; they never move a row. */
-  errors: number
-  /** Set when a stored log file could not be read. */
-  warning?: string
-  /** Present after a run: how many logs this batch added. */
-  added?: number
-}
-
-export type CarbonRunInput = {
-  kind: 'go' | 'js'
-  /** For go, the package path to build; omit for Sentinel's own Perimeter. */
-  target?: string
-  runs?: number
-  /** Only a cloud model needs this; the core refuses without it. */
-  consent?: boolean
-}
-
 /* ---------------------------------------------------------------------------
  * Carbon v2: scan the selected app, harden it with the user's agent, verify.
  *
@@ -1062,20 +988,41 @@ export type CarbonCrownJewel = {
   client: boolean
 }
 
+/**
+ * The stack the core detected (internal/protect.Profile + the carbon tags).
+ * The screen renders it as human labels via `detectedParts`: framework, server
+ * and desktop, never the raw stack and language tags joined together.
+ */
+export type CarbonProfile = {
+  framework?: string
+  desktop?: string
+  webRoot?: string
+  server?: string
+  deploy?: string
+  stacks?: string[]
+  languages?: string[]
+}
+
 export type CarbonPlan = {
   appId: number
   /** git HEAD at scan time; the baseline Verify compares against. */
   commit?: string
-  profile: { stacks?: string[]; languages?: string[] }
+  profile: CarbonProfile
   crownJewels: CarbonCrownJewel[]
   items: CarbonItem[]
   rejected: CarbonRejected[]
   /** Every file whose content was sent to the model. */
   read: string[]
   sentBytes: number
-  origin: 'ai' | 'template'
+  /** ai = the cloud model; agent = the user's own coding agent; template = the checklist. */
+  origin: 'ai' | 'agent' | 'template'
   model?: string
+  /** Which agent wrote it when origin is "agent": claude | codex | opencode. */
+  agent?: string
+  /** One plain sentence a user reads; never a raw provider error. */
   aiError?: string
+  /** The raw technical cause, shown only inside a disclosure. */
+  aiDetail?: string
   summary: string
   created: string
 }
@@ -2017,16 +1964,6 @@ export const api = {
       body: JSON.stringify({ hitId }),
     }),
 
-  // Carbon routes are newer than the shell: a core built before them answers
-  // 404, and Carbon.tsx says so inline. Every number comes from the logs the
-  // core reads off disk, so the table survives a restart and reruns accumulate.
-  carbonResults: () => request<CarbonResults>('/api/carbon/results'),
-  carbonRun: (input: CarbonRunInput) =>
-    request<CarbonResults>('/api/carbon/run', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-
   // Carbon v2 routes. Long work is one job per app; every POST answers with the
   // job to poll (a second start while running is a 409 that carries the live
   // one). A core built before these routes answers 404, and Carbon.tsx says so.
@@ -2051,10 +1988,20 @@ export const api = {
     request<CarbonMeasurement[]>(`/api/carbon/measurements?appId=${appId}`),
   carbonVerifyResult: (appId: number) =>
     request<CarbonVerifyResult>(`/api/carbon/verify?appId=${appId}`),
-  /** Hands the selected hardening items to the user's own agent in a terminal. */
+  /**
+   * Hands the selected hardening items to the user's own agent in a terminal.
+   * `analyze: true` is the other scope: the agent writes the plan itself and
+   * submits it through the Sentinel MCP tool; `dryRun` answers with the prompt.
+   */
   carbonAgentLaunch: (
     appId: number,
-    opts: { agent: AgentInfo['id']; model?: string; hardeningIds?: string[]; dryRun?: boolean },
+    opts: {
+      agent: AgentInfo['id']
+      model?: string
+      hardeningIds?: string[]
+      analyze?: boolean
+      dryRun?: boolean
+    },
   ) =>
     request<AgentLaunchResult>('/api/dragnet/agent/launch', {
       method: 'POST',
@@ -2063,6 +2010,7 @@ export const api = {
         hardeningIds: opts.hardeningIds ?? [],
         agent: opts.agent,
         ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.analyze ? { analyze: true } : {}),
         ...(opts.dryRun ? { dryRun: true } : {}),
       }),
     }),

@@ -1,17 +1,30 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ScanSearch } from 'lucide-react'
-import { api, type CarbonItem, type CarbonJob, type CarbonPlan } from '../lib/api'
+import {
+  api,
+  type AgentsResponse,
+  type CarbonItem,
+  type CarbonJob,
+  type CarbonPlan,
+} from '../lib/api'
 import type { CoreStatus } from '../lib/useCore'
 import { useAppSelection } from '../lib/appSelection'
 import { useApps } from '../lib/useApps'
 import { providerLabel, useAIStatus } from '../lib/useAIStatus'
 import { useAgentChoice } from '../lib/useAgentChoice'
 import { AgentLaunch } from '../components/carbon/AgentLaunch'
+import {
+  AnalysisWaiting,
+  clearAnalysis,
+  readAnalysis,
+  saveAnalysis,
+  type AnalysisStart,
+} from '../components/carbon/AnalysisWaiting'
 import type { AgentChoice } from '../components/dragnet/NextStep'
 import { Button } from '../components/ui/button'
 import { ExposureHero } from '../components/carbon/ExposureHero'
 import { JobStepper } from '../components/carbon/JobStepper'
-import { LabBenchmark } from '../components/carbon/LabBenchmark'
+import { OriginNote } from '../components/carbon/OriginNote'
 import { PlanItemCard } from '../components/carbon/PlanItemCard'
 import { ResultsPanel } from '../components/carbon/ResultsPanel'
 import { ScanConsentDialog } from '../components/carbon/ScanConsentDialog'
@@ -34,32 +47,36 @@ function ProblemNote({ problem }: { problem: CarbonProblem }) {
       role="alert"
       className={cn(
         'mt-5 border px-4 py-3',
-        problem.unavailable ? 'border-seam bg-basalt' : 'border-gold/40 bg-basalt',
+        problem.unavailable ? 'border-seam' : 'border-gold/40',
       )}
     >
       <p className={cn('text-sm', problem.unavailable ? 'text-ivory' : 'text-gold')}>
         {problem.message}
       </p>
       <p className="mt-1 text-[12px] leading-relaxed text-ash">{problem.hint}</p>
+      {problem.detail && <TechnicalDetails detail={problem.detail} />}
     </div>
+  )
+}
+
+/** The core's raw words, never the headline: one disclosure, no stack in the page. */
+function TechnicalDetails({ detail }: { detail: string }) {
+  return (
+    <details className="group mt-1.5">
+      <summary className="w-fit cursor-pointer list-none text-[11px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
+        Technical details
+      </summary>
+      <p className="mt-1 break-words font-mono text-[11px] leading-relaxed text-ash/90">{detail}</p>
+    </details>
   )
 }
 
 function JobStoppedNote({ job, onRetry }: { job: CarbonJob; onRetry: () => void }) {
   const problem = jobProblem(job.error ?? '')
   return (
-    <div role="alert" className="mb-5 border border-ember/40 bg-basalt px-4 py-3">
+    <div role="alert" className="mb-5 border border-ember/40 px-4 py-3">
       <p className="text-sm text-ivory">{problem.message}</p>
-      {problem.detail && (
-        <details className="group mt-1.5">
-          <summary className="w-fit cursor-pointer list-none text-[11px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
-            Technical detail
-          </summary>
-          <p className="mt-1 break-words font-mono text-[11px] leading-relaxed text-ash/90">
-            {problem.detail}
-          </p>
-        </details>
-      )}
+      {problem.detail && <TechnicalDetails detail={problem.detail} />}
       <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
         Try again
       </Button>
@@ -71,46 +88,91 @@ function EmptyState({
   appName,
   providerLine,
   sentLine,
+  scanTag,
   scanning,
   checkingModel,
   problem,
   onScan,
+  agents,
+  choice,
+  analyzeBusy,
+  onChoice,
+  onAnalyze,
 }: {
   appName: string
   providerLine: string
   sentLine: string
+  /** What Scan runs on: Sentinel Cloud, a local model, or the checklist. */
+  scanTag: string
   scanning: boolean
   /** The AI status is still loading; a scan now could silently use templates. */
   checkingModel: boolean
   problem: CarbonProblem | null
   onScan: () => void
+  agents: AgentsResponse | null
+  choice: AgentChoice | null
+  analyzeBusy: boolean
+  onChoice: (c: AgentChoice) => void
+  onAnalyze: (c: AgentChoice) => void
 }) {
   return (
-    <section className="mx-auto max-w-[600px] py-10 text-center min-[720px]:py-16">
+    <section className="mx-auto max-w-[720px] py-10 text-center min-[720px]:py-16">
       <div className="mx-auto flex size-11 items-center justify-center border border-seam">
         <ScanSearch className="size-5 text-gold" strokeWidth={1.5} aria-hidden />
       </div>
       <h2 className="mt-6 break-words font-display text-[30px] leading-[1.15] tracking-[-0.01em] text-ivory min-[720px]:text-[38px]">
         See what a copier gets from {appName}
       </h2>
-      <p className="mx-auto mt-4 max-w-[48ch] text-[14px] leading-relaxed text-ash">
+      <p className="mx-auto mt-4 max-w-[52ch] text-[14px] leading-relaxed text-ash">
         Carbon reads the folder, builds a copy, and measures what a copier can read from what ships.
         Then it writes the shortest plan that takes it away.
       </p>
-      <div className="mt-7 flex flex-col items-center gap-3">
-        <Button
-          variant="primary"
-          size="lg"
-          onClick={onScan}
-          loading={scanning}
-          disabled={checkingModel}
-        >
-          Scan
-        </Button>
-        <p className="max-w-[54ch] text-[11px] leading-relaxed text-ash">
-          {providerLine} {sentLine}
-        </p>
+
+      <div className="mx-auto mt-9 grid gap-7 min-[720px]:grid-cols-[1fr_1px_1fr] min-[720px]:items-start min-[720px]:gap-0">
+        <div className="flex flex-col items-center gap-2.5 min-[720px]:px-6">
+          <Button
+            variant="primary"
+            size="lg"
+            className="min-w-[15rem]"
+            onClick={onScan}
+            loading={scanning}
+            disabled={checkingModel}
+          >
+            Scan
+          </Button>
+          <p className="max-w-[36ch] text-[11px] leading-relaxed text-ash">
+            {scanTag} · one click. {sentLine}
+          </p>
+        </div>
+
+        <span aria-hidden className="hidden w-px self-stretch bg-seam min-[720px]:block" />
+
+        <div className="flex flex-col items-center gap-2.5 min-[720px]:px-6">
+          <AgentLaunch
+            label="Analyze with my agent"
+            variant="secondary"
+            placement="up"
+            align="center"
+            dense
+            wide
+            size="lg"
+            agents={agents}
+            choice={choice}
+            disabled={false}
+            busy={analyzeBusy}
+            onChoice={onChoice}
+            onLaunch={onAnalyze}
+          />
+          <p className="max-w-[38ch] text-[11px] leading-relaxed text-ash">
+            Your agent reads the whole project with the model you choose; it takes a few minutes and
+            changes nothing.
+          </p>
+        </div>
       </div>
+
+      <p className="mx-auto mt-7 max-w-[64ch] text-[11px] leading-relaxed text-ash/80">
+        {providerLine}
+      </p>
       {problem && <ProblemNote problem={problem} />}
     </section>
   )
@@ -128,7 +190,7 @@ function AgentWorking({
   return (
     <section
       role="status"
-      className="border border-gold/30 bg-basalt px-5 py-4 min-[720px]:flex min-[720px]:items-start min-[720px]:justify-between min-[720px]:gap-6"
+      className="border border-gold/30 px-5 py-4 min-[720px]:flex min-[720px]:items-start min-[720px]:justify-between min-[720px]:gap-6"
     >
       <div>
         <p className="flex items-center gap-2 text-sm text-ivory">
@@ -152,45 +214,9 @@ function AgentWorking({
   )
 }
 
-function OriginNote({ plan }: { plan: CarbonPlan }) {
-  const stacks = [...(plan.profile?.stacks ?? []), ...(plan.profile?.languages ?? [])]
-  const written =
-    plan.origin === 'ai'
-      ? `Written by ${plan.model || 'the configured model'}${
-          plan.sentBytes > 0 ? ` · ${Math.max(1, Math.round(plan.sentBytes / 1024))} KB sent` : ''
-        }.`
-      : 'Written from Sentinel’s built-in checklist, not a model.'
-  return (
-    <div className="mt-4 border border-seam/70 px-4 py-3 text-[11px] leading-relaxed text-ash">
-      <p className="text-ash">
-        {written}
-        {stacks.length > 0 && <span className="text-ash/80"> Detected: {stacks.join(', ')}.</span>}
-      </p>
-      {plan.aiError && <p className="mt-1 text-ash/90">Why: {plan.aiError}</p>}
-      {plan.read.length > 0 && (
-        <details className="group mt-2">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
-            <ChevronDown
-              className="size-3 transition-transform group-open:rotate-180"
-              strokeWidth={1.5}
-              aria-hidden
-            />
-            The agent read these {plan.read.length} {plan.read.length === 1 ? 'file' : 'files'}
-          </summary>
-          <ul className="scroll-thin mt-2 max-h-56 overflow-auto font-mono text-[11px] leading-relaxed text-ash/80">
-            {plan.read.map((file) => (
-              <li key={file}>{file}</li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </div>
-  )
-}
-
 function RejectedDisclosure({ plan }: { plan: CarbonPlan }) {
   return (
-    <details className="group border border-seam bg-basalt">
+    <details className="group border border-seam">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 [&::-webkit-details-marker]:hidden">
         <span className="text-[13px] text-ivory">Why not just obfuscate everything?</span>
         <ChevronDown
@@ -243,9 +269,19 @@ export function Carbon({ status }: { status: CoreStatus }) {
   const [launchBusy, setLaunchBusy] = useState(false)
   /** The ids the last verification was asked about, for a retry after an error. */
   const verifyIds = useRef<string[]>([])
+  /**
+   * The running "Analyze with my agent" wait, restored from sessionStorage so
+   * an app or tab switch does not lose it. Null when nothing is being waited on.
+   */
+  const [analysis, setAnalysis] = useState<AnalysisStart | null>(null)
+  const [analyzeBusy, setAnalyzeBusy] = useState(false)
+  const analyzing = useRef(false)
 
   const plan = carbon.plan
   const planKey = plan ? `${plan.appId}:${plan.created}` : null
+  /** The app on screen now, for a launch that settles after the user switched. */
+  const appIdRef = useRef<number | null>(null)
+  appIdRef.current = app?.id ?? null
 
   // Every new plan starts with the recommended changes selected; a refresh of
   // the same plan keeps whatever the user chose.
@@ -261,6 +297,7 @@ export function Carbon({ status }: { status: CoreStatus }) {
   }, [appsLoading])
 
   // A switch starts clean: no launch panel or consent dialog from another app.
+  // The analysis wait is per app, so it is restored from this app's own slot.
   useEffect(() => {
     setLaunched(null)
     setLaunchProblem(null)
@@ -268,6 +305,7 @@ export function Carbon({ status }: { status: CoreStatus }) {
     consented.current = false
     verifyIds.current = []
     setAnnouncement('')
+    setAnalysis(app ? readAnalysis(app.id) : null)
   }, [app?.id])
 
   // A verify belongs to the plan it was run against. A rescan writes a newer
@@ -303,25 +341,33 @@ export function Carbon({ status }: { status: CoreStatus }) {
   // A plan with no items still needs its Rescan (and Check my app when there is
   // a verify): the way out must never disappear with the last item.
   const showFooter = Boolean(
-    plan && app?.hasFolder && !runningJob && !carbon.unavailable && !launched,
+    plan && app?.hasFolder && !runningJob && !carbon.unavailable && !launched && !analysis,
   )
 
   const cloud = ai.state === 'ready' && !ai.ai.local
+  const scanKind =
+    ai.state === 'ready' && ai.ai.configured !== false
+      ? ai.ai.local
+        ? 'Your model, on this machine'
+        : 'Sentinel Cloud'
+      : ai.state === 'ready' || ai.state === 'unavailable'
+        ? 'Sentinel’s checklist'
+        : 'One click'
   const providerLine =
     ai.state === 'ready'
       ? ai.ai.configured === false
-        ? 'No model is configured, so the plan comes from Sentinel’s built-in checklist.'
-        : `The plan is written by ${providerLabel(ai.ai.provider)}${
+        ? 'No model is set up, so Scan’s plan comes from Sentinel’s built-in checklist.'
+        : `Scan’s plan is written by ${providerLabel(ai.ai.provider)}${
             ai.ai.model ? ` using ${ai.ai.model}` : ''
           }${ai.ai.local ? ', on this machine' : ''}.`
       : ai.state === 'unavailable'
-        ? 'No model is configured, so the plan comes from Sentinel’s built-in checklist.'
-        : 'Checking which model will read the plan.'
+        ? 'No model is set up, so Scan’s plan comes from Sentinel’s built-in checklist.'
+        : 'Checking which model will write Scan’s plan.'
   const sentLine =
     ai.state === 'ready' && ai.ai.local
       ? 'It reads up to 200 KB of your code here; secrets are masked.'
       : ai.state === 'ready' && ai.ai.configured !== false
-        ? 'Sentinel reads up to 200 KB of your code; secrets are masked.'
+        ? 'It reads up to 200 KB of your code; secrets are masked.'
         : 'It builds a copy and measures what ships; no code leaves this machine.'
 
   function requestScan() {
@@ -396,6 +442,74 @@ export function Carbon({ status }: { status: CoreStatus }) {
     })
   }
 
+  /**
+   * Hands the analysis to the user's own agent: Sentinel opens a terminal with
+   * the brief and the MCP tool, and this screen waits for the plan that call
+   * writes. Nothing in the app folder is touched, so there is nothing to undo.
+   */
+  async function analyze(c: AgentChoice) {
+    if (!app || analyzing.current) return
+    analyzing.current = true
+    setAnalyzeBusy(true)
+    setLaunchProblem(null)
+    setChoice(c)
+    const start: AnalysisStart = {
+      agent: c.agent,
+      model: c.model,
+      startedAt: new Date().toISOString(),
+    }
+    const launchedAppID = app.id
+    try {
+      const result = await api.carbonAgentLaunch(launchedAppID, {
+        agent: c.agent,
+        model: c.model || undefined,
+        analyze: true,
+      })
+      if (!result.launched) {
+        setLaunchProblem({
+          message: 'Your agent did not start.',
+          hint: 'Open Settings to check the terminal, then try again. Nothing was written to your app.',
+          unavailable: false,
+        })
+        return
+      }
+      // The wait belongs to the app it was started on, even if the user moved away.
+      saveAnalysis(launchedAppID, start)
+      if (appIdRef.current !== launchedAppID) return
+      setAnalysis(start)
+      setAnnouncement(`Your agent is analyzing ${app.name} in ${result.terminal || 'a terminal'}.`)
+    } catch (e) {
+      if (appIdRef.current === launchedAppID) setLaunchProblem(readCarbonProblem(e))
+    } finally {
+      analyzing.current = false
+      setAnalyzeBusy(false)
+    }
+  }
+
+  /**
+   * The plan landed (and the measure job started or finished): read it in first,
+   * then drop the waiting panel, so the swap is straight to the plan or its
+   * stepper instead of a "looking at your app" blink.
+   */
+  async function landOnPlan() {
+    try {
+      await carbon.refresh()
+    } finally {
+      const id = appIdRef.current
+      if (id !== null) clearAnalysis(id)
+      setAnalysis(null)
+      setAnnouncement('Your plan is ready.')
+    }
+  }
+
+  /** Stop watching. The agent keeps running in its own terminal. */
+  function stopWaiting() {
+    const id = appIdRef.current
+    if (id !== null) clearAnalysis(id)
+    setAnalysis(null)
+    setAnnouncement('Stopped waiting. Your agent keeps working in its terminal.')
+  }
+
   let content: ReactNode
   if (status !== 'online') {
     content = (
@@ -429,6 +543,20 @@ export function Carbon({ status }: { status: CoreStatus }) {
       <Notice
         title="Carbon v2 is not in this core build yet"
         body="The screen is ready: scan, plan, hand off, and verify start working as soon as the core ships these routes. Rebuild the core to pick them up."
+      />
+    )
+  } else if (analysis) {
+    // The agent is reading the project in its own terminal. This panel owns the
+    // screen until the plan it writes is stored, then hands back so the usual
+    // stepper follows the measure job.
+    content = (
+      <AnalysisWaiting
+        appId={app.id}
+        appName={app.name}
+        start={analysis}
+        agents={agents}
+        onLanded={landOnPlan}
+        onStop={stopWaiting}
       />
     )
   } else if (runningJob) {
@@ -465,6 +593,7 @@ export function Carbon({ status }: { status: CoreStatus }) {
       <section className="mx-auto max-w-[560px] py-12">
         <Notice title="Carbon could not read this app" body={carbon.problem.message} />
         <p className="mt-2 text-[12px] text-ash">{carbon.problem.hint}</p>
+        {carbon.problem.detail && <TechnicalDetails detail={carbon.problem.detail} />}
         <Button variant="secondary" className="mt-4" onClick={() => void carbon.refresh()}>
           Try again
         </Button>
@@ -476,10 +605,16 @@ export function Carbon({ status }: { status: CoreStatus }) {
         appName={app.name}
         providerLine={providerLine}
         sentLine={sentLine}
+        scanTag={scanKind}
         scanning={carbon.starting === 'scan'}
         checkingModel={ai.state === 'checking'}
         problem={carbon.actionError ?? launchProblem}
         onScan={requestScan}
+        agents={agents}
+        choice={choice}
+        analyzeBusy={analyzeBusy}
+        onChoice={setChoice}
+        onAnalyze={(c) => void analyze(c)}
       />
     )
   } else {
@@ -568,8 +703,6 @@ export function Carbon({ status }: { status: CoreStatus }) {
 
       {content}
 
-      <LabBenchmark status={status} />
-
       {showFooter && plan && (
         <>
           <div aria-hidden className="h-16" />
@@ -604,6 +737,16 @@ export function Carbon({ status }: { status: CoreStatus }) {
                     onLaunch={(c) => void harden(c)}
                   />
                 ) : null}
+                <AgentLaunch
+                  label="Re-analyze with my agent"
+                  variant="secondary"
+                  agents={agents}
+                  choice={choice}
+                  disabled={carbon.starting !== null || launchBusy}
+                  busy={analyzeBusy}
+                  onChoice={setChoice}
+                  onLaunch={(c) => void analyze(c)}
+                />
                 <Button variant="secondary" onClick={rescan} disabled={carbon.starting !== null}>
                   Rescan
                 </Button>

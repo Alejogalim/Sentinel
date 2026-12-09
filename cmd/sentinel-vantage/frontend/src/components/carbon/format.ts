@@ -1,4 +1,10 @@
-import type { CarbonBand, CarbonCounts, CarbonGate, CarbonLeak } from '../../lib/api'
+import type {
+  CarbonBand,
+  CarbonCounts,
+  CarbonGate,
+  CarbonLeak,
+  CarbonProfile,
+} from '../../lib/api'
 
 /** The band in words. The screen never invents a fifth one. */
 export function bandLabel(band: CarbonBand | '' | undefined): string {
@@ -249,4 +255,83 @@ export function deltaSeconds(before: number, after: number): string {
   if (Math.abs(d) < 0.05) return 'no change'
   const sign = d > 0 ? '+' : '−'
   return `${sign}${Math.abs(d).toFixed(1)}s`
+}
+
+/* ---------------------------------------------------------------------------
+ * Who did what, in the user's words.
+ * ------------------------------------------------------------------------ */
+
+const AGENT_NAMES: Record<string, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  opencode: 'opencode',
+}
+
+/** "claude" → "Claude Code". An unknown id is shown as itself, never blank. */
+export function agentName(id: string | undefined): string {
+  if (!id) return 'an agent'
+  return AGENT_NAMES[id] ?? id
+}
+
+/**
+ * The "Detected" line as human labels, deduped: framework, then server, then
+ * desktop. "Vite web app · Go server", never "go, web, ts, go". A project with
+ * nothing structured falls back to its language names, still one label each.
+ */
+export function detectedParts(profile: CarbonProfile | undefined): string[] {
+  if (!profile) return []
+  const parts: { key: string; label: string }[] = []
+  const push = (key: string, label: string) => {
+    if (!label || parts.some((p) => p.key === key)) return
+    parts.push({ key, label })
+  }
+
+  const framework = profile.framework ?? ''
+  const web: Record<string, string> = {
+    vite: 'Vite web app',
+    next: 'Next.js web app',
+    cra: 'React web app',
+    astro: 'Astro site',
+    sveltekit: 'SvelteKit web app',
+    static: 'Static site',
+  }
+  const server: Record<string, { key: string; label: string }> = {
+    'go-mux': { key: 'go', label: 'Go server' },
+    express: { key: 'node', label: 'Express server' },
+  }
+  const desktop: Record<string, string> = {
+    electron: 'Electron desktop app',
+    tauri: 'Tauri desktop app',
+    wails: 'Wails desktop app',
+  }
+  const backend: Record<string, { key: string; label: string }> = {
+    go: { key: 'go', label: 'Go app' },
+    node: { key: 'node', label: 'Node app' },
+  }
+  const languages: Record<string, string> = {
+    ts: 'TypeScript',
+    js: 'JavaScript',
+    go: 'Go',
+    rust: 'Rust',
+    python: 'Python',
+    csharp: 'C#',
+    java: 'Java',
+    kotlin: 'Kotlin',
+    dart: 'Dart',
+  }
+
+  if (web[framework]) push('web', web[framework])
+  const served = server[profile.server ?? '']
+  if (served) push(served.key, served.label)
+  if (desktop[profile.desktop ?? '']) push(profile.desktop ?? '', desktop[profile.desktop ?? ''])
+  const app = backend[framework]
+  if (app) push(app.key, app.label)
+
+  if (parts.length === 0) {
+    for (const lang of profile.languages ?? []) {
+      if (languages[lang]) push(lang, languages[lang])
+    }
+  }
+
+  return parts.slice(0, 4).map((p) => p.label)
 }

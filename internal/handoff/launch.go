@@ -15,13 +15,16 @@ import (
 )
 
 // LaunchOptions is one hand-off. CoreBin is the Sentinel binary that serves the
-// MCP server; empty means this binary.
+// MCP server; empty means this binary. ReadOnly attaches the server with no
+// --write root: the agent can read and store in Sentinel's database, and no tool
+// that changes the folder is offered.
 type LaunchOptions struct {
-	Agent   string
-	Model   string
-	Folder  string
-	Prompt  string
-	CoreBin string
+	Agent    string
+	Model    string
+	Folder   string
+	Prompt   string
+	CoreBin  string
+	ReadOnly bool
 }
 
 // LaunchResult says where the agent was started. The prompt is not echoed back.
@@ -102,6 +105,7 @@ func Launch(opts LaunchOptions) (LaunchResult, error) {
 	extra, command, mcp, err := agentCommand(agent.id, agentArgs{
 		folder: opts.Folder, model: opts.Model, coreBin: coreBin,
 		promptFile: promptFile, mcpFile: mcpFile, dbPath: dbPath,
+		readOnly: opts.ReadOnly,
 	})
 	if err != nil {
 		return LaunchResult{}, err
@@ -148,6 +152,7 @@ func Launch(opts LaunchOptions) (LaunchResult, error) {
 
 type agentArgs struct {
 	folder, model, coreBin, promptFile, mcpFile, dbPath string
+	readOnly                                            bool
 }
 
 // agentCommand returns the shell lines the agent needs before it starts (extra),
@@ -164,7 +169,7 @@ func agentCommand(agent string, a agentArgs) (extra, command []string, mcp []byt
 		}
 		// --mcp-config takes several values, so the prompt must come before it.
 		command = append(command, promptWord, "--mcp-config", shellQuote(a.mcpFile))
-		server := map[string]any{"command": a.coreBin, "args": mcpArgs(a.folder)}
+		server := map[string]any{"command": a.coreBin, "args": mcpArgs(a.folder, a.readOnly)}
 		if a.dbPath != "" {
 			server["env"] = map[string]string{"SENTINEL_DB": a.dbPath}
 		}
@@ -180,13 +185,13 @@ func agentCommand(agent string, a agentArgs) (extra, command []string, mcp []byt
 		command = append(command,
 			"-C", shellQuote(a.folder),
 			"-c", shellQuote("mcp_servers.sentinel.command="+jsonString(a.coreBin)),
-			"-c", shellQuote("mcp_servers.sentinel.args="+jsonString(mcpArgs(a.folder))),
+			"-c", shellQuote("mcp_servers.sentinel.args="+jsonString(mcpArgs(a.folder, a.readOnly))),
 			promptWord,
 		)
 	case "opencode":
 		// The top-level opencode command has no model flag; the model is a config key.
 		cfg := map[string]any{"mcp": map[string]any{"sentinel": map[string]any{
-			"type": "local", "command": append([]string{a.coreBin}, mcpArgs(a.folder)...), "enabled": true,
+			"type": "local", "command": append([]string{a.coreBin}, mcpArgs(a.folder, a.readOnly)...), "enabled": true,
 		}}}
 		if a.model != "" {
 			cfg["model"] = a.model
@@ -203,8 +208,14 @@ func agentCommand(agent string, a agentArgs) (extra, command []string, mcp []byt
 	return extra, command, mcp, nil
 }
 
-// mcpArgs are the arguments that start the Sentinel MCP server for a folder.
-func mcpArgs(folder string) []string {
+// mcpArgs are the arguments that start the Sentinel MCP server for a folder. A
+// read-only hand-off names no --write root, so apply_fix and the build half of
+// verify_fix are absent and submit_hardening_plan — which writes only Sentinel's
+// database — is the one change the session can make.
+func mcpArgs(folder string, readOnly bool) []string {
+	if readOnly {
+		return []string{"mcp"}
+	}
 	return []string{"mcp", "--write", folder}
 }
 

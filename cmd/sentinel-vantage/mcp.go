@@ -28,7 +28,8 @@ const mcpInstructions = "Sentinel, one install. Read the apps, their posture, th
 	"get_fix_plan also lists protections (T-canaries, M-honest, M-trap): Tripwire marks, the honest files agents read, and a " +
 	"robots trap. They are not findings and are never scored. preview_fix and apply_fix take their ids, and apply_fix writes " +
 	"code only for M-trap: publishing the trap's signed content is a person's action in Sentinel, never a tool's. " +
-	"No tool sends source to a cloud model. The session has a call budget."
+	"submit_hardening_plan stores the hardening plan a Carbon analysis produced, with the same gates as the cloud scan, " +
+	"and starts its measurement; it changes no file. No tool sends source to a cloud model. The session has a call budget."
 
 // runMCPCLI handles `sentinel-vantage mcp`: the Sentinel tools and resources
 // over MCP on stdio, so any agent that speaks MCP can read the findings and the
@@ -54,15 +55,25 @@ func runMCPCLI(args []string) int {
 	}
 	defer st.Close()
 
+	// With no --write root there is nothing apply_fix could change, so the tools
+	// that change a folder are left out of the list. A Carbon analysis hand-off
+	// starts the server exactly this way: read, and store the plan in Sentinel.
+	readOnly := len(writeRoots) == 0
 	env := &mcpEnv{
 		st:         st,
 		h:          coreHandler(st, events.NewBus(), emptyFS{}),
 		writeRoots: writeRoots,
+		readOnly:   readOnly,
+	}
+	instructions := mcpInstructions
+	if readOnly {
+		instructions += " This session is read-only: no --write folder was given, so apply_fix and verify_fix are not offered. " +
+			"submit_hardening_plan stores the hardening plan in Sentinel's database and changes no file."
 	}
 	srv := &mcp.Server{
 		Name:         "sentinel",
 		Version:      version,
-		Instructions: mcpInstructions,
+		Instructions: instructions,
 		Tools:        env.allTools(),
 		Resources:    env.resources(),
 	}

@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -43,7 +45,30 @@ const (
 	scanMaxItems   = 6
 	scanMaxGrepOut = 32 << 10
 	scanMaxList    = 300
+
+	// Token budgets for one model turn. Reasoning models spend the budget
+	// before writing any answer, so 12000 is the floor for an action turn and
+	// 24000 is the one retry a truncated turn gets.
+	scanMaxTokens      = 12000
+	scanMaxTokensRetry = 24000
 )
+
+// The one plain sentence a user reads when a scan falls back to the
+// deterministic template, chosen by cause. The raw error goes to Plan.AIDetail.
+const (
+	scanErrorTruncated  = "The model ran out of room to answer, so this plan came from Sentinel's checklist."
+	scanErrorTimeout    = "The model did not answer in time, so this plan came from Sentinel's checklist."
+	scanErrorPlan       = "The model's plan could not be backed by your code, so this plan came from Sentinel's checklist."
+	scanErrorNoProvider = "No AI model is set up, so this plan came from Sentinel's checklist."
+
+	// ConsentRefusedReason is what the scan route stores when the configured
+	// provider is cloud-hosted and the operator has not consented to it.
+	ConsentRefusedReason = "Cloud AI needs your consent in Settings, so this plan came from Sentinel's checklist."
+)
+
+// scanRetryDelay is how long a transient provider failure waits before the one
+// retry. It is a variable so a test can shrink it.
+var scanRetryDelay = 2 * time.Second
 
 // Scan reads the app's folder, writes the deterministic facts, and asks the
 // model for a plan. A nil client or a failed call gives the template plan with
@@ -87,7 +112,7 @@ func Scan(ctx context.Context, app store.App, client ai.Client, model string, pr
 		Created:     time.Now().UTC(),
 	}
 	if client == nil {
-		return scanTemplate(ctx, abs, base, "no AI provider is configured, so this plan comes from templates"), nil
+		return scanTemplate(ctx, abs, base, scanErrorNoProvider, ""), nil
 	}
 	base.Model = model
 
@@ -96,17 +121,18 @@ func Scan(ctx context.Context, app store.App, client ai.Client, model string, pr
 	if loopErr != nil {
 		base.Read = s.read
 		base.SentBytes = s.sent
-		return scanTemplate(ctx, abs, base, loopErr.Error()), nil
+		aiError, detail := scanAIFailure(loopErr)
+		return scanTemplate(ctx, abs, base, aiError, detail), nil
 	}
 	items, dropLog := scanValidate(abs, p, jewels, raw)
 	if len(items) == 0 {
 		base.Read = s.read
 		base.SentBytes = s.sent
-		reason := "the model returned no plan item this app can back with evidence"
+		detail := "the model returned no plan item this app could back with evidence"
 		if dropLog != "" {
-			reason += " (" + dropLog + ")"
+			detail += ": " + dropLog
 		}
-		return scanTemplate(ctx, abs, base, reason), nil
+		return scanTemplate(ctx, abs, base, scanErrorPlan, detail), nil
 	}
 	base.Items = items
 	base.Rejected = scanRejected(p, items)
@@ -124,6 +150,113 @@ func scanProgress(p Progress) Progress {
 		return p
 	}
 	return func(string, string) {}
+}
+
+// scanCallError marks a failed model turn, so Scan can tell a provider problem
+// from a model that ran out of turns without a usable plan.
+type scanCallError struct{ err error }
+
+func (e *scanCallError) Error() string { return "the model call failed: " + e.err.Error() }
+func (e *scanCallError) Unwrap() error { return e.err }
+
+// scanHTTP5xx recognizes a server-side provider failure in ai's HTTP error.
+var scanHTTP5xx = regexp.MustCompile(`\bHTTP 5\d\d\b`)
+
+// chat asks the model for one turn in the response shape it is allowed this
+// turn. A truncated answer gets one retry with twice the budget, because a
+// reasoning model can spend the whole budget before writing anything. A
+// transient provider failure (timeout, 5xx, reset) gets one retry after a short
+// pause. Anything else is returned for the template fallback, which turns it
+// into one plain sentence plus the raw detail.
+func (s *scanState) chat(ctx context.Context, schema string) (ai.Reply, error) {
+	opts := ai.ChatOpts{JSONSchema: json.RawMessage(schema), MaxTokens: scanMaxTokens}
+	reply, err := s.client.Chat(ctx, s.messages(), opts)
+	if err == nil {
+		return reply, nil
+	}
+	var truncated *ai.TruncatedError
+	if errors.As(err, &truncated) {
+		s.notify("read", "The model ran out of room; asking again with a larger budget")
+		opts.MaxTokens = scanMaxTokensRetry
+		reply, retryErr := s.client.Chat(ctx, s.messages(), opts)
+		if retryErr == nil {
+			return reply, nil
+		}
+		return ai.Reply{}, &scanCallError{err: retryErr}
+	}
+	if scanTransient(err) && ctx.Err() == nil {
+		s.notify("read", "The model did not answer; retrying once")
+		if waitErr := scanWait(ctx, scanRetryDelay); waitErr != nil {
+			return ai.Reply{}, &scanCallError{err: err}
+		}
+		reply, retryErr := s.client.Chat(ctx, s.messages(), opts)
+		if retryErr == nil {
+			return reply, nil
+		}
+		return ai.Reply{}, &scanCallError{err: retryErr}
+	}
+	return ai.Reply{}, &scanCallError{err: err}
+}
+
+// scanTransient reports a provider failure worth one retry: a network timeout,
+// a dropped connection or a 5xx. A cancellation is not transient.
+func scanTransient(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	if scanHTTP5xx.MatchString(err.Error()) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{
+		"timeout", "timed out", "deadline exceeded", "connection reset",
+		"connection refused", "broken pipe", "unexpected eof", "connection closed",
+		"temporarily unavailable", "service unavailable", "bad gateway", "gateway timeout",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// scanWait sleeps for d unless the scan is cancelled first.
+func scanWait(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// scanAIFailure turns the loop's error into the plain sentence a user reads and
+// the raw cause a disclosure shows.
+func scanAIFailure(err error) (string, string) {
+	detail := scanDetail(err.Error())
+	var truncated *ai.TruncatedError
+	if errors.As(err, &truncated) {
+		return scanErrorTruncated, detail
+	}
+	var call *scanCallError
+	if errors.As(err, &call) {
+		return scanErrorTimeout, detail
+	}
+	return scanErrorPlan, detail
+}
+
+// scanDetail keeps a raw technical cause readable: trimmed and bounded.
+func scanDetail(s string) string {
+	return scanCut(strings.TrimSpace(s), 1000)
 }
 
 // scanState is one scan's loop state: the conversation, the bytes it has spent
@@ -197,6 +330,26 @@ const scanActionSchema = `{"type":"object","properties":{
 },"required":["summary","items"],"additionalProperties":false}
 },"required":["action","path","pattern","thought","plan"],"additionalProperties":false}`
 
+// scanPlanOnlySchema is the response shape for the last two turns. The only
+// action it allows is "plan", so a model that kept exploring can no longer do
+// so: the provider's strict schema refuses anything else.
+const scanPlanOnlySchema = `{"type":"object","properties":{
+"action":{"enum":["plan"]},
+"thought":{"type":"string"},
+"plan":{"type":"object","properties":{
+  "summary":{"type":"string"},
+  "items":{"type":"array","items":{"type":"object","properties":{
+    "id":{"type":"string"},
+    "why":{"type":"string"},
+    "steps":{"type":"array","items":{"type":"string"}},
+    "files":{"type":"array","items":{"type":"string"}},
+    "evidence":{"type":"array","items":{"type":"object","properties":{
+      "file":{"type":"string"},"line":{"type":"integer"},"note":{"type":"string"}},
+      "required":["file","line","note"],"additionalProperties":false}}
+  },"required":["id","why","steps","files","evidence"],"additionalProperties":false}}
+},"required":["summary","items"],"additionalProperties":false}
+},"required":["action","thought","plan"],"additionalProperties":false}`
+
 // scanSystemPrompt is the fixed half of the conversation. It names the catalog
 // so the model can select and tailor entries but never invent one, and spells
 // out the rules the validator enforces anyway.
@@ -240,9 +393,11 @@ func (s *scanState) loop(ctx context.Context) (*scanModelPlan, error) {
 	for _, rel := range excerpted {
 		s.noteRead(rel)
 	}
-	s.push(pack + "\n\nStart now. Read what you need, then return your plan. You have at most 12 turns.")
+	s.pushProject(pack)
+	s.pushControl(fmt.Sprintf("Start now. Read what you need, then return your plan. You have at most %d turns.", scanMaxTurns))
 
-	var lastDrop string
+	var lastProblems []string
+	var best *scanModelPlan
 	for s.turns < scanMaxTurns {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -251,46 +406,76 @@ func (s *scanState) loop(ctx context.Context) (*scanModelPlan, error) {
 		if s.turns == 1 {
 			s.notify("read", "Asking the model what else to read")
 		}
-		reply, err := s.client.Chat(ctx, s.messages(), ai.ChatOpts{
-			JSONSchema: json.RawMessage(scanActionSchema),
-			MaxTokens:  2500,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("the model call failed: %w", err)
+		// The last two turns accept nothing but a plan, so a model that kept
+		// exploring is forced to answer with what it has.
+		planOnly := s.turns > scanMaxTurns-2
+		schema := scanActionSchema
+		if planOnly {
+			schema = scanPlanOnlySchema
 		}
+		reply, err := s.chat(ctx, schema)
+		if err != nil {
+			return nil, err
+		}
+		// The model must see its own answers. Without them the conversation is
+		// a stream of tool output and it cannot tell what it already asked.
+		s.msgs = append(s.msgs, ai.Message{Role: "assistant", Content: reply.Text})
+
 		var act scanAction
 		if err := json.Unmarshal([]byte(scanJSONObject(reply.Text)), &act); err != nil {
-			s.push("Your reply was not the JSON object the schema asks for. Answer with one action object.")
+			s.pushControl("Your reply was not the JSON object the schema asks for. Answer with one action object." + scanPlanDemand(planOnly))
+			continue
+		}
+		if planOnly && act.Action != "plan" {
+			s.pushControl("That action is not accepted on this turn." + scanPlanDemand(true))
 			continue
 		}
 		switch act.Action {
 		case "list":
-			s.push(s.actionList(act.Path))
+			s.pushProject(s.actionList(act.Path))
 		case "read":
-			s.push(s.actionRead(act.Path))
+			s.pushProject(s.actionRead(act.Path))
 		case "grep":
-			s.push(s.actionGrep(act.Pattern, act.Path))
+			s.pushProject(s.actionGrep(act.Pattern, act.Path))
 		case "plan":
 			if act.Plan == nil {
-				s.push("The plan action needs a plan object.")
+				s.pushControl("The plan action needs a plan object." + scanPlanDemand(planOnly))
 				continue
 			}
-			items, drops := scanValidate(s.root, s.profile, s.jewels, act.Plan)
+			items, problems := scanValidatePlan(s.root, s.profile, s.jewels, act.Plan)
 			if len(items) == 0 {
-				lastDrop = drops
-				s.push("That plan had no usable item: " + drops + ". Cite evidence that exists, or choose a technique whose stack this app has, then answer again.")
+				lastProblems = problems
+				s.pushControl("That plan had no usable item: " + strings.Join(problems, "; ") +
+					". Cite evidence that exists, or choose a technique whose stack this app has, then answer again." + scanPlanDemand(planOnly))
 				continue
 			}
+			// A plan with at least one item the app can back is kept at once;
+			// the remaining problems are not worth another exploration turn.
+			// If a later change ever continues past a partial plan, this is the
+			// one the loop returns when the turns run out.
+			best = act.Plan
 			s.notify("read", fmt.Sprintf("The model read %d file(s), %d KB sent", len(s.read), s.sent/1024))
-			return act.Plan, nil
+			return best, nil
 		default:
-			s.push("Unknown action. Use list, read, grep or plan.")
+			s.pushControl("Unknown action. Use list, read, grep or plan." + scanPlanDemand(planOnly))
 		}
 	}
-	if lastDrop != "" {
-		return nil, fmt.Errorf("the model did not produce a usable plan in %d turns (%s)", scanMaxTurns, lastDrop)
+	if best != nil {
+		return best, nil
+	}
+	if len(lastProblems) > 0 {
+		return nil, fmt.Errorf("the model did not produce a usable plan in %d turns (%s)", scanMaxTurns, strings.Join(lastProblems, "; "))
 	}
 	return nil, fmt.Errorf("the model did not produce a plan in %d turns", scanMaxTurns)
+}
+
+// scanPlanDemand is the extra sentence a control reply carries on the last two
+// turns, where the response schema no longer allows another exploration action.
+func scanPlanDemand(planOnly bool) string {
+	if planOnly {
+		return " Only a plan is accepted now: no more reading or listing."
+	}
+	return ""
 }
 
 // messages is the system prompt plus the conversation so far.
@@ -301,13 +486,47 @@ func (s *scanState) messages() []ai.Message {
 	return out
 }
 
-// push redacts one project-derived message and adds it to the conversation.
-// When the budget is spent, the message is trimmed to what is left, so no more
-// project bytes leave the machine than the cap allows.
-func (s *scanState) push(content string) {
+// statusLine is the tail every message carries once the first turn is answered:
+// which turn was just answered, how many are left, and how much of the content
+// budget is spent. It is the last line of every tool result, so the model
+// always knows its remaining room.
+func (s *scanState) statusLine() string {
+	if s.turns == 0 {
+		return ""
+	}
+	left := scanMaxTurns - s.turns
+	if left < 0 {
+		left = 0
+	}
+	word := "turns"
+	if left == 1 {
+		word = "turn"
+	}
+	line := fmt.Sprintf("Turn %d of %d. %d %s left. %d KB of %d KB used.",
+		s.turns, scanMaxTurns, left, word, s.sent>>10, scanMaxBudget>>10)
+	if left <= 3 || scanMaxBudget-s.sent < 20<<10 {
+		line += " Stop exploring: answer now with action plan."
+	}
+	return line
+}
+
+// appendUser adds one user message with the status line as its last line.
+func (s *scanState) appendUser(content string) {
+	if line := s.statusLine(); line != "" {
+		content += "\n\n" + line
+	}
+	s.msgs = append(s.msgs, ai.Message{Role: "user", Content: content})
+}
+
+// pushProject sends project-derived content: it is redacted, counted against
+// the 200 KB budget and trimmed when the budget is spent. A read that arrives
+// after the budget is gone still gets an answer, so the model is told the wall
+// exists instead of seeing silence.
+func (s *scanState) pushProject(content string) {
 	content = scanRedact(content)
 	remaining := scanMaxBudget - s.sent
 	if remaining <= 0 {
+		s.pushControl(fmt.Sprintf("[no file content is sent: this scan has used all %d KB of its content budget]", scanMaxBudget>>10))
 		return
 	}
 	if len(content) > remaining {
@@ -319,7 +538,15 @@ func (s *scanState) push(content string) {
 		content = scanCut(content, keep) + note
 	}
 	s.sent += len(content)
-	s.msgs = append(s.msgs, ai.Message{Role: "user", Content: content})
+	s.appendUser(content)
+}
+
+// pushControl adds a message that is not project content: status, nudges,
+// schema and validation feedback. Control text is never trimmed or dropped by
+// the 200 KB budget, so the model keeps being told what to do after the file
+// budget is spent.
+func (s *scanState) pushControl(content string) {
+	s.appendUser(strings.TrimSpace(content))
 }
 
 // scanRedact scrubs one body before it leaves the machine. It goes through
@@ -622,36 +849,55 @@ func scanWithin(root, p string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// scanValidate is the "invent nothing" gate. It keeps the model's tailored
+// scanValidate is the wrapper Scan and the loop use: the same gate, with the
+// first few dropped reasons joined into one sentence the model can act on.
+func scanValidate(root string, p Profile, jewels []CrownJewel, raw *scanModelPlan) ([]Item, string) {
+	items, problems := scanValidatePlan(root, p, jewels, raw)
+	if len(problems) == 0 {
+		return items, ""
+	}
+	return items, strings.Join(scanFirstStrings(problems, 3), "; ")
+}
+
+// scanValidatePlan is the "invent nothing" gate. It keeps the model's tailored
 // words, drops unknown ids, stack mismatches and evidence that does not exist,
 // overwrites strength/risk/protects from the catalog, caps the list at six and
-// decides the order. It returns the items and a plain description of what was
-// dropped, which the loop can send back to the model.
-func scanValidate(root string, p Profile, jewels []CrownJewel, raw *scanModelPlan) ([]Item, string) {
+// decides the order. It returns the items and one plain problem line per
+// dropped thing, so a caller can show or send back exactly what was refused.
+func scanValidatePlan(root string, p Profile, jewels []CrownJewel, raw *scanModelPlan) ([]Item, []string) {
 	if raw == nil {
-		return nil, "no plan"
+		return nil, []string{"the plan has no items"}
 	}
 	var out []Item
-	var drops []string
+	var problems []string
 	seen := map[string]bool{}
 	for _, mi := range raw.Items {
 		id := strings.TrimSpace(mi.ID)
+		if id == "" {
+			problems = append(problems, "item (no id): unknown technique id")
+			continue
+		}
 		t, ok := TechniqueByID(id)
 		if !ok {
-			drops = append(drops, fmt.Sprintf("%q is not a catalog id", mi.ID))
+			problems = append(problems, scanProblem(id, "unknown technique id"))
 			continue
 		}
 		if seen[id] {
 			continue
 		}
 		if !scanStackMatch(t.Stacks, p.Stacks) {
-			drops = append(drops, id+" does not apply to this app's stacks")
+			problems = append(problems, scanProblem(id, "does not apply to this app's stack"))
+			continue
+		}
+		if len(out) >= scanMaxItems {
+			problems = append(problems, scanProblem(id, "is over the six-item cap"))
 			continue
 		}
 		var ev []Evidence
 		for _, e := range mi.Evidence {
-			evd, ok := scanCheckEvidence(root, e)
-			if !ok {
+			evd, reason := scanCheckEvidenceReason(root, e)
+			if reason != "" {
+				problems = append(problems, scanProblem(id, reason))
 				continue
 			}
 			ev = append(ev, evd)
@@ -660,7 +906,9 @@ func scanValidate(root string, p Profile, jewels []CrownJewel, raw *scanModelPla
 			}
 		}
 		if len(ev) == 0 {
-			drops = append(drops, id+" cited no evidence that exists")
+			if len(mi.Evidence) == 0 {
+				problems = append(problems, scanProblem(id, "cites no evidence"))
+			}
 			continue
 		}
 		seen[id] = true
@@ -688,19 +936,12 @@ func scanValidate(root string, p Profile, jewels []CrownJewel, raw *scanModelPla
 			item.Files = scanEvidenceFiles(ev)
 		}
 		out = append(out, item)
-		if len(out) >= scanMaxItems {
-			break
-		}
-	}
-	dropLog := ""
-	if len(drops) > 0 {
-		dropLog = strings.Join(scanFirstStrings(drops, 3), "; ")
 	}
 	if len(out) == 0 {
-		if dropLog == "" {
-			dropLog = "the plan had no items"
+		if len(problems) == 0 {
+			problems = []string{"the plan had no items"}
 		}
-		return nil, dropLog
+		return nil, problems
 	}
 	// Server-side items come first when crown-jewel logic ships to the client:
 	// nothing in-bundle protects as much as not shipping it.
@@ -715,27 +956,39 @@ func scanValidate(root string, p Profile, jewels []CrownJewel, raw *scanModelPla
 			break
 		}
 	}
-	return out, dropLog
+	return out, problems
+}
+
+// scanProblem is one plain line about a plan item that was dropped.
+func scanProblem(id, reason string) string {
+	return "item " + id + ": " + reason
 }
 
 // scanCheckEvidence validates one claimed file:line against the project.
 func scanCheckEvidence(root string, e scanModelEvidence) (Evidence, bool) {
+	ev, reason := scanCheckEvidenceReason(root, e)
+	return ev, reason == ""
+}
+
+// scanCheckEvidenceReason is scanCheckEvidence with the reason the evidence was
+// refused, so a rejected plan can say exactly what is wrong.
+func scanCheckEvidenceReason(root string, e scanModelEvidence) (Evidence, string) {
 	file := strings.TrimSpace(e.File)
 	if file == "" {
-		return Evidence{}, false
+		return Evidence{}, "cites no file"
 	}
 	abs, clean, err := scanResolveFile(root, file)
 	if err != nil {
-		return Evidence{}, false
+		return Evidence{}, err.Error()
 	}
 	line := e.Line
 	if line < 0 {
-		return Evidence{}, false
+		return Evidence{}, fmt.Sprintf("%s has a negative line", clean)
 	}
 	body := scanReadBounded(abs, 1<<20)
 	lines := strings.Count(string(body), "\n") + 1
 	if line > lines {
-		return Evidence{}, false
+		return Evidence{}, fmt.Sprintf("%s:%d is past the end of the file (%d lines)", clean, line, lines)
 	}
 	if line == 0 {
 		line = 1
@@ -744,7 +997,7 @@ func scanCheckEvidence(root string, e scanModelEvidence) (Evidence, bool) {
 	if note == "" {
 		note = "cited by the scan"
 	}
-	return Evidence{File: clean, Line: line, Note: note}, true
+	return Evidence{File: clean, Line: line, Note: note}, ""
 }
 
 // scanSafeFiles keeps the model's file list inside the app and out of skipped
@@ -948,11 +1201,13 @@ func scanSummary(p Profile, jewels []CrownJewel, items []Item) string {
 
 // scanTemplate is the deterministic plan: profile + crown jewels + leaks the
 // rules can see in the source. It is what a scan writes when there is no
-// provider or the model failed, and it never errors.
-func scanTemplate(ctx context.Context, root string, base Plan, reason string) Plan {
+// provider or the model failed, and it never errors. aiError is one plain
+// sentence a user reads; aiDetail is the raw cause shown only in a disclosure.
+func scanTemplate(ctx context.Context, root string, base Plan, aiError, aiDetail string) Plan {
 	plan := base
 	plan.Origin = OriginTemplate
-	plan.AIError = scanOneLine(reason, 400)
+	plan.AIError = scanOneLine(aiError, 400)
+	plan.AIDetail = scanDetail(aiDetail)
 	if plan.Items == nil {
 		plan.Items = []Item{}
 	}

@@ -45,6 +45,64 @@ var jewelJSFuncRes = []*regexp.Regexp{
 // logic a client bundle duplicates, and a copier reads it through the API.
 var jewelGoFuncRe = regexp.MustCompile(`(?m)^func\s+([A-Za-z_][\w]*)\s*\(`)
 
+// jewelGoMethodRe finds any Go function or method declaration with a body: a
+// free function, a generic one or a method on a receiver. A file of type
+// declarations and constants has no match.
+var jewelGoMethodRe = regexp.MustCompile(`(?m)^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)\s*[\[(]`)
+
+// jewelMethodRe finds class and object methods in JS/TS: a name, a parameter
+// list, an optional return type that is not an object literal, and an opening
+// brace. Type and interface members end in ";" or ":", so they never match.
+var jewelMethodRe = regexp.MustCompile(`(?m)^[ \t]*(?:(?:public|private|protected|static|async|readonly|get|set)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[A-Za-z_$][\w$.<>\[\]| ]*)?\s*\{`)
+
+// jewelHasLogic reports whether a file holds executable code: at least one
+// function or method body. Type aliases, interfaces, enums, imports and
+// constants declare shapes, not rules, and are never a crown jewel.
+func jewelHasLogic(body string, isGo bool) bool {
+	if isGo {
+		return jewelGoMethodRe.MatchString(body)
+	}
+	if len(jewelFunctions(body, false)) > 0 {
+		return true
+	}
+	for _, loc := range jewelMethodRe.FindAllStringSubmatchIndex(body, -1) {
+		// A top-level block statement is not a method; the name must be a real
+		// declaration, not a keyword that happens to precede a brace.
+		switch body[loc[2]:loc[3]] {
+		case "if", "for", "while", "switch", "catch", "with", "return", "typeof", "else":
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// jewelNetCallRe finds the request a thin wrapper forwards: fetch, axios, or
+// one of the client helpers a data layer exposes (get, post, put, patch, del,
+// request, send, an http client).
+var jewelNetCallRe = regexp.MustCompile(`(?m)(?:\bfetch\s*[<(]|\baxios\b|\$fetch\s*[<(]|\b(?:get|post|put|patch|del|delete|head|request|send|http)\w*\s*[<(]|\.\s*(?:get|post|put|patch|del|delete|head|request|send)\s*[<(])`)
+
+// jewelLiteralRe matches a quoted or template string, so the plumbing test
+// reads code and not the endpoint paths and messages inside it.
+var jewelLiteralRe = regexp.MustCompile("(?s)(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)")
+
+// jewelCommentRe matches a line or a block comment.
+var jewelCommentRe = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)
+
+// jewelArithmeticRe matches arithmetic on values: multiplication, division,
+// modulo, subtraction or a compound assignment. Building a path with + is
+// request plumbing, so a bare + is not listed here; money added by name is
+// caught by jewelMoneyRes instead.
+var jewelArithmeticRe = regexp.MustCompile(`(?:[\w$)\]]\s*[*/%]\s*[\w$(]|[\w$)\]]\s*-\s*[\w$(]|\+=|-=|\*=|/=|%=|\+\+|--)`)
+
+// jewelLoopRe matches a loop or a pass over business data: a wrapper that
+// aggregates, filters or sorts has its own rules and is not a passthrough.
+var jewelLoopRe = regexp.MustCompile(`(?:\b(?:for|while)\s*\(|\bdo\s*\{|\.\s*(?:forEach|map|filter|reduce|sort|find|findIndex|some|every)\s*\(|\bswitch\s*\()`)
+
+// jewelCompareRe matches a comparison. Generic type arguments (get<Quote[]>) are
+// not comparisons, so < and > only count with space on both sides.
+var jewelCompareRe = regexp.MustCompile(`(?:===|!==|==|!=|<=|>=|\s[<>]\s)`)
+
 // jewelJSXRe recognizes a component body: markup, a hook, or a className. A
 // React screen names its data ("quotes") but renders it; it is not the logic.
 var jewelJSXRe = regexp.MustCompile(`</[A-Za-z]|className=|<[A-Z][A-Za-z0-9]*[\s/>]|use(?:State|Effect|Memo|Callback)\(`)
@@ -111,6 +169,13 @@ func FindCrownJewels(root string, p Profile) []CrownJewel {
 		}
 		read++
 
+		// A module that only declares type aliases, interfaces, enums, imports
+		// and constants has no rules to copy, however many sensitive words it
+		// names. Only a function or method body counts as logic.
+		if !jewelHasLogic(body, file.ext == ".go") {
+			continue
+		}
+
 		fileTerms := jewelTermHits(body)
 		fileMath := jewelMathHits(body)
 		if fileTerms == 0 && fileMath == 0 {
@@ -133,6 +198,12 @@ func FindCrownJewels(root string, p Profile) []CrownJewel {
 			// A component that only renders names it data ("Quotes") is UI, not
 			// logic. Money math inside a component still makes it a jewel.
 			if jewelJSXRe.MatchString(e.body) && mathHits == 0 {
+				continue
+			}
+			// A client function that only forwards a request names its endpoint
+			// after the domain word but holds none of the rule: the server owns
+			// that logic, and a copier learns nothing from the wrapper.
+			if client && jewelPassthrough(e.body) {
 				continue
 			}
 			name := e.name
@@ -180,6 +251,13 @@ func FindCrownJewels(root string, p Profile) []CrownJewel {
 		}
 		// No single function stands out: cite the line that carries the term
 		// itself, which is where the plan's evidence points.
+		//
+		// A client module of request wrappers names the domain in its endpoint
+		// paths and type parameters while deciding nothing; the module entry
+		// would point at the wrapper's plumbing, so the file earns no jewel.
+		if client && !jewelFileHasRule(entries) {
+			continue
+		}
 		line, hit := jewelFirstTermLine(body)
 		if hit == "" {
 			continue
@@ -528,6 +606,82 @@ func jewelMathHits(body string) int {
 		n += len(re.FindAllString(body, -1))
 	}
 	return n
+}
+
+// jewelPassthrough reports whether a client function body only forwards a
+// request: it calls the network and returns the answer, with no arithmetic, no
+// pass over business data and no decision of its own. Such a wrapper ships an
+// endpoint path, not a rule, so a copier gains nothing from it.
+func jewelPassthrough(body string) bool {
+	code := jewelStripLiterals(body)
+	// The body must make a request and use its answer; anything else is not a
+	// wrapper, whatever it is.
+	if !jewelNetCallRe.MatchString(code) {
+		return false
+	}
+	// A statement body has to hand the answer back; an expression-bodied arrow
+	// is the call itself, so there is no return to look for.
+	if i := strings.IndexByte(code, '{'); i >= 0 {
+		if !strings.Contains(code[i:], "return") && !strings.Contains(code[i:], "await") {
+			return false
+		}
+	}
+	if jewelMathHits(code) > 0 || jewelArithmeticRe.MatchString(code) {
+		return false
+	}
+	if jewelLoopRe.MatchString(code) {
+		return false
+	}
+	// A guard that turns a bad response into an error is plumbing; splitting
+	// on the answer is a rule.
+	if guards := strings.Count(code, "if ") + strings.Count(code, "if("); guards > 2 {
+		return false
+	}
+	return !jewelComparesBusiness(code)
+}
+
+// jewelStripLiterals removes strings and comments, leaving the code a plumbing
+// check can read: an endpoint path or a message is data, not logic.
+func jewelStripLiterals(body string) string {
+	code := jewelLiteralRe.ReplaceAllString(body, `""`)
+	return jewelCommentRe.ReplaceAllString(code, "")
+}
+
+// jewelComparesBusiness reports whether code branches on a business value: a
+// comparison with a sensitive word on either side of it.
+func jewelComparesBusiness(code string) bool {
+	for _, loc := range jewelCompareRe.FindAllStringIndex(code, -1) {
+		from, to := loc[0]-40, loc[1]+40
+		if from < 0 {
+			from = 0
+		}
+		if to > len(code) {
+			to = len(code)
+		}
+		window := strings.ToLower(code[from:to])
+		for _, term := range jewelTerms {
+			if strings.Contains(window, term) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jewelFileHasRule reports whether a client file has a function that both does
+// more than forward a request and carries a sensitive word or money arithmetic.
+// Only such a file earns the module-level entry, which stands in for a rule no
+// single function states.
+func jewelFileHasRule(entries []jewelFunc) bool {
+	for _, e := range entries {
+		if jewelPassthrough(e.body) {
+			continue
+		}
+		if jewelTermHits(e.body) > 0 || jewelMathHits(e.body) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // jewelLongPure reports a body long enough to hold real rules and free of DOM,

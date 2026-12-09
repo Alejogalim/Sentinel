@@ -10,7 +10,17 @@ import {
 } from '../../lib/api'
 import type { CoreStatus } from '../../lib/useCore'
 
-export type CarbonProblem = { message: string; hint: string; unavailable: boolean }
+/**
+ * What the screen says when something is refused or fails: a plain sentence,
+ * a next step, and — when the core gave one — the raw cause, shown only inside
+ * a "Technical details" disclosure. A raw error never becomes the headline.
+ */
+export type CarbonProblem = {
+  message: string
+  hint: string
+  unavailable: boolean
+  detail?: string
+}
 
 const isMissingRoute = (status: number) => status === 404 || status === 501
 
@@ -65,16 +75,18 @@ export function readCarbonProblem(e: unknown): CarbonProblem {
       }
     }
     return {
-      message: said || `The core answered ${e.status}.`,
+      message: 'The core could not do that.',
       hint: 'Nothing was changed in your app. Try again; if it keeps failing, the core log on :7710 has the reason.',
       unavailable: false,
+      detail: said || `The core answered ${e.status}.`,
     }
   }
   const said = e instanceof Error ? e.message.trim() : ''
   return {
-    message: said || 'The core did not answer.',
+    message: 'The core did not answer.',
     hint: 'Carbon works through the core on :7710. Start it with make dev and try again.',
     unavailable: false,
+    ...(said ? { detail: said } : {}),
   }
 }
 

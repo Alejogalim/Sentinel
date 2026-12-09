@@ -26,11 +26,6 @@ import (
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
-// carbonConsentRefusal is the one sentence a plan carries when a hosted model
-// was configured but this request, or the install, did not allow the call. The
-// scan still runs: the catalog templates answer instead.
-const carbonConsentRefusal = "cloud AI needs consent in Settings; this plan came from templates"
-
 // carbonMeasurementLimit caps GET /api/carbon/measurements: the screen's history
 // sparkline reads the tail, and an install should not grow a response without end.
 const carbonMeasurementLimit = 100
@@ -74,7 +69,9 @@ func registerCarbonV2Routes(mux *http.ServeMux, st *store.Store, loadAISettings 
 			case body.Consent && set.ConsentPreview:
 				client, model = ai.New(p), p.Model
 			default:
-				refusal = carbonConsentRefusal
+				// One plain sentence chosen by cause; the scan still runs on the
+				// catalog templates and the plan carries this reason.
+				refusal = carbon.ConsentRefusedReason
 			}
 		}
 
@@ -128,15 +125,7 @@ func registerCarbonV2Routes(mux *http.ServeMux, st *store.Store, loadAISettings 
 			writeError(w, http.StatusNotFound, errors.New("carbon: this app has no plan yet: scan it first, the measurement needs the spot's crown jewels"))
 			return
 		}
-		job, err := carbon.Start(app.ID, carbon.JobKindMeasure, func(ctx context.Context, progress carbon.Progress) error {
-			// "" measures the working tree, which is what Measure's own contract
-			// means by "now".
-			measurement, err := carbon.Measure(ctx, app, plan, "", progress)
-			if err != nil {
-				return err
-			}
-			return carbon.SaveMeasurement(ctx, st, &measurement)
-		})
+		job, err := carbon.Start(app.ID, carbon.JobKindMeasure, carbonMeasureRun(st, app, plan))
 		carbonJobAnswer(w, job, err)
 	})
 
@@ -241,6 +230,19 @@ func registerCarbonV2Routes(mux *http.ServeMux, st *store.Store, loadAISettings 
 		}
 		writeJSON(w, http.StatusOK, result)
 	})
+}
+
+// carbonMeasureRun is the measure job's body, shared by POST /api/carbon/measure
+// and MCP submit_hardening_plan: it measures the working tree ("" ref) against
+// plan and stores the result.
+func carbonMeasureRun(st *store.Store, app store.App, plan carbon.Plan) func(context.Context, carbon.Progress) error {
+	return func(ctx context.Context, progress carbon.Progress) error {
+		measurement, err := carbon.Measure(ctx, app, plan, "", progress)
+		if err != nil {
+			return err
+		}
+		return carbon.SaveMeasurement(ctx, st, &measurement)
+	}
 }
 
 // carbonVerifyRun is the verify job's body, shared by POST /api/carbon/verify

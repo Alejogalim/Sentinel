@@ -49,7 +49,7 @@ function DeltaMeter({
         aria-valuemax={100}
         aria-valuenow={Math.round(now)}
         aria-valuetext={`${was === null ? 'not measured before' : `${was}% before`}, ${now}% after. ${n}`}
-        className="relative mt-2.5 h-1 w-full bg-raised"
+        className="relative mt-2.5 h-1 w-full bg-ivory/10"
       >
         <div className="h-full bg-gold/80" style={{ width: `${now}%` }} />
         {was !== null && (
@@ -188,7 +188,7 @@ export function ResultsPanel({
   const last = series[series.length - 1]
 
   return (
-    <section aria-labelledby="carbon-results-title" className="border border-seam bg-basalt">
+    <section aria-labelledby="carbon-results-title" className="border border-seam">
       <h2 id="carbon-results-title" className="sr-only">
         Result
       </h2>
