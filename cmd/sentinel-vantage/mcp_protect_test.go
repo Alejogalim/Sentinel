@@ -233,18 +233,19 @@ func TestMCPMeasureWithNoPerimeterIsHonest(t *testing.T) {
 // counts a live Perimeter returns. Its values are the ones the fixture held.
 func TestMCPMeasureReportsWhatIsStoredAndWhatPerimeterSays(t *testing.T) {
 	isolateHome(t)
+	f := newWriteFixture(t)
+	// Measure reads the gateway through the core's overview, which probes the
+	// admin /status and matches the local target by the app name it reports.
 	perim := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/sessions" {
+		if r.URL.Path != "/status" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"absorbed":3,"blocked":1,"tarpit_seconds":0.4,"sessions":[{"level":0},{"level":2},{"level":3}]}`))
+		_, _ = w.Write([]byte(`{"app":"` + f.app.Name + `","upstreamUp":true,"publicUrl":"http://localhost:8000","last15m":{"clients":4,"requests":17,"records":240,"stopped":2,"marks":9,"attacks":3}}`))
 	}))
 	defer perim.Close()
 	t.Setenv("SENTINEL_PERIMETER_ADMIN", perim.URL)
-
-	f := newWriteFixture(t)
 	item := f.scanAndFindFix(t)
 	pv := f.callTool(t, "preview_fix", f.fixArgsFor(item))
 	hash, _ := pv.structured["diffHash"].(string)
@@ -281,14 +282,21 @@ func TestMCPMeasureReportsWhatIsStoredAndWhatPerimeterSays(t *testing.T) {
 	if values["dragnet.findings"] != float64(0) {
 		t.Errorf("dragnet.findings = %v, want 0 after the verified fix re-scanned", values["dragnet.findings"])
 	}
-	if values["perimeter.absorbed"] != float64(3) || values["perimeter.blocked"] != float64(1) {
-		t.Errorf("perimeter absorbed/blocked = %v/%v, want 3/1", values["perimeter.absorbed"], values["perimeter.blocked"])
+	wantPerimeter := map[string]float64{
+		"perimeter.clients":  4,
+		"perimeter.requests": 17,
+		"perimeter.records":  240,
+		"perimeter.stopped":  2,
+		"perimeter.marks":    9,
+		"perimeter.attacks":  3,
 	}
-	if values["perimeter.agent_sessions_listed"] != float64(2) || values["perimeter.tarpit_seconds"] != 0.4 {
-		t.Errorf("perimeter agents/tarpit = %v/%v, want 2/0.4", values["perimeter.agent_sessions_listed"], values["perimeter.tarpit_seconds"])
+	for name, want := range wantPerimeter {
+		if values[name] != want {
+			t.Errorf("%s = %v, want %v (the gateway's last 15m)", name, values[name], want)
+		}
 	}
-	t.Logf("MEASURE: dragnet.findings=%v fixes.verified=%v perimeter.absorbed=%v perimeter.blocked=%v perimeter.agent_sessions_listed=%v perimeter.tarpit_seconds=%v",
-		values["dragnet.findings"], values["fixes.verified"], values["perimeter.absorbed"], values["perimeter.blocked"], values["perimeter.agent_sessions_listed"], values["perimeter.tarpit_seconds"])
+	t.Logf("MEASURE: dragnet.findings=%v fixes.verified=%v perimeter.clients=%v requests=%v records=%v stopped=%v marks=%v attacks=%v",
+		values["dragnet.findings"], values["fixes.verified"], values["perimeter.clients"], values["perimeter.requests"], values["perimeter.records"], values["perimeter.stopped"], values["perimeter.marks"], values["perimeter.attacks"])
 }
 
 // stringsOf decodes a JSON array of strings from a structured answer.

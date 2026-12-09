@@ -97,9 +97,6 @@ export function Apps({
     [apps],
   )
 
-  // Refresh when the set of apps changes, and after a scan. The 5s app poll
-  // rebuilds the array every tick; the 30s cache keeps that from becoming a
-  // report request storm.
   useEffect(() => {
     void loadSummaries()
   }, [loadSummaries])
@@ -218,6 +215,9 @@ export function Apps({
               const band = summary ? summary.band : null
               const tone = band ? band.badge : 'ash'
               const stateLabel = band ? band.label : 'Not scanned'
+              // A protected app opens through its gateway; the URL comes from the
+              // app list, so the screen makes no per-app request for it.
+              const protectedUrl = app.perimeter === 'connected' ? app.protectedUrl : undefined
               return (
                 <motion.div
                   key={app.id}
@@ -280,10 +280,21 @@ export function Apps({
                           {summary ? 'Re-scan' : 'Scan'}
                         </Button>
                       )}
-                      {app.url && (
-                        <Button variant="secondary" size="sm" onClick={() => openExternal(app.url!)}>
-                          Open
-                        </Button>
+                      {(app.url || protectedUrl) && (
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => openExternal(protectedUrl || app.url!)}
+                          >
+                            Open
+                          </Button>
+                          {protectedUrl && (
+                            <span className="text-[10px] uppercase tracking-wide text-verdigris">
+                              via Perimeter
+                            </span>
+                          )}
+                        </span>
                       )}
                       <Button
                         variant="ghost"

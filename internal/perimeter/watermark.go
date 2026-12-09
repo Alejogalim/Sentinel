@@ -382,6 +382,7 @@ func (g *Gateway) decoyObject(src []byte, sample, array *jsonNode, ctx *bodyOrde
 func (g *Gateway) noteDecoyRowServed(info *reqInfo, canary, mark, served string) {
 	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark, served)
 	first := false
+	now := time.Now()
 	g.mark(info.id, func(s *session) {
 		if s.canaries == nil {
 			s.canaries = make(map[string]bool)
@@ -390,9 +391,13 @@ func (g *Gateway) noteDecoyRowServed(info *reqInfo, canary, mark, served string)
 			s.canaries[canary] = true
 			first = true
 		}
+		if !s.selftest {
+			g.activity.marks(now)
+			g.clientMarkLocked(s.client, canary, served, info.path, now)
+		}
 	})
 	if first {
-		g.publish(events.Event{TS: time.Now(), Session: info.id, Kind: events.KindCanaryServed,
+		g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindCanaryServed,
 			Path: info.path, Risk: 1, Level: info.level, Reason: canary})
 	}
 }
@@ -597,6 +602,7 @@ func (g *Gateway) sortedPlacement(src []byte, array *jsonNode, key string, ids [
 func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string) {
 	g.ledger.writeMark(ledgerMeta{IPHash: info.ipHash, UA: info.ua, Path: info.path}, info.id, canary, mark, "")
 	first := false
+	now := time.Now()
 	g.mark(info.id, func(s *session) {
 		if s.canaries == nil {
 			s.canaries = make(map[string]bool)
@@ -605,9 +611,13 @@ func (g *Gateway) noteDecoyServed(info *reqInfo, canary, mark string) {
 			s.canaries[canary] = true
 			first = true
 		}
+		if !s.selftest {
+			g.activity.marks(now)
+			g.clientMarkLocked(s.client, canary, "", info.path, now)
+		}
 	})
 	if first {
-		g.publish(events.Event{TS: time.Now(), Session: info.id, Kind: events.KindCanaryServed,
+		g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindCanaryServed,
 			Path: info.path, Risk: 1, Level: info.level, Reason: canary})
 	}
 }

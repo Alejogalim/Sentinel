@@ -41,5 +41,53 @@ func (s storeSink) SaveSession(r perimeter.SessionRecord) error {
 func (s storeSink) SaveEvent(r perimeter.EventRecord) error {
 	ctx, cancel := context.WithTimeout(context.Background(), attributionTimeout)
 	defer cancel()
-	return s.st.SaveAttributionEvent(ctx, r.TS, r.Session, r.Kind, r.Path, r.Reason, r.Risk, r.Level)
+	return s.st.SaveAttributionEvent(ctx, r.TS, r.Session, r.Client, r.Kind, r.Path, r.Reason, r.Risk, r.Level)
+}
+
+// SaveState keeps one piece of the gateway's own state: a session's ladder and
+// record count, a client row, or an address's day count and pin. It is the
+// half that makes a restart resume where the process left off instead of
+// forgiving a copier.
+func (s storeSink) SaveState(r perimeter.StateRecord) error {
+	ctx, cancel := context.WithTimeout(context.Background(), attributionTimeout)
+	defer cancel()
+	switch r.Kind {
+	case perimeter.StateSession:
+		return s.st.SavePerimeterSession(ctx, store.PerimeterSessionState{
+			Session: r.ID, Client: r.Client, IPHash: r.IPHash, UA: r.UA,
+			Level: r.Level, Hard: r.Hard, Records: r.Records,
+			PinUntil: r.PinUntil, AllowedUntil: r.AllowedUntil,
+			FirstSeen: r.FirstSeen, LastSeen: r.LastSeen,
+		})
+	case perimeter.StateClient:
+		return s.st.SavePerimeterClient(ctx, store.PerimeterClientState{
+			Client: r.ID, IPHash: r.IPHash, UA: r.UA,
+			Level: r.Level, Hard: r.Hard, Records: r.Records,
+			Marks: r.MarksServed, Attacks: r.Attacks, Sessions: r.Sessions,
+			Stopped: r.Stopped, Signals: r.Signals, AllowedUntil: r.AllowedUntil,
+			FirstSeen: r.FirstSeen, LastSeen: r.LastSeen,
+		})
+	case perimeter.StateAddress:
+		return s.st.SavePerimeterAddress(ctx, store.PerimeterAddressState{
+			IPHash: r.IPHash, Records: r.Records, RecordsSince: r.RecordsSince,
+			PinUntil: r.PinUntil, AllowedUntil: r.AllowedUntil, LastSeen: r.LastSeen,
+		})
+	default:
+		return nil
+	}
+}
+
+// ForgetState erases what the durable copy kept for a forget target.
+func (s storeSink) ForgetState(t perimeter.ForgetTarget) error {
+	ctx, cancel := context.WithTimeout(context.Background(), attributionTimeout)
+	defer cancel()
+	var hashes []string
+	if t.IPHash != "" {
+		hashes = append(hashes, t.IPHash)
+	}
+	if _, err := s.st.ForgetPerimeterState(ctx, t.Sessions, []string{t.Client}, hashes); err != nil {
+		return err
+	}
+	_, err := s.st.ForgetAttribution(ctx, t.Sessions, t.IPHash, t.UA)
+	return err
 }

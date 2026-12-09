@@ -9,6 +9,7 @@ import {
   type FortifyProfile,
   type FortifySettings,
   type MazeProblem,
+  type PerimeterOverview,
   type ProtectionItem,
   type ProtectionStatus,
   type TrapPublish,
@@ -19,6 +20,7 @@ import { AgentLaunchButton } from '../AgentLaunchButton'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { ProtectionPreviewDialog } from './ProtectionPreviewDialog'
+import { navigateTo } from '../perimeter/nav'
 
 const inputClass =
   'h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
@@ -154,6 +156,8 @@ export function ProtectionsPanel({
   const [form, setForm] = useState({ canonicalUrl: '', contact: '', license: '' })
   const [saving, setSaving] = useState(false)
   const seeded = useRef(false)
+  /** The gateway in front of this app, or null when the core has no Perimeter routes. */
+  const [perimeter, setPerimeter] = useState<PerimeterOverview | null>(null)
 
   const launching = useRef(false)
 
@@ -196,6 +200,25 @@ export function ProtectionsPanel({
       seq.current++
     }
   }, [enabled, load])
+
+  useEffect(() => {
+    if (!enabled) {
+      setPerimeter(null)
+      return
+    }
+    let alive = true
+    api
+      .perimeterOverview(appId)
+      .then((next) => {
+        if (alive) setPerimeter(next)
+      })
+      .catch(() => {
+        if (alive) setPerimeter(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [appId, enabled])
 
   const items = plan?.items ?? []
   const trap = plan?.trap ?? null
@@ -450,6 +473,8 @@ export function ProtectionsPanel({
             })}
           </ul>
 
+          <PerimeterCard overview={perimeter} onOpen={() => navigateTo('live', 'perimeter')} />
+
           {!hasFolder && (
             <p className="mt-3 text-[12px] text-ash">
               Add the source folder to this app to apply anything here. A live address only shows what is there now.
@@ -545,6 +570,62 @@ export function ProtectionsPanel({
         onApplied={(res) => void afterWrite(res)}
       />
     </section>
+  )
+}
+
+/** The fourth protection: the one that needs a server, offered last so files come first. */
+function PerimeterCard({
+  overview,
+  onOpen,
+}: {
+  overview: PerimeterOverview | null
+  onOpen: () => void
+}) {
+  if (overview === null) return null
+
+  if (!overview.hasServer) {
+    return (
+      <div className="mt-4 border-t border-seam/60 pt-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-[13px] text-ivory">Put Perimeter in front</h3>
+          <Badge tone="ash" className="px-1.5 py-0.5 text-[10px]">
+            no server
+          </Badge>
+        </div>
+        <p className="mt-1 text-[12px] leading-[1.55] text-ash">
+          This app has no server URL, so there is no traffic to protect. The files, decoys and
+          canaries above are what is left.
+        </p>
+      </div>
+    )
+  }
+
+  const test = overview.lastSelftest?.result
+  const done = overview.connected && test?.pass === true
+  const bypass = Boolean(test?.bypass) || overview.needsYou.some((n) => n.kind === 'bypass')
+  const tone = done ? 'verdigris' : bypass ? 'ember' : overview.connected ? 'gold' : 'ash'
+  const label = done ? 'Done' : bypass ? 'Bypass found' : overview.connected ? 'Connected' : 'Not set up'
+  const detail = done
+    ? `Connected to ${overview.target?.publicUrl || overview.status?.publicUrl || 'the gateway'}; the last self-test went through it.`
+    : bypass
+      ? 'The last self-test reached the app around the gateway. Close that route before relying on Perimeter.'
+      : overview.connected
+        ? `Connected to ${overview.target?.publicUrl || overview.status?.publicUrl || 'the gateway'}. Run the self-test in Perimeter to prove every request goes through it.`
+        : 'If this app has a server, a gateway in front stops whoever takes its data in bulk.'
+
+  return (
+    <div className="mt-4 border-t border-seam/60 pt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="text-[13px] text-ivory">Put Perimeter in front</h3>
+        <Badge tone={tone} className="px-1.5 py-0.5 text-[10px]">
+          {label}
+        </Badge>
+      </div>
+      <p className="mt-1 text-[12px] leading-[1.55] text-ash">{detail}</p>
+      <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={onOpen}>
+        Open Perimeter
+      </Button>
+    </div>
   )
 }
 

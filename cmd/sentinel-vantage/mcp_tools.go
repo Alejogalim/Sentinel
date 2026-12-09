@@ -342,32 +342,34 @@ func (e *mcpEnv) toolMeasure(ctx context.Context, args json.RawMessage) (any, er
 	add("fixes.verified", counts[stateVerified], "", ledgerSrc, now)
 	add("fixes.needs_human", counts[stateNeedsHuman], "", ledgerSrc, now)
 
-	// Perimeter is one gateway for every app, so its counts are not per app.
-	var snap struct {
-		Absorbed      int     `json:"absorbed"`
-		Blocked       int     `json:"blocked"`
-		TarpitSeconds float64 `json:"tarpit_seconds"`
-		Sessions      []struct {
-			Level int `json:"level"`
-		} `json:"sessions"`
+	// Perimeter's counts belong to the gateway in front of this app, not to
+	// whichever one happens to answer on loopback: read the app's own target
+	// through the overview route, which probes its /status.
+	var overview struct {
+		Connected bool `json:"connected"`
+		Status    *struct {
+			Last15m struct {
+				Clients  int `json:"clients"`
+				Requests int `json:"requests"`
+				Records  int `json:"records"`
+				Stopped  int `json:"stopped"`
+				Marks    int `json:"marks"`
+				Attacks  int `json:"attacks"`
+			} `json:"last15m"`
+		} `json:"status"`
 	}
-	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	if err := perimeterGet(pctx, "/sessions", &snap); err != nil {
+	if err := e.call(ctx, http.MethodGet, fmt.Sprintf("/api/perimeter/overview?app=%d", app.ID), nil, &overview); err != nil {
+		missing = append(missing, "perimeter: "+err.Error())
+	} else if !overview.Connected || overview.Status == nil {
 		missing = append(missing, "perimeter: not running")
 	} else {
-		agents := 0
-		for _, s := range snap.Sessions {
-			if s.Level >= 1 {
-				agents++
-			}
-		}
-		const perimSrc = "perimeter admin /sessions (live, one gateway for all apps)"
-		add("perimeter.sessions_listed", len(snap.Sessions), "", perimSrc+", newest 100 at most", now)
-		add("perimeter.agent_sessions_listed", agents, "", perimSrc+", newest 100 at most", now)
-		add("perimeter.absorbed", snap.Absorbed, "", perimSrc, now)
-		add("perimeter.blocked", snap.Blocked, "", perimSrc, now)
-		add("perimeter.tarpit_seconds", snap.TarpitSeconds, "seconds", perimSrc, now)
+		const perimSrc = "perimeter /status (live, last 15m)"
+		add("perimeter.clients", overview.Status.Last15m.Clients, "", perimSrc, now)
+		add("perimeter.requests", overview.Status.Last15m.Requests, "", perimSrc, now)
+		add("perimeter.records", overview.Status.Last15m.Records, "", perimSrc, now)
+		add("perimeter.stopped", overview.Status.Last15m.Stopped, "", perimSrc, now)
+		add("perimeter.marks", overview.Status.Last15m.Marks, "", perimSrc, now)
+		add("perimeter.attacks", overview.Status.Last15m.Attacks, "", perimSrc, now)
 	}
 	return map[string]any{"numbers": nums, "missing": missing}, nil
 }

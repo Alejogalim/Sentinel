@@ -68,6 +68,14 @@ const minOrderKeys = 6
 // (JSONL); without one, marks and key orders cannot be attributed, and the hits
 // stand alone.
 func Decode(input io.Reader, canaries []string, ledger string) (Decoded, error) {
+	return DecodeLedgers(input, canaries, []string{ledger})
+}
+
+// DecodeLedgers is Decode against every ledger in ledgers: the local gateway's
+// and the copy synced from each remote target. Marks and key orders from all of
+// them name sessions the same way, so a copy served by a remote gateway is not
+// given a clean bill of health by only reading the local file.
+func DecodeLedgers(input io.Reader, canaries, ledgers []string) (Decoded, error) {
 	if input == nil {
 		return Decoded{}, errors.New("tripwire: no input to decode")
 	}
@@ -75,7 +83,7 @@ func Decode(input io.Reader, canaries []string, ledger string) (Decoded, error) 
 	if err != nil {
 		return Decoded{}, err
 	}
-	led, err := readLedger(ledger)
+	led, err := readLedgers(ledgers)
 	if err != nil {
 		return Decoded{}, err
 	}
@@ -101,6 +109,12 @@ func readCapped(input io.Reader, where string) ([]byte, error) {
 // the marks ended up, so it is included, while node_modules is not ours to
 // proof-read.
 func DecodePath(p string, canaries []string, ledger string) (Decoded, error) {
+	return DecodePathLedgers(p, canaries, []string{ledger})
+}
+
+// DecodePathLedgers is DecodePath against every ledger, so a folder copied from a
+// remote Perimeter target still names its session.
+func DecodePathLedgers(p string, canaries, ledgers []string) (Decoded, error) {
 	st, err := os.Stat(p)
 	if err != nil {
 		return Decoded{}, fmt.Errorf("tripwire: %s: %w", p, err)
@@ -115,14 +129,14 @@ func DecodePath(p string, canaries []string, ledger string) (Decoded, error) {
 		if err != nil {
 			return Decoded{}, err
 		}
-		led, err := readLedger(ledger)
+		led, err := readLedgers(ledgers)
 		if err != nil {
 			return Decoded{}, err
 		}
 		return decodeBody(body, p, canaries, led), nil
 	}
 
-	led, err := readLedger(ledger)
+	led, err := readLedgers(ledgers)
 	if err != nil {
 		return Decoded{}, err
 	}
@@ -805,4 +819,38 @@ func appendUniqueOrder(xs []ledgerOrder, o ledgerOrder) []ledgerOrder {
 		}
 	}
 	return append(xs, o)
+}
+
+// readLedgers merges several ledgers into one view. One gateway per server means
+// one ledger per server, and a session can only appear in the file that served
+// it, so a union by mark, served id and shape is exact.
+func readLedgers(paths []string) (ledgerView, error) {
+	out := ledgerView{byMark: map[string][]string{}, byServed: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}}
+	for _, path := range paths {
+		one, err := readLedger(path)
+		if err != nil {
+			return out, err
+		}
+		for mark, sessions := range one.byMark {
+			for _, s := range sessions {
+				out.byMark[mark] = appendUnique(out.byMark[mark], s)
+			}
+		}
+		for served, sessions := range one.byServed {
+			for _, s := range sessions {
+				out.byServed[served] = appendUnique(out.byServed[served], s)
+			}
+		}
+		for shape, orders := range one.byShape {
+			for _, o := range orders {
+				out.byShape[shape] = appendUniqueOrder(out.byShape[shape], o)
+			}
+		}
+		for session, ts := range one.first {
+			if prev, ok := out.first[session]; !ok || ts < prev {
+				out.first[session] = ts
+			}
+		}
+	}
+	return out, nil
 }

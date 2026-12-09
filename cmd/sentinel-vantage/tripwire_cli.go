@@ -26,9 +26,9 @@ func runTripwireCLI(args []string) int {
 	}
 
 	var (
-		extra  []string
-		ledger = tripwire.LedgerPath()
-		input  string
+		extra   []string
+		ledgers = tripwire.LedgerPaths()
+		input   string
 	)
 	for i := 1; i < len(args); i++ {
 		switch args[i] {
@@ -44,7 +44,7 @@ func runTripwireCLI(args []string) int {
 				fmt.Fprintln(os.Stderr, "tripwire: --ledger needs a path")
 				return 2
 			}
-			ledger = args[i+1]
+			ledgers = append(ledgers, args[i+1])
 			i++
 		default:
 			if input != "" {
@@ -75,9 +75,9 @@ func runTripwireCLI(args []string) int {
 
 	var decoded tripwire.Decoded
 	if input == "-" {
-		decoded, err = tripwire.Decode(io.Reader(os.Stdin), canaries, ledger)
+		decoded, err = tripwire.DecodeLedgers(io.Reader(os.Stdin), canaries, ledgers)
 	} else {
-		decoded, err = tripwire.DecodePath(input, canaries, ledger)
+		decoded, err = tripwire.DecodePathLedgers(input, canaries, ledgers)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tripwire:", err)

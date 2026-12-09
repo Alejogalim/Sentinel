@@ -25,7 +25,8 @@ const TOAST_MS = 30000 // fix-all and agent-driven toasts follow real work, not 
 // 404s the SPA legitimately gets before the first scan, plus the favicon. The plan
 // route is here for a core that predates Fortify: the panel then renders nothing,
 // and step 11 is what fails loudly if that core is the one under test.
-const NOT_FOUND_OK = new Set(['/api/dragnet/report', '/api/dragnet/history', '/api/fortify/plan', '/favicon.ico'])
+// /api/maze/bundle answers 404 until the app's first approved bundle.
+const NOT_FOUND_OK = new Set(['/api/dragnet/report', '/api/dragnet/history', '/api/fortify/plan', '/api/maze/bundle', '/favicon.ico'])
 // A core whose /api/tripwire/check route has not landed answers 404 there. Tripwire
 // disables the button with a reason on that answer, so the request is tolerated and
 // step 12 fails loudly instead of the whole run tripping on the network log.
@@ -924,8 +925,78 @@ await step('12. Tripwire: generate, marks by kind, apply on a branch, check', as
   check('decode offers its textarea', await visible(page.getByLabel('Captured response')))
 })
 
-// ---------------------------------------------------------------- 13. Final: errors and requests
-section('13. Final: page errors, console errors, failed or error requests')
+// ---------------------------------------------------------------- 13. Perimeter: no server, no gateway
+await step('13. Perimeter: product sentence, no-server state, Fortify link', async () => {
+  await goScreen('Perimeter')
+  check(
+    'product sentence says what Perimeter is for',
+    await seeText(/If your app has a server, Perimeter sits in front of it/)
+  )
+  // Every app in this pass is a folder (the URL-only app was removed in step 10),
+  // and no gateway runs under the suite: the screen must say there is nothing to
+  // put a gateway in front of, not offer a setup that cannot work.
+  check(
+    'folder-only app shows the no-server state',
+    await seeText(/No traffic to protect/)
+  )
+  check(
+    'no-server state says Fortify is the protection for files',
+    await seeText(/protect its files with Fortify/)
+  )
+  check('no setup card is offered without a server', !(await visible(page.getByText('Generate package', { exact: true }))))
+  const fortify = page.getByRole('button', { name: 'Open Fortify', exact: true })
+  check('no-server state links to Fortify', await visible(fortify))
+  await fortify.click()
+  check('the link opens Fortify → Dragnet', await seeText(/Exposure|Open findings/))
+})
+
+// ---------------------------------------------------------------- 14. Maze: authoring only
+await step('14. Maze: gateway status line, authoring, no absorbed counters', async () => {
+  await goScreen('Maze')
+  check(
+    'Maze says Perimeter is not connected instead of inventing a served bundle',
+    await seeText(/Perimeter is not connected/)
+  )
+  check('authoring still offers Generate draft', await visible(page.getByRole('button', { name: 'Generate draft' })))
+  check('terms for agents are still authored here', await visible(page.getByLabel('Licence')))
+  check('the permanent stage primer is gone', !(await visible(page.getByText('What a draft contains', { exact: true }))))
+  check('the absorbed counters are gone', !(await visible(page.getByText('Absorbed and stopped', { exact: true }))))
+})
+
+// ---------------------------------------------------------------- 15. Settings and Fortify: Perimeter entry points
+await step('15. Settings alerts and the fourth protection card', async () => {
+  await goScreen('General')
+  const alertsTitle = page.getByText('Perimeter alerts', { exact: true })
+  check(
+    'Settings has a Perimeter alerts section',
+    !!(await until(() => visible(alertsTitle), 15000))
+  )
+  const desktop = page.getByRole('checkbox', { name: /Desktop alerts/ })
+  const alertsReady = !!(await until(() => visible(desktop), 15000))
+  check(
+    'alert settings load, or say why this core cannot',
+    alertsReady || (await seeText(/no alert settings yet|Start the Vantage core/))
+  )
+  if (alertsReady) {
+    check('per-type alert toggles are offered', (await page.getByRole('checkbox').count()) >= 4)
+    check('quiet hours are offered', await visible(page.getByLabel('From')))
+    check(
+      'the webhook is named as a server setting',
+      await seeText(/perimeter\.yaml on the server \(alerts\.webhook_url\)/)
+    )
+  }
+
+  await goScreen('Dragnet')
+  const card = page.getByText('Put Perimeter in front', { exact: true })
+  check(
+    'Protections carries a Put Perimeter in front card',
+    !!(await until(() => visible(card), 20000))
+  )
+  check('the card states this app has no server', await seeText(/no server|This app has no server URL/))
+})
+
+// ---------------------------------------------------------------- 16. Final: errors and requests
+section('16. Final: page errors, console errors, failed or error requests')
 check('no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 check('no console errors (whitelisted 404s and expected rejections excluded)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
 check('no failed or 4xx/5xx requests (whitelisted ones excluded)', badRequests.length === 0, badRequests.slice(0, 5).join(' | '))

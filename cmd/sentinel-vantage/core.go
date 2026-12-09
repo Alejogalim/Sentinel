@@ -35,8 +35,6 @@ import (
 	"github.com/Alejogalim/sentinel/internal/maze"
 	"github.com/Alejogalim/sentinel/internal/nightscope"
 	"github.com/Alejogalim/sentinel/internal/overclock"
-	"github.com/Alejogalim/sentinel/internal/perimeter"
-	"github.com/Alejogalim/sentinel/internal/posture"
 	"github.com/Alejogalim/sentinel/internal/store"
 	"github.com/Alejogalim/sentinel/internal/tripwire"
 	"github.com/Alejogalim/sentinel/internal/vault"
@@ -129,6 +127,16 @@ func perimeterProxy() http.Handler {
 // for anything else. It takes its dependencies so tests can build one around a
 // temporary store and a discarded event bus.
 func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
+	return coreHandlerWithPerimeter(st, bus, ui, nil)
+}
+
+// coreHandlerWithPerimeter is coreHandler with the Perimeter bridge it should
+// run. startCore passes one and starts it; tests pass nil and get the same
+// routes with no background goroutines touching a gateway.
+func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge *perimeterBridge) http.Handler {
+	if bridge == nil {
+		bridge = newPerimeterBridge(st, bus)
+	}
 	mux := http.NewServeMux()
 	// The session vault: a credential the simulation sends when the app is behind
 	// a login. Opened first, because deleting an app has to drop its credential.
@@ -145,7 +153,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, apps)
+		writeJSON(w, http.StatusOK, bridge.appsView(st, apps))
 	})
 	mux.HandleFunc("POST /api/apps", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -381,98 +389,6 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		writeJSON(w, http.StatusOK, overclock.Describe(overclock.Claims{Plan: overclock.PlanFree}, time.Now()))
 	})
 
-	// Package self-hosting files; registered explicitly so it wins over the reverse proxy below.
-	mux.HandleFunc("POST /api/perimeter/package", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		var body struct {
-			Dir      string `json:"dir"`
-			Upstream string `json:"upstream"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		if !filepath.IsAbs(body.Dir) {
-			writeError(w, http.StatusBadRequest, errors.New("dir must be an absolute path"))
-			return
-		}
-		if body.Upstream == "" {
-			writeError(w, http.StatusBadRequest, errors.New("upstream is required"))
-			return
-		}
-		cfg := perimeter.DefaultConfig()
-		cfg.Upstream = body.Upstream
-		if err := perimeter.WritePackage(body.Dir, cfg); err != nil {
-			if errors.Is(err, fs.ErrExist) {
-				writeJSON(w, http.StatusConflict, map[string]string{"error": "package files already exist in dir"})
-				return
-			}
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"dir":   body.Dir,
-			"files": []string{"perimeter.yaml", "Dockerfile", "docker-compose.yml"},
-		})
-	})
-
-	mux.Handle("/api/perimeter/", perimeterProxy())
-
-	// Clearing an address is the one Perimeter action the core has to finish. The
-	// gateway can forget in memory, but only the store can un-flag what the next
-	// restart would load back — and a "this was a false positive" that lasts until
-	// the next deploy is not a fix.
-	mux.HandleFunc("POST /api/perimeter/allow", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			IP     string `json:"ip"`
-			IPHash string `json:"ipHash"`
-			Hours  int    `json:"hours"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		payload, err := json.Marshal(body)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(perimeterAdmin().String(), "/")+"/allow", bytes.NewReader(payload))
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err)
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, errors.New("perimeter offline"))
-			return
-		}
-		defer res.Body.Close()
-		var answer struct {
-			IPHash string `json:"ipHash"`
-			Until  string `json:"until"`
-			Error  string `json:"error"`
-		}
-		_ = json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&answer)
-		if res.StatusCode != http.StatusOK {
-			writeError(w, http.StatusBadGateway, errors.New(strings.TrimSpace("perimeter: "+answer.Error)))
-			return
-		}
-		cleared, err := st.ClearAttribution(ctx, body.IP, answer.IPHash)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ipHash":  answer.IPHash,
-			"until":   answer.Until,
-			"cleared": cleared,
-		})
-	})
-
 	// appByID resolves the app a Dragnet request names. Every Dragnet route
 	// starts here so an unknown app is one 404, not five different messages.
 	appByID := func(w http.ResponseWriter, r *http.Request, id int64) (store.App, bool) {
@@ -484,16 +400,17 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 		return app, true
 	}
 
+	// ---- Perimeter ----
+	// Every target-aware route first; the old catch-all proxy stays last for
+	// paths written before the target table existed.
+	registerPerimeterRoutes(mux, st, bridge, appByID, writeJSON, writeError)
+	mux.Handle("/api/perimeter/", perimeterProxy())
+
 	// ---- Posture ----
 	// One answer from what every feature already recorded: the exposure a Red
 	// Team run proved, the leaks Dragnet found, the defenses that fired. It reads
 	// the store and never probes, so it is safe on page load.
-	posture.Handler{
-		Store:      st,
-		AppByID:    appByID,
-		WriteJSON:  writeJSON,
-		WriteError: writeError,
-	}.Register(mux)
+	registerPostureRoutes(mux, st, appByID, writeJSON, writeError, bridge.gatewayCounts)
 
 	// ---- Vantage ----
 	// The attack simulation is its own section: it shares the app list, the
@@ -1093,6 +1010,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			App:          app,
 			Canaries:     tripwire.Values(cans),
 			LedgerPath:   tripwire.LedgerPath(),
+			LedgerPaths:  tripwire.LedgerPaths(),
 			BundleJSON:   bundleJSON,
 			SessionsFrom: func(ids []string) (map[string]store.Attribution, error) { return st.AttributionByID(ctx, ids) },
 		}, warnings, nil
@@ -1792,7 +1710,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			}
 			canaries = all
 		}
-		decoded, err := tripwire.Decode(strings.NewReader(body.Text), canaries, tripwire.LedgerPath())
+		decoded, err := tripwire.DecodeLedgers(strings.NewReader(body.Text), canaries, tripwire.LedgerPaths())
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -1872,6 +1790,7 @@ func coreHandler(st *store.Store, bus *events.Bus, ui fs.FS) http.Handler {
 			Store:       st,
 			Canaries:    tripwire.Values(cans),
 			Ledger:      tripwire.LedgerPath(),
+			Ledgers:     tripwire.LedgerPaths(),
 		}
 		if body.AI {
 			set, err := loadAISettings(r.Context())
@@ -2517,7 +2436,9 @@ func startCore(st *store.Store, bus *events.Bus, ui fs.FS) (*http.Server, error)
 		return nil, fmt.Errorf("vantage: core must bind loopback, got %s", addr)
 	}
 
-	handler := coreHandler(st, bus, ui)
+	bridge := newPerimeterBridge(st, bus)
+	handler := coreHandlerWithPerimeter(st, bus, ui, bridge)
+	bridge.start()
 
 	srv := &http.Server{Addr: addr, Handler: guard(port, handler)}
 	ln, err := net.Listen("tcp", srv.Addr)

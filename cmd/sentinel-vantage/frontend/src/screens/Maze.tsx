@@ -5,7 +5,7 @@ import {
   type MazeBundle,
   type MazeDecoy,
   type MazeProblem,
-  type MazeStats,
+  type PerimeterOverview,
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
@@ -15,6 +15,8 @@ import { Button } from '../components/ui/button'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
 import { copyText } from '../lib/clipboard'
 import { cn } from '../lib/utils'
+import { dateTime } from '../components/perimeter/format'
+import { navigateTo } from '../components/perimeter/nav'
 
 /** The honest files in the order they are generated; anything else sorts after. */
 const FILE_ORDER = ['AGENTS.md', 'llms.txt', 'robots.txt']
@@ -95,7 +97,8 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const [problems, setProblems] = useState<MazeProblem[]>([])
   /** True only after this core has signed a bundle; a draft is never signed. */
   const [signed, setSigned] = useState(false)
-  const [stats, setStats] = useState<MazeStats | null>(null)
+  /** What the connected gateway is serving right now, so authoring starts from facts. */
+  const [overview, setOverview] = useState<PerimeterOverview | null>(null)
 
   const [drafting, setDrafting] = useState(false)
   const [approving, setApproving] = useState(false)
@@ -271,18 +274,19 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     }
   }, [approving, selected])
 
-  // The core counts requests per app; a missing route hides the box, never a 0.
+  // What Perimeter serves for this app, from the gateway itself: a signature on
+  // disk proves what the core signed, not what the server is handing out.
   useEffect(() => {
-    setStats(null)
+    setOverview(null)
     if (selected === null || status !== 'online') return
     let alive = true
     api
-      .mazeStats(selected)
-      .then((counters) => {
-        if (alive) setStats(counters)
+      .perimeterOverview(selected)
+      .then((next) => {
+        if (alive) setOverview(next)
       })
       .catch(() => {
-        if (alive) setStats(null)
+        if (alive) setOverview(null)
       })
     return () => {
       alive = false
@@ -314,7 +318,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, appIds])
 
-  const app = apps.find((a) => a.id === selected)
   const files = filesOf(bundle)
   const decoys = decoysOf(bundle)
   const blocks = problems.filter((p) => p.severity === 'block')
@@ -391,6 +394,10 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         </div>
       )}
 
+      {status === 'online' && selected !== null && (
+        <ServingStatus overview={overview} bundle={bundle} />
+      )}
+
       {apps.length === 0 && (
         <Card className="py-10 text-center">
           <CardTitle className="text-base">Nothing to write for yet</CardTitle>
@@ -445,8 +452,6 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
               </div>
             </section>
           )}
-          <StagePrimer />
-          {stats && <Absorbed stats={stats} />}
         </>
       )}
 
@@ -862,137 +867,66 @@ function LinterPanel({
   )
 }
 
-/** Before the first draft: the three stages, in the order they run. */
-function StagePrimer() {
-  const stages = [
-    {
-      n: '1',
-      dot: 'bg-amber',
-      title: 'Linter gate',
-      audience: 'before approval',
-      body: 'Anything destructive, aimed at credentials, or hidden from a human blocks the draft. You sign only when nothing blocks.',
-    },
-    {
-      n: '2',
-      dot: 'bg-verdigris',
-      title: 'Honest files',
-      audience: 'every agent',
-      body: 'Say what the app is, who owns it, and what may not be done with it. An agent that respects a licence stops here — the outcome worth having.',
-      files: ['AGENTS.md', 'llms.txt', 'robots.txt'],
-    },
-    {
-      n: '3',
-      dot: 'bg-gold-bright',
-      title: 'Decoy files',
-      audience: 'flagged sessions only',
-      body: 'A session that already misbehaved finds fake routes and rows carrying a canary. Nothing destructive, nothing hidden from a person reading the same page.',
-    },
-  ]
-
-  return (
-    <section className="border bg-transparent">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-6 py-3">
-        <h2 className="text-[13px] font-medium text-ivory">What a draft contains</h2>
-        <span className="font-mono text-[11px] text-ash-dim">in the order they run</span>
-      </div>
-      <div className="grid md:grid-cols-3">
-        {stages.map((stage, i) => (
-          <div
-            key={stage.n}
-            className={cn('p-6', i > 0 && 'border-t md:border-l md:border-t-0')}
-          >
-            <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-              Stage {stage.n}
-            </div>
-            <div className="mt-1 flex items-center gap-2">
-              <span aria-hidden className={cn('size-2 shrink-0 rounded-full', stage.dot)} />
-              <h3 className="text-[13px] text-ivory">{stage.title}</h3>
-            </div>
-            {stage.audience && (
-              <div className="mt-1 text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                {stage.audience}
-              </div>
-            )}
-            <p className="mt-2 text-[12px] leading-[1.55] text-ash">{stage.body}</p>
-            {stage.files && (
-              <div className="mt-3 flex flex-wrap gap-1.5 font-mono text-[10px] text-ash-dim">
-                {stage.files.map((file) => (
-                  <span key={file} className="border border-seam/70 px-1.5 py-0.5">
-                    {file}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-    </section>
-  )
-}
-
-/**
- * What the decoys have absorbed so far. The counts come from the core; a missing
- * or malformed number is left out rather than rendered as a convincing 0.
- */
-function Absorbed({ stats }: { stats: MazeStats }) {
-  const absorbed = Number.isFinite(stats.decoyHits) ? stats.decoyHits : null
-  const agents = Number.isFinite(stats.agentRequests) ? stats.agentRequests : null
-  const humans = Number.isFinite(stats.humanRequests) ? stats.humanRequests : null
-  if (absorbed === null) return null
-
-  const cells: { value: number; label: string; dot: string; body: string }[] = [
-    {
-      value: absorbed,
-      label: 'absorbed by decoys',
-      dot: 'bg-ember',
-      body: 'A flagged session asked for the app and was handed a fake route carrying a canary instead.',
-    },
-  ]
-  if (agents !== null) {
-    cells.push({
-      value: agents,
-      label: 'agent requests',
-      dot: 'bg-ash',
-      body: 'Every request the core has counted from an agent session.',
-    })
-  }
-  if (humans !== null) {
-    cells.push({
-      value: humans,
-      label: 'human requests',
-      dot: 'bg-ash-dim',
-      body: 'A person is never served a decoy — only a session that already misbehaved is.',
-    })
+function ServingStatus({
+  overview,
+  bundle,
+}: {
+  overview: PerimeterOverview | null
+  bundle: MazeBundle | null
+}) {
+  if (overview === null) {
+    return (
+      <p role="status" className="mb-5 text-[12px] text-ash">
+        Reading what Perimeter is serving…
+      </p>
+    )
   }
 
+  if (!overview.connected || !overview.status) {
+    return (
+      <p className="mb-5 border-l-2 border-ash/50 pl-3 text-[12px] leading-[1.55] text-ash">
+        Perimeter is not connected for this app, so no bundle is being served yet. Set it up in{' '}
+        <button
+          type="button"
+          onClick={() => navigateTo('live', 'perimeter')}
+          className="text-gold underline decoration-gold/50 underline-offset-2 hover:decoration-gold"
+        >
+          Live → Perimeter
+        </button>
+        .
+      </p>
+    )
+  }
+
+  const served = overview.status.bundle
+  const ours = bundle?.rotation ?? ''
+  const signed = served.signedAt ? dateTime(served.signedAt) : 'an unknown date'
+  const older = Boolean(ours && served.rotation && ours > served.rotation)
+
+  if (older) {
+    return (
+      <p role="status" className="mb-5 border-l-2 border-amber pl-3 text-[12px] leading-[1.55] text-amber">
+        Perimeter serves an older bundle (rotation {served.rotation}, signed {signed}) — sign a new
+        one here, then restart the gateway.
+      </p>
+    )
+  }
+
+  if (served.source === 'honest-only') {
+    return (
+      <p className="mb-5 border-l-2 border-ash/50 pl-3 text-[12px] leading-[1.55] text-ash">
+        Perimeter is serving the honest notices only — no signed bundle is loaded.
+      </p>
+    )
+  }
+
+  const same = Boolean(ours && served.rotation && ours === served.rotation)
   return (
-    <section className="mt-5 border bg-transparent" aria-labelledby="maze-absorbed">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-6 py-3">
-        <h2 id="maze-absorbed" className="text-[13px] font-medium text-ivory">
-          Absorbed and stopped
-        </h2>
-        <span className="font-mono text-[11px] text-ash-dim">counted by the core · not estimated</span>
-      </div>
-      <div className={cn('grid', cells.length === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2')}>
-        {cells.map((cell, i) => (
-          <div
-            key={cell.label}
-            className={cn('p-6', i > 0 && 'border-t md:border-l md:border-t-0')}
-          >
-            <div className="flex items-center gap-2">
-              <span aria-hidden className={cn('size-2 shrink-0 rounded-full', cell.dot)} />
-              <span className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                {cell.label}
-              </span>
-            </div>
-            <div className="mt-2 font-mono text-[28px] leading-none tabular-nums text-ivory">
-              {cell.value.toLocaleString()}
-            </div>
-            <p className="mt-2 text-[12px] leading-[1.55] text-ash">{cell.body}</p>
-          </div>
-        ))}
-      </div>
-    </section>
+    <p className="mb-5 border-l-2 border-verdigris pl-3 text-[12px] leading-[1.55] text-ash">
+      {same ? 'Perimeter is serving this bundle' : `Perimeter is serving rotation ${served.rotation || 'unknown'}`}
+      , signed {signed}
+      {served.verified ? '' : ' · the signature did not verify'} · {served.decoys} decoys
+    </p>
   )
 }
 

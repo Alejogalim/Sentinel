@@ -113,6 +113,7 @@ func runLineupCLI(args []string) int {
 		Store:       st,
 		Canaries:    tripwire.Values(cans),
 		Ledger:      tripwire.LedgerPath(),
+		Ledgers:     tripwire.LedgerPaths(),
 	}
 	if wantAI {
 		// The CLI has no dialog to ask for consent in, so it prints what would

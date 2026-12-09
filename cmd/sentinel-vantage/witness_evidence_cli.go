@@ -74,6 +74,7 @@ func runWitnessEvidenceCLI(args []string) int {
 		App:          app,
 		Canaries:     tripwire.Values(cans),
 		LedgerPath:   tripwire.LedgerPath(),
+		LedgerPaths:  tripwire.LedgerPaths(),
 		SessionsFrom: func(ids []string) (map[string]store.Attribution, error) { return st.AttributionByID(ctx, ids) },
 	}
 	// The newest bundle is the one that proves the marks existed most recently;

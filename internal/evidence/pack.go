@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -62,10 +63,13 @@ func (s Suspect) Describe() string {
 // has: the pack never reaches the network or the disk on its own, so a test can
 // build one from fixtures.
 type Options struct {
-	App        store.App
-	Canaries   []string
-	LedgerPath string
-	Sessions   map[string]store.Attribution // optional context from the store
+	App      store.App
+	Canaries []string
+	// LedgerPath is the local gateway's ledger. LedgerPaths adds the copies
+	// synced from remote gateways; both are read when both are set.
+	LedgerPath  string
+	LedgerPaths []string
+	Sessions    map[string]store.Attribution // optional context from the store
 	// SessionsFrom is the lazy form of Sessions: the caller cannot know the
 	// session IDs before the suspect is decoded, so it hands over a lookup and
 	// the builder asks for exactly the IDs it found.
@@ -155,7 +159,7 @@ type Pack struct {
 
 // Build decodes the suspect at its path or URL, then assembles the pack.
 func Build(opts Options) (Pack, error) {
-	decoded, err := decodeSuspect(opts.Suspect, opts.Canaries, opts.LedgerPath)
+	decoded, err := decodeSuspect(opts.Suspect, opts.Canaries, opts.ledgers())
 	if err != nil {
 		return Pack{}, err
 	}
@@ -168,11 +172,67 @@ func BuildText(opts Options, sample []byte) (Pack, error) {
 	if len(sample) == 0 {
 		return Pack{}, errors.New("evidence: empty sample")
 	}
-	decoded, err := tripwire.Decode(bytes.NewReader(sample), opts.Canaries, opts.LedgerPath)
+	decoded, err := tripwire.DecodeLedgers(bytes.NewReader(sample), opts.Canaries, opts.ledgers())
 	if err != nil {
 		return Pack{}, err
 	}
 	return buildWithDecoded(opts, decoded)
+}
+
+// ledgers lists every ledger a pack should read: the local LedgerPath when set,
+// then LedgerPaths, with blanks and duplicates dropped.
+func (o Options) ledgers() []string {
+	paths := make([]string, 0, len(o.LedgerPaths)+1)
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	add(o.LedgerPath)
+	for _, p := range o.LedgerPaths {
+		add(p)
+	}
+	return paths
+}
+
+// readLedgers reads every ledger and reports the chained state of each, so a
+// pack names a remote gateway's ledger as readily as the local one. The report
+// is the sum of the files': evidence that spans gateways must show that all of
+// them verify.
+func readLedgers(paths []string) ([]tripwire.LedgerEntry, tripwire.ChainReport, error) {
+	entries := []tripwire.LedgerEntry{}
+	rep := tripwire.ChainReport{OK: true}
+	for _, p := range paths {
+		e, err := tripwire.ReadLedger(p)
+		if err != nil {
+			return nil, rep, err
+		}
+		r := tripwire.VerifyChain(e)
+		entries = append(entries, e...)
+		rep.Lines += r.Lines
+		rep.Chained += r.Chained
+		rep.Legacy += r.Legacy
+		if rep.FirstHash == "" {
+			rep.FirstHash = r.FirstHash
+		}
+		if r.LastHash != "" {
+			rep.LastHash = r.LastHash
+		}
+		for _, prob := range r.Problems {
+			if len(paths) > 1 {
+				prob = filepath.Base(p) + ": " + prob
+			}
+			rep.Problems = append(rep.Problems, prob)
+		}
+		if !r.OK {
+			rep.OK = false
+		}
+	}
+	return entries, rep, nil
 }
 
 // buildWithDecoded is the whole assembly, with the decode result already in
@@ -187,11 +247,10 @@ func buildWithDecoded(opts Options, decoded tripwire.Decoded) (Pack, error) {
 		return Pack{}, errors.New("evidence: app name required")
 	}
 
-	entries, err := tripwire.ReadLedger(opts.LedgerPath)
+	entries, chain, err := readLedgers(opts.ledgers())
 	if err != nil {
 		return Pack{}, err
 	}
-	chain := tripwire.VerifyChain(entries)
 
 	sessions := opts.Sessions
 	if sessions == nil && opts.SessionsFrom != nil {
@@ -285,12 +344,12 @@ func buildWithDecoded(opts Options, decoded tripwire.Decoded) (Pack, error) {
 }
 
 // decodeSuspect runs the decoder on whichever input the caller gave.
-func decodeSuspect(s Suspect, canaries []string, ledger string) (tripwire.Decoded, error) {
+func decodeSuspect(s Suspect, canaries, ledgers []string) (tripwire.Decoded, error) {
 	switch {
 	case s.Root != "":
-		return tripwire.DecodePath(s.Root, canaries, ledger)
+		return tripwire.DecodePathLedgers(s.Root, canaries, ledgers)
 	case s.URL != "":
-		return tripwire.DecodePath(s.URL, canaries, ledger)
+		return tripwire.DecodePathLedgers(s.URL, canaries, ledgers)
 	case s.Text:
 		return tripwire.Decoded{}, errors.New("evidence: pasted text needs the caller's bytes; use BuildText")
 	default:

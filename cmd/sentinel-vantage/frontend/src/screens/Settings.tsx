@@ -4,7 +4,7 @@ import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Select } from '../components/ui/select'
-import type { AIProviderKind, AISettingsUpdate, Settings as SettingsBody } from '../lib/api'
+import { api, type AIProviderKind, type AISettingsUpdate, type PerimeterAlerts, type PerimeterAlertType, type Settings as SettingsBody } from '../lib/api'
 import { copyText } from '../lib/clipboard'
 import type { CoreStatus } from '../lib/useCore'
 import type { EventsStatus } from '../lib/useEvents'
@@ -157,6 +157,10 @@ export function Settings({
           <AISection core={status} mode={mode} />
         </div>
 
+        <div className="lg:col-span-2">
+          <PerimeterAlertsSection core={status} />
+        </div>
+
         {onRestartSetup && (
           <Card className="lg:col-span-2">
             <CardHeader>
@@ -190,6 +194,256 @@ export function Settings({
         </Card>
       </div>
     </>
+  )
+}
+
+const ALERT_TYPES: { id: PerimeterAlertType; label: string; hint: string }[] = [
+  { id: 'stopped', label: 'A client was stopped', hint: 'It crossed a records budget and was refused.' },
+  { id: 'mark', label: 'A mark was served', hint: 'A marked record left the gateway.' },
+  { id: 'attack', label: 'An attack burst', hint: 'Five attacks from one client inside a minute.' },
+  { id: 'gateway_down', label: 'The gateway or app went down', hint: 'The target stopped answering for over a minute.' },
+]
+
+function alertTypeSet(types: PerimeterAlerts['types'] | undefined): Set<PerimeterAlertType> {
+  if (!types) return new Set(ALERT_TYPES.map((t) => t.id))
+  return new Set(ALERT_TYPES.filter((t) => types[t.id]).map((t) => t.id))
+}
+
+/**
+ * Desktop notifications for the gateway. The core sends them while this window is
+ * closed; the gateway itself sends the webhook, which is configured on the server.
+ */
+function PerimeterAlertsSection({ core }: { core: CoreStatus }) {
+  const [settings, setSettings] = useState<PerimeterAlerts | null>(null)
+  const [desktop, setDesktop] = useState(true)
+  const [types, setTypes] = useState<Set<PerimeterAlertType>>(new Set(ALERT_TYPES.map((t) => t.id)))
+  const [quietStart, setQuietStart] = useState('')
+  const [quietEnd, setQuietEnd] = useState('')
+  const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'offline' | 'error'>('loading')
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+
+  useEffect(() => {
+    if (core !== 'online') {
+      setState('offline')
+      return
+    }
+    let alive = true
+    setState('loading')
+    setError(null)
+    api
+      .perimeterAlerts()
+      .then((next) => {
+        if (!alive) return
+        setSettings(next)
+        setDesktop(next.desktop)
+        setTypes(alertTypeSet(next.types))
+        setQuietStart(next.quietStart)
+        setQuietEnd(next.quietEnd)
+        setState('ready')
+      })
+      .catch((e: unknown) => {
+        if (!alive) return
+        const status = (e as { status?: number } | null)?.status
+        if (status === 404 || status === 501) {
+          setState('missing')
+          return
+        }
+        setState('error')
+        setError(e instanceof Error ? e.message : 'The core did not answer.')
+      })
+    return () => {
+      alive = false
+    }
+  }, [core])
+
+  const dirty =
+    settings !== null &&
+    (desktop !== settings.desktop ||
+      [...types].sort().join(',') !== [...alertTypeSet(settings.types)].sort().join(',') ||
+      quietStart !== settings.quietStart ||
+      quietEnd !== settings.quietEnd)
+
+  async function save() {
+    if (saving) return
+    setSaving(true)
+    setError(null)
+    setSaved(false)
+    try {
+      const next = await api.perimeterPutAlerts({
+        desktop,
+        types: Object.fromEntries(ALERT_TYPES.map((t) => [t.id, types.has(t.id)])),
+        quietStart,
+        quietEnd,
+      })
+      setSettings(next)
+      setDesktop(next.desktop)
+      setTypes(alertTypeSet(next.types))
+      setQuietStart(next.quietStart)
+      setQuietEnd(next.quietEnd)
+      setSaved(true)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The core did not answer.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Perimeter alerts</CardTitle>
+          <p className="mt-1 text-[12px] leading-snug text-ash">
+            Desktop notifications when the gateway stops someone or serves a mark. They fire while
+            the app is closed; the gateway needs to be connected.
+          </p>
+        </div>
+        <Badge tone={state === 'ready' ? 'gold' : 'ash'}>
+          {state === 'ready' ? (desktop ? 'on' : 'off') : state === 'loading' ? 'reading' : 'unavailable'}
+        </Badge>
+      </CardHeader>
+
+      <CardBody>
+        {state === 'offline' && (
+          <p className="text-[13px] text-ash">
+            Start the Vantage core to read and change alert settings.
+          </p>
+        )}
+
+        {state === 'missing' && (
+          <p className="text-[13px] text-ash">
+            This core build has no alert settings yet. Restart Sentinel after updating it.
+          </p>
+        )}
+
+        {state === 'error' && (
+          <p role="alert" className="text-[13px] text-ember">
+            {error}
+          </p>
+        )}
+
+        {state === 'ready' && (
+          <div className="space-y-4">
+            <label className="flex items-center gap-3 text-[13px] text-ivory">
+              <input
+                type="checkbox"
+                className="size-4 accent-gold"
+                checked={desktop}
+                onChange={(e) => {
+                  setDesktop(e.target.checked)
+                  setSaved(false)
+                }}
+              />
+              Desktop alerts
+              <span className="text-[11px] text-ash-dim">Linux, macOS; skipped elsewhere</span>
+            </label>
+
+            <fieldset disabled={!desktop} className="border-t border-seam/60 pt-3">
+              <legend className="sr-only">Alert types</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {ALERT_TYPES.map((t) => (
+                  <label
+                    key={t.id}
+                    className={cn(
+                      'flex items-start gap-2.5 text-[13px]',
+                      desktop ? 'text-ivory' : 'text-ash opacity-60',
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 size-4 shrink-0 accent-gold"
+                      checked={types.has(t.id)}
+                      onChange={(e) => {
+                        setTypes((prev) => {
+                          const next = new Set(prev)
+                          if (e.target.checked) next.add(t.id)
+                          else next.delete(t.id)
+                          return next
+                        })
+                        setSaved(false)
+                      }}
+                    />
+                    <span className="min-w-0">
+                      <span className="block">{t.label}</span>
+                      <span className="block text-[11px] leading-snug text-ash-dim">{t.hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
+            <div className="border-t border-seam/60 pt-3">
+              <p className="text-[12px] font-medium text-ash">Quiet hours</p>
+              <p className="mt-1 text-[11px] text-ash-dim">
+                No desktop alerts inside this window. The gateway keeps watching.
+              </p>
+              <div className="mt-2 flex flex-wrap items-end gap-3">
+                <div>
+                  <label htmlFor="alerts-quiet-start" className="mb-1 block text-[11px] text-ash">
+                    From
+                  </label>
+                  <input
+                    id="alerts-quiet-start"
+                    type="time"
+                    className={inputClass}
+                    value={quietStart}
+                    onChange={(e) => {
+                      setQuietStart(e.target.value)
+                      setSaved(false)
+                    }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="alerts-quiet-end" className="mb-1 block text-[11px] text-ash">
+                    To
+                  </label>
+                  <input
+                    id="alerts-quiet-end"
+                    type="time"
+                    className={inputClass}
+                    value={quietEnd}
+                    onChange={(e) => {
+                      setQuietEnd(e.target.value)
+                      setSaved(false)
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 border-t border-seam/60 pt-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={saving}
+                disabled={!dirty || saving}
+                onClick={() => void save()}
+              >
+                Save alerts
+              </Button>
+              {saved && (
+                <span role="status" className="text-[12px] text-verdigris">
+                  Saved.
+                </span>
+              )}
+              {error && (
+                <span role="alert" className="text-[12px] text-ember">
+                  {error}
+                </span>
+              )}
+            </div>
+
+            <p className="text-[11px] leading-snug text-ash-dim">
+              Webhook alerts are set in perimeter.yaml on the server (alerts.webhook_url). The
+              gateway sends them itself, so they arrive with this app closed.
+            </p>
+          </div>
+        )}
+      </CardBody>
+    </Card>
   )
 }
 

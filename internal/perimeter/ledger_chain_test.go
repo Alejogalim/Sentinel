@@ -3,6 +3,7 @@ package perimeter
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Alejogalim/sentinel/internal/tripwire"
@@ -52,6 +53,42 @@ func TestLedgerChainLinksEveryLine(t *testing.T) {
 	}
 	if entries[1].Prev != entries[0].Hash || entries[2].Prev != entries[1].Hash {
 		t.Fatalf("chain links are wrong: %q -> %q -> %q", entries[0].Hash, entries[1].Prev, entries[2].Prev)
+	}
+}
+
+func TestLedgerTailReadsLongLinesAndResets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ledger.jsonl")
+	// A served line can embed a large body digest/UA; the old Scanner cap made
+	// the whole /ledger endpoint fail permanently.
+	huge := strings.Repeat("x", (1<<20)+64)
+	body := `{"type":"served"}` + "\n" + `{"type":"served","ua":"` + huge + `"}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := newMarkLedger(path)
+
+	lines, next, total, reset, err := l.tail(1, 10)
+	if err != nil {
+		t.Fatalf("tail(1): %v", err)
+	}
+	if reset || total != 2 || next != 2 || len(lines) != 1 {
+		t.Fatalf("tail(1) = %d lines, next %d total %d reset %v", len(lines), next, total, reset)
+	}
+	if len(lines[0]) < 1<<20 {
+		t.Fatalf("long line truncated to %d bytes", len(lines[0]))
+	}
+
+	// The desktop's saved offset is past the new file's end: the gateway says so
+	// and hands back the file from the start instead of silently skipping it.
+	lines, next, total, reset, err = l.tail(9, 10)
+	if err != nil {
+		t.Fatalf("tail(9): %v", err)
+	}
+	if !reset || total != 2 || next != 2 || len(lines) != 2 {
+		t.Fatalf("tail(9) = %d lines, next %d total %d reset %v, want a reset from 0", len(lines), next, total, reset)
+	}
+	if !strings.HasPrefix(lines[0], `{"type":"served"}`) {
+		t.Fatalf("reset did not start at the first line: %.40q", lines[0])
 	}
 }
 

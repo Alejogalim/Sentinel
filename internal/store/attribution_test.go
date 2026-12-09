@@ -84,10 +84,10 @@ func TestSaveAttributionRequiresAnIdentity(t *testing.T) {
 func TestSaveAttributionEventRejectsUnknownKinds(t *testing.T) {
 	st := openTest(t)
 	ctx := context.Background()
-	if err := st.SaveAttributionEvent(ctx, time.Now(), "s_abc", "decoy_hit", "/api/x", "r", 1, 2); err != nil {
+	if err := st.SaveAttributionEvent(ctx, time.Now(), "s_abc", "c_1", "decoy_hit", "/api/x", "r", 1, 2); err != nil {
 		t.Fatalf("decoy_hit: %v", err)
 	}
-	if err := st.SaveAttributionEvent(ctx, time.Now(), "s_abc", "made_up", "/api/x", "", 0, 0); err == nil {
+	if err := st.SaveAttributionEvent(ctx, time.Now(), "s_abc", "c_1", "made_up", "/api/x", "", 0, 0); err == nil {
 		t.Fatal("an unknown event kind was stored")
 	}
 }

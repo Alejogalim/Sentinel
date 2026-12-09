@@ -1,912 +1,565 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  CORE,
   api,
   type CoreEvent,
-  type PerimeterSession,
-  type PerimeterSnapshot,
+  type PerimeterActivity,
+  type PerimeterClient,
+  type PerimeterNeedsYou,
+  type PerimeterOverview,
+  type PerimeterSelfTest,
 } from '../lib/api'
+import { useAppSelection } from '../lib/appSelection'
+import { useApps } from '../lib/useApps'
 import { useCore } from '../lib/useCore'
 import { useEvents } from '../lib/useEvents'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
-import { ChevronDown } from 'lucide-react'
-import { Badge } from '../components/ui/badge'
+import { openExternal } from '../lib/openExternal'
 import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
-import { cn } from '../lib/utils'
+import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { ClientDrawer } from '../components/perimeter/ClientDrawer'
+import { ClientsPanel, type PerimeterWindow } from '../components/perimeter/ClientsPanel'
+import { NeedsYou } from '../components/perimeter/NeedsYou'
+import { OUTCOME_KINDS, Outcomes, type ActivityWindow } from '../components/perimeter/Outcomes'
+import { OutcomeToast } from '../components/perimeter/OutcomeToast'
+import { PerimeterSetup } from '../components/perimeter/PerimeterSetup'
+import { PolicyPanel } from '../components/perimeter/PolicyPanel'
+import { ProtectionStrip } from '../components/perimeter/ProtectionStrip'
+import { SelfTestResult } from '../components/perimeter/SelfTestResult'
+import { problemOf, shortId } from '../components/perimeter/format'
+import { navigateTo } from '../components/perimeter/nav'
 
-// PerimeterLadder / PerimeterConfig mirror the gateway's /api/perimeter/config body.
-// Only the fields this screen reads and writes are named.
-type PerimeterLadder = { decoy_links: boolean; maze: boolean; tarpit: boolean }
-type PerimeterConfig = { thresholds: number[]; ladder: PerimeterLadder; maze_bundle: string }
-
-// LEVEL_LABELS names the ladder levels, index = level.
-const LEVEL_LABELS = ['Watching', 'Suspicious', 'Agent', 'Tarpit'] as const
-
-// LEVEL_TONES keeps level colour and wording in step: colour is never the only
-// signal, the label always says which level it is.
-const LEVEL_TONES = [
-  'border-seam text-ash',
-  'border-gold/60 text-gold',
-  'border-ember/70 text-ember',
-  'border-ember text-ember',
-] as const
-
-// FEED_KINDS are the event kinds the Monitor shows in its live feed.
-const FEED_KINDS: Record<string, true> = {
-  ladder: true,
-  score: true,
-  decoy_hit: true,
-  tarpit: true,
-  attack: true,
-}
-
-/** The app name the gateway's bundle belongs to, from its file name. */
-function bundleName(path: string): string {
-  const base = path.split('/').pop() ?? path
-  return base.replace(/\.bundle\.json$/i, '')
-}
-
-/** Level → dot colour, shared by group headers and session rows. */
-function levelDot(level: number): string {
-  return level >= 3
-    ? 'bg-ember'
-    : level === 2
-      ? 'bg-ember/70'
-      : level === 1
-        ? 'bg-gold'
-        : 'bg-ash/50'
-}
-
-/** A 0–1 risk as a thin meter. */
-function RiskBar({ value, alert, className }: { value: number; alert: boolean; className?: string }) {
-  const pct = Math.min(Math.max(value, 0), 1) * 100
-  return (
-    <span aria-hidden className={cn('block h-1 shrink-0 overflow-hidden bg-seam/70', className)}>
-      <span
-        className={cn('block h-full', alert ? 'bg-ember' : 'bg-gold')}
-        style={{ width: `${pct}%` }}
-      />
-    </span>
-  )
-}
-
-/** Compact "how long ago" for a session row. */
-function ago(iso: string): string {
-  const ms = Date.now() - new Date(iso).getTime()
-  if (!Number.isFinite(ms)) return '—'
-  const s = Math.max(0, Math.round(ms / 1000))
-  if (s < 60) return `${s}s`
-  const m = Math.round(s / 60)
-  if (m < 60) return `${m}m`
-  const h = Math.round(m / 60)
-  return `${h}h`
-}
-
-// clampLevel folds an out-of-range level into 0..3.
-function clampLevel(level: number): number {
-  if (!Number.isFinite(level)) return 0
-  return Math.min(Math.max(Math.trunc(level), 0), 3)
-}
-
-// fmtSeconds renders milliseconds as "x.x s", or an em dash when unknown.
-function fmtSeconds(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms)) return '—'
-  return `${(ms / 1000).toFixed(1)} s`
-}
-
-// clock is the wall-clock time of an event, HH:MM:SS.
-function clock(ts: string): string {
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return '--:--:--'
-  return d.toLocaleTimeString([], { hour12: false })
-}
-
-// fastestDetection is the smallest known latency across sessions, or null.
-function fastestDetection(sessions: PerimeterSession[]): number | null {
-  let best: number | null = null
-  for (const s of sessions) {
-    if (s.latency_ms === null || !Number.isFinite(s.latency_ms)) continue
-    if (best === null || s.latency_ms < best) best = s.latency_ms
+function describeOutcome(event: CoreEvent, who: string): string {
+  switch (event.kind) {
+    case 'stopped':
+      return `${who} was stopped: it crossed the records budget.`
+    case 'canary_served':
+      return `${who} received a record carrying a mark.`
+    case 'attack':
+      return `${who} sent an attack; the gateway refused it.`
+    case 'allowed':
+      return `${who} was allowed through for seven days.`
+    case 'forgotten':
+      return `${who} was forgotten: its counters and marks state were cleared.`
+    case 'upstream_down':
+      return 'Your app stopped answering the gateway.'
+    case 'upstream_up':
+      return 'Your app is answering the gateway again.'
+    case 'tarpit':
+      return `${who} was slowed down by the tarpit.`
+    case 'decoy_hit':
+      return `${who} asked for a decoy route.`
+    default:
+      return `${who}: ${event.kind}`
   }
-  return best
 }
 
-/** Why a session is flagged, as chips. shield:* is an attack the shield refused. */
-function SignalList({ signals, limit }: { signals: string[] | null; limit?: number }) {
-  // Go marshals an empty string slice as null.
-  const list = signals ?? []
-  if (list.length === 0) return <span className="text-ash-dim">—</span>
-  const shown = limit === undefined ? list : list.slice(0, limit)
-  return (
-    <span className="flex flex-wrap items-center gap-1">
-      {shown.map((sig) => (
-        <span
-          key={sig}
-          className={cn(
-            'rounded-sm border px-1.5 py-px font-mono text-[10px]',
-            sig.startsWith('shield:') ? 'border-ember/60 text-ember' : 'border-seam text-ash',
-          )}
-        >
-          {sig}
-        </span>
-      ))}
-      {limit !== undefined && list.length > limit && (
-        <span className="font-mono text-[10px] text-ash-dim">+{list.length - limit}</span>
-      )}
-    </span>
-  )
-}
-
-/** The gold scope. It sweeps slowly, and turns ember with a single pulse when
-    agents are present. */
-function WatchRing({ alert }: { alert: boolean }) {
-  return (
-    <svg
-      className={cn('size-28 shrink-0', alert && 'watch-ring-alert')}
-      width="112"
-      height="112"
-      viewBox="0 0 96 96"
-      role="img"
-      aria-label={alert ? 'Agents detected' : 'Watching for agents'}
-    >
-      <defs>
-        <radialGradient id="watch-sweep-gradient" cx="48" cy="48" r="42" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="currentColor" stopOpacity="0.12" />
-          <stop offset="100%" stopColor="currentColor" stopOpacity="0.55" />
-        </radialGradient>
-      </defs>
-
-      {/* Rim, range rings */}
-      <circle
-        className={cn('fill-none stroke-[1.5]', alert ? 'stroke-ember' : 'stroke-seam')}
-        cx="48"
-        cy="48"
-        r="44"
-      />
-      {[34, 24, 14].map((r) => (
-        <circle
-          key={r}
-          className={cn('fill-none stroke-1', alert ? 'stroke-ember/35' : 'stroke-seam/70')}
-          cx="48"
-          cy="48"
-          r={r}
-        />
-      ))}
-
-      {/* Crosshair spokes */}
-      <g className={cn(alert ? 'stroke-ember/40' : 'stroke-seam/80')} strokeWidth="0.75">
-        {[0, 45, 90, 135].map((deg) => (
-          <line
-            key={deg}
-            x1="4"
-            y1="48"
-            x2="92"
-            y2="48"
-            transform={`rotate(${deg} 48 48)`}
-          />
-        ))}
-      </g>
-
-      {/* Rim graduations: 60 minor, every fifth longer */}
-      <g className={cn(alert ? 'stroke-ember/70' : 'stroke-gold-deep')} strokeWidth="1">
-        {Array.from({ length: 60 }).map((_, i) => (
-          <line
-            key={i}
-            x1="48"
-            y1="4"
-            x2="48"
-            y2={i % 5 === 0 ? '11' : '8'}
-            transform={`rotate(${i * 6} 48 48)`}
-          />
-        ))}
-      </g>
-
-      {/* Sweep */}
-      <g className={cn('watch-sweep', alert ? 'text-ember' : 'text-gold')}>
-        <path fill="url(#watch-sweep-gradient)" d="M48 48 L48 6 A42 42 0 0 1 78 18 Z" />
-      </g>
-
-      <circle className={cn(alert ? 'fill-ember' : 'fill-gold')} cx="48" cy="48" r="2.5" />
-    </svg>
-  )
-}
-
-// Sparkline draws a session's risk history as a line. Defaults match the table.
-function Sparkline({
-  history,
-  alert,
-  width = 120,
-  height = 24,
-  className,
-}: {
-  history: number[]
-  alert: boolean
-  width?: number
-  height?: number
-  className?: string
-}) {
-  const values = history.length > 0 ? history : [0]
-  const pad = 2
-  const step = values.length > 1 ? (width - pad * 2) / (values.length - 1) : 0
-  const d = values
-    .map((v, i) => {
-      const clamped = Math.min(Math.max(Number.isFinite(v) ? v : 0, 0), 1)
-      const y = height - pad - clamped * (height - pad * 2)
-      return `${i === 0 ? 'M' : 'L'}${(pad + i * step).toFixed(2)},${y.toFixed(2)}`
-    })
-    .join(' ')
-  return (
-    <svg
-      className={cn('inline-block align-middle', className, alert ? 'text-ember' : 'text-gold')}
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      role="img"
-      aria-label={`Risk history, ${values.length} points`}
-    >
-      <path d={d} fill="none" stroke="currentColor" strokeWidth="1.5" />
-    </svg>
-  )
-}
-
-export function Monitor({ onOpenMaze }: { onOpenMaze: () => void }) {
-  const [snapshot, setSnapshot] = useState<PerimeterSnapshot | null>(null)
-  const [offline, setOffline] = useState(false)
-  const [feed, setFeed] = useState<CoreEvent[]>([])
-  const [config, setConfig] = useState<PerimeterConfig | null>(null)
-  const [detail, setDetail] = useState<PerimeterSession | null>(null)
-  const [openLevels, setOpenLevels] = useState<Set<number>>(new Set([0, 1, 2, 3]))
-  const [showAllLevels, setShowAllLevels] = useState<Set<number>>(new Set())
-  const [levelFilter, setLevelFilter] = useState<'all' | number>('all')
-  const [query, setQuery] = useState('')
-  // Sessions whose address is still pinned after a session reset: the row offers a
-  // second click that releases the address instead of quietly snapping back to L3.
-  const [ipPinned, setIpPinned] = useState<Record<string, boolean>>({})
-
-  // The event stream drives the feed and triggers a reconcile, so the table is
-  // never more than a beat behind without polling it every second.
+/**
+ * Live → Perimeter: one app's gateway, in the order a person acts on it — what is
+ * protecting it, what needs them, who it is serving, what happened, and the policy
+ * behind it. Every number is the gateway's; every block says when it is loading,
+ * empty, or failed.
+ */
+export function Monitor() {
   const core = useCore()
-  const reconcile = useRef<() => void>(() => {})
-  const pending = useRef<number | undefined>(undefined)
-  useEvents(core.status, '/api/perimeter/events', (e) => {
-    if (FEED_KINDS[e.kind]) setFeed((prev) => [e, ...prev].slice(0, 20))
-    if (pending.current !== undefined) return
-    pending.current = window.setTimeout(() => {
-      pending.current = undefined
-      reconcile.current()
-    }, 250)
-  })
+  const { selectedId } = useAppSelection()
+  const { apps } = useApps(core.status)
+  const app = apps.find((a) => a.id === selectedId)
+
+  const [overview, setOverview] = useState<PerimeterOverview | null>(null)
+  const [overviewLoading, setOverviewLoading] = useState(false)
+  const [overviewError, setOverviewError] = useState<string | null>(null)
+
+  const [clientsWindow, setClientsWindow] = useState<PerimeterWindow>('15m')
+  const [clients, setClients] = useState<PerimeterClient[]>([])
+  const [clientsLoading, setClientsLoading] = useState(false)
+  const [clientsError, setClientsError] = useState<string | null>(null)
+
+  const [activityWindow, setActivityWindow] = useState<ActivityWindow>('24h')
+  const [activity, setActivity] = useState<PerimeterActivity | null>(null)
+  const [activityLoading, setActivityLoading] = useState(false)
+  const [activityError, setActivityError] = useState<string | null>(null)
+  const [quiet24, setQuiet24] = useState<{ stopped: number; marks: number; attacks: number } | null>(null)
+
+  const [outcomeEvents, setOutcomeEvents] = useState<CoreEvent[]>([])
+  const [toast, setToast] = useState<{ text: string; client?: string } | null>(null)
+  const [drawerClient, setDrawerClient] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const [selfTest, setSelfTest] = useState<PerimeterSelfTest | null>(null)
+  const [selfTestError, setSelfTestError] = useState<string | null>(null)
+  const [selfTestBusy, setSelfTestBusy] = useState(false)
+  const [needsBusy, setNeedsBusy] = useState(false)
+
+  const overviewSeq = useRef(0)
+  const clientsSeq = useRef(0)
+  const activitySeq = useRef(0)
+  const clientsRef = useRef<PerimeterClient[]>([])
+  const setupRef = useRef<HTMLDivElement | null>(null)
+  const refreshTimer = useRef<number | undefined>(undefined)
+  clientsRef.current = clients
+
+  const connected = Boolean(overview?.connected)
+
+  const loadOverview = useCallback(async () => {
+    if (selectedId === null || core.status !== 'online') {
+      setOverview(null)
+      setOverviewLoading(false)
+      return
+    }
+    const mine = ++overviewSeq.current
+    setOverviewLoading(true)
+    try {
+      const next = await api.perimeterOverview(selectedId)
+      if (mine !== overviewSeq.current) return
+      setOverview(next)
+      setOverviewError(null)
+    } catch (e) {
+      if (mine !== overviewSeq.current) return
+      setOverview(null)
+      setOverviewError(problemOf(e))
+    } finally {
+      if (mine === overviewSeq.current) setOverviewLoading(false)
+    }
+  }, [selectedId, core.status])
+
+  const loadClients = useCallback(async () => {
+    if (selectedId === null) return
+    const mine = ++clientsSeq.current
+    setClientsLoading(true)
+    try {
+      const next = await api.perimeterClients(selectedId, clientsWindow)
+      if (mine !== clientsSeq.current) return
+      setClients(next.clients ?? [])
+      setClientsError(null)
+    } catch (e) {
+      if (mine !== clientsSeq.current) return
+      setClients([])
+      setClientsError(problemOf(e))
+    } finally {
+      if (mine === clientsSeq.current) setClientsLoading(false)
+    }
+  }, [selectedId, clientsWindow])
+
+  const loadActivity = useCallback(async () => {
+    if (selectedId === null) return
+    const mine = ++activitySeq.current
+    setActivityLoading(true)
+    try {
+      const next = await api.perimeterActivity(selectedId, activityWindow)
+      if (mine !== activitySeq.current) return
+      setActivity(next)
+      setActivityError(null)
+    } catch (e) {
+      if (mine !== activitySeq.current) return
+      setActivity(null)
+      setActivityError(problemOf(e))
+    } finally {
+      if (mine === activitySeq.current) setActivityLoading(false)
+    }
+  }, [selectedId, activityWindow])
+
+  // A different app is a different gateway: nothing from the last one survives.
+  useEffect(() => {
+    setOverview(null)
+    setOverviewError(null)
+    setClients([])
+    setClientsError(null)
+    setActivity(null)
+    setActivityError(null)
+    setQuiet24(null)
+    setOutcomeEvents([])
+    setToast(null)
+    setDrawerClient(null)
+    setNotice(null)
+    setSelfTest(null)
+    setSelfTestError(null)
+  }, [selectedId])
 
   useEffect(() => {
-    let live = true
-    const tick = () => {
-      if (!live) return
-      api
-        .perimeterSessions()
-        .then((next) => {
-          if (!live) return
-          setSnapshot(next)
-          setOffline(false)
-        })
-        .catch(() => {
-          if (!live) return
-          setOffline(true)
-        })
+    if (selectedId === null || core.status !== 'online') {
+      setOverview(null)
+      return
     }
-    reconcile.current = tick
-    tick()
-    const id = window.setInterval(tick, 5000)
+    void loadOverview()
+    const id = window.setInterval(() => void loadOverview(), 10000)
     return () => {
-      live = false
       window.clearInterval(id)
-      if (pending.current !== undefined) window.clearTimeout(pending.current)
+      overviewSeq.current++
     }
-  }, [])
+  }, [loadOverview, selectedId, core.status])
 
   useEffect(() => {
-    fetch(`${CORE}/api/perimeter/config`)
-      .then((res) => (res.ok ? (res.json() as Promise<PerimeterConfig>) : Promise.reject()))
-      .then(setConfig)
-      .catch(() => setConfig(null))
-  }, [])
-
-  // resetSession clears one session's ladder state optimistically; the next poll
-  // corrects it if Perimeter answers 404 (the session expired) or fails. When the
-  // core answers {ipPinned:true} the address is still pinned, so the row keeps a
-  // "Release address" click that repeats the reset with ?scope=ip.
-  const resetSession = (id: string, scope?: 'ip') => {
-    if (scope !== 'ip') {
-      setSnapshot((prev) =>
-        prev === null
-          ? prev
-          : {
-              ...prev,
-              sessions: prev.sessions.map((s) =>
-                s.id === id ? { ...s, level: 0, risk: 0, reason: '', signals: [], history: [] } : s,
-              ),
-            },
-      )
+    if (selectedId === null || !connected) {
+      setClients([])
+      return
     }
-    void api
-      .resetSession(id, scope)
-      .then((res) => {
-        setIpPinned((prev) => {
-          const next = { ...prev }
-          if (res?.ipPinned) next[id] = true
-          else delete next[id]
-          return next
+    void loadClients()
+    const id = window.setInterval(() => void loadClients(), 5000)
+    return () => {
+      window.clearInterval(id)
+      clientsSeq.current++
+    }
+  }, [loadClients, selectedId, connected])
+
+  useEffect(() => {
+    if (selectedId === null || !connected) {
+      setActivity(null)
+      setQuiet24(null)
+      return
+    }
+    void loadActivity()
+    const id = window.setInterval(() => void loadActivity(), 15000)
+    return () => {
+      window.clearInterval(id)
+      activitySeq.current++
+    }
+  }, [loadActivity, selectedId, connected])
+
+  // The quiet sentence is about 24 h. When the chart is already on 24 h its buckets
+  // are that answer; otherwise ask for one more window rather than guess.
+  useEffect(() => {
+    if (!connected || selectedId === null) {
+      setQuiet24(null)
+      return
+    }
+    if (activityWindow === '24h') {
+      if (activity?.window !== '24h') return
+      const buckets = activity.buckets ?? []
+      setQuiet24({
+        stopped: buckets.reduce((n, b) => n + (b.stopped ?? 0), 0),
+        marks: buckets.reduce((n, b) => n + (b.marks ?? 0), 0),
+        attacks: buckets.reduce((n, b) => n + (b.attacks ?? 0), 0),
+      })
+      return
+    }
+    let alive = true
+    api
+      .perimeterActivity(selectedId, '24h')
+      .then((next) => {
+        if (!alive) return
+        const buckets = next.buckets ?? []
+        setQuiet24({
+          stopped: buckets.reduce((n, b) => n + (b.stopped ?? 0), 0),
+          marks: buckets.reduce((n, b) => n + (b.marks ?? 0), 0),
+          attacks: buckets.reduce((n, b) => n + (b.attacks ?? 0), 0),
         })
       })
       .catch(() => {
-        // The session is gone, or the core is unreachable; the poll resyncs.
-        setIpPinned((prev) => {
-          const next = { ...prev }
-          delete next[id]
-          return next
-        })
+        if (alive) setQuiet24(null)
       })
-  }
+    return () => {
+      alive = false
+    }
+  }, [activity, activityWindow, connected, selectedId])
 
-  async function toggleLadder(key: keyof PerimeterLadder) {
-    if (!config) return
-    const previous = config
-    const ladder = { ...config.ladder, [key]: !config.ladder[key] }
-    setConfig({ ...config, ladder })
+  const connectedRef = useRef(false)
+  connectedRef.current = connected
+
+  const refreshAfterOutcome = useCallback(() => {
+    if (refreshTimer.current) window.clearTimeout(refreshTimer.current)
+    refreshTimer.current = window.setTimeout(() => {
+      void loadOverview()
+      void loadClients()
+      void loadActivity()
+    }, 500)
+  }, [loadOverview, loadClients, loadActivity])
+
+  useEffect(
+    () => () => {
+      if (refreshTimer.current) window.clearTimeout(refreshTimer.current)
+    },
+    [],
+  )
+
+  useEvents(
+    connected ? core.status : 'connecting',
+    connected && selectedId !== null ? `/api/perimeter/stream?app=${selectedId}` : '/api/perimeter/stream',
+    (event) => {
+      if (!connectedRef.current || selectedId === null || !OUTCOME_KINDS[event.kind]) return
+      setOutcomeEvents((prev) => [event, ...prev].slice(0, 50))
+      const hit = event.client ? clientsRef.current.find((c) => c.id === event.client) : null
+      const who = hit?.uaLabel || (event.client ? shortId(event.client) : 'A client')
+      setToast({ text: describeOutcome(event, who), client: event.client })
+      refreshAfterOutcome()
+    },
+  )
+
+  const runSelfTest = useCallback(async () => {
+    if (selectedId === null || selfTestBusy) return
+    setSelfTestBusy(true)
+    setSelfTestError(null)
     try {
-      const res = await fetch(`${CORE}/api/perimeter/config`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ladder }),
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    } catch {
-      setConfig(previous)
+      const res = await api.perimeterSelftest(selectedId)
+      setSelfTest(res)
+      void loadOverview()
+    } catch (e) {
+      setSelfTest(null)
+      setSelfTestError(problemOf(e))
+    } finally {
+      setSelfTestBusy(false)
+    }
+  }, [selectedId, selfTestBusy, loadOverview])
+
+  const allowToolingClient = useCallback(
+    async (clientId: string, label: string) => {
+      if (selectedId === null) return
+      if (!clientId.trim()) {
+        setNotice('The core did not name a client to allow. Open Clients and pick the one to allow.')
+        return
+      }
+      const who = label || clientId
+      if (
+        !window.confirm(
+          `Allow ${who} for 7 days? It will skip Perimeter's records budgets until then.`,
+        )
+      ) {
+        return
+      }
+      setNeedsBusy(true)
+      setNotice(null)
+      try {
+        await api.perimeterAllow(selectedId, clientId, 168)
+        setNotice(`Allowed ${who} for 7 days.`)
+        void loadOverview()
+        void loadClients()
+      } catch (e) {
+        setNotice(problemOf(e))
+      } finally {
+        setNeedsBusy(false)
+      }
+    },
+    [selectedId, loadOverview, loadClients],
+  )
+
+  function runNeeds(item: PerimeterNeedsYou) {
+    switch (item.action.trim().toLowerCase()) {
+      case 'selftest':
+        void runSelfTest()
+        return
+      case 'resign':
+        navigateTo('live', 'maze')
+        return
+      case 'allow':
+        void allowToolingClient(item.clientId ?? '', item.label ?? '')
+        return
+      case 'retry':
+      case 'check':
+        setNotice(null)
+        void loadOverview()
+        return
+      default:
+        setupRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }
   }
 
-  const sessions = snapshot?.sessions ?? []
-  const absorbed = snapshot?.absorbed ?? 0
-  const blocked = snapshot?.blocked ?? 0
-  const agents = sessions.filter((s) => s.level >= 2).length
-  const fastest = fastestDetection(sessions)
-
-  const grouped = useMemo(
-    () =>
-      [3, 2, 1, 0]
-        .map((level) => {
-          const list = sessions
-            .filter((s) => clampLevel(s.level) === level)
-            .sort((a, b) => b.risk - a.risk || b.requests - a.requests)
-          return {
-            level,
-            label: LEVEL_LABELS[level],
-            sessions: list,
-            requests: list.reduce((n, s) => n + s.requests, 0),
-          }
-        })
-        .filter((g) => g.sessions.length > 0),
-    [snapshot],
-  )
-  const levelCounts = [3, 2, 1, 0].map(
-    (level) => sessions.filter((s) => clampLevel(s.level) === level).length,
-  )
-  const filtering = levelFilter !== 'all' || query.trim() !== ''
-  const visibleGroups = grouped
-    .map((g) => {
-      const q = query.trim().toLowerCase()
-      return {
-        ...g,
-        sessions: g.sessions.filter((s) => {
-          if (levelFilter !== 'all' && g.level !== levelFilter) return false
-          if (!q) return true
-          return (
-            s.id.toLowerCase().includes(q) ||
-            s.reason.toLowerCase().includes(q) ||
-            s.ua.toLowerCase().includes(q)
-          )
-        }),
-      }
-    })
-    .filter((g) => g.sessions.length > 0)
-  const matched = visibleGroups.reduce((n, g) => n + g.sessions.length, 0)
-
-  function toggleLevel(level: number) {
-    setOpenLevels((prev) => {
-      const next = new Set(prev)
-      if (next.has(level)) next.delete(level)
-      else next.add(level)
-      return next
-    })
+  function afterChange(message: string) {
+    setToast(null)
+    setNotice(message)
+    void loadOverview()
+    void loadClients()
+    void loadActivity()
   }
 
-  const stats: { label: string; value: string }[] = [
-    { label: 'Sessions', value: String(sessions.length) },
-    { label: 'Agents caught', value: String(agents) },
-    { label: 'Requests absorbed', value: String(absorbed) },
-    { label: 'Attacks blocked', value: String(blocked) },
-    { label: 'Fastest detection', value: fastest === null ? '—' : `${(fastest / 1000).toFixed(1)} s` },
-  ]
+  const publicUrl = overview?.status?.publicUrl || overview?.target?.publicUrl || ''
+  const appName = app?.name || overview?.status?.app || 'this app'
+  const noServer = overview !== null && !overview.hasServer
 
   return (
-    <section className="space-y-6" aria-label="Perimeter">
-      <div className="flex flex-wrap items-center gap-6">
-        <WatchRing alert={agents > 0} />
-        <dl className="grid min-w-0 flex-1 grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-3 lg:grid-cols-5">
-          {stats.map((stat) => (
-            <div key={stat.label} className="min-w-0">
-              <dt className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">{stat.label}</dt>
-              <dd className="mt-1.5 font-mono text-[30px] font-medium leading-none tabular-nums text-ivory">
-                {stat.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+    <section className="space-y-5" aria-label="Perimeter">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <p className="max-w-[68ch] text-[13px] leading-[1.55] text-ash">
+          If your app has a server, Perimeter sits in front of it: it stops whoever takes your data
+          in bulk, marks what they took, and tells you.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={!publicUrl}
+            title={publicUrl || 'Set the public URL in the setup card'}
+            onClick={() => publicUrl && openExternal(publicUrl)}
+          >
+            Open protected app
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            loading={selfTestBusy}
+            disabled={!connected || selfTestBusy}
+            onClick={() => void runSelfTest()}
+          >
+            Run self-test
+          </Button>
+        </div>
       </div>
 
-      {config && (
-        <p className="text-[11px] text-ash-dim">
-          Suspicious ≥ {config.thresholds[0].toFixed(2)} · Agent ≥ {config.thresholds[1].toFixed(2)} ·
-          Tarpit ≥ {config.thresholds[2].toFixed(2)}
-        </p>
-      )}
-
-      {offline && (
-        <p
-          role="status"
-          className="rounded-md bg-basalt px-4 py-2 font-mono text-[12px] text-ash"
-        >
-          Perimeter offline — start it with make dev
-        </p>
-      )}
-
-      {config && (
-        <section className="border bg-transparent p-6">
-          <div className="flex items-baseline justify-between">
-            <h2 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Response ladder</h2>
-            <span className="text-[11px] text-ash-dim">applies live</span>
-          </div>
-          <div className="mt-3 grid gap-3 sm:grid-cols-3">
-            {(
-              [
-                ['decoy_links', 'Decoy links', 'Offer fake routes to flagged sessions'],
-                ['maze', 'Serve decoys', 'Serve the approved bundle to flagged sessions'],
-                ['tarpit', 'Tarpit', 'Slow the session down'],
-              ] as [keyof PerimeterLadder, string, string][]
-            ).map(([key, label, hint]) => {
-              const on = config.ladder[key]
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="switch"
-                  aria-checked={on}
-                  onClick={() => void toggleLadder(key)}
-                  className="flex items-center justify-between gap-3 rounded-md border border-seam/60 px-3 py-2 text-left transition-colors hover:border-seam"
-                >
-                  <span className="min-w-0">
-                    <span className="block text-[13px] text-ivory">{label}</span>
-                    <span className="block text-[11px] leading-snug text-ash-dim">{hint}</span>
-                  </span>
-                  <span
-                    aria-hidden
-                    className={cn(
-                      'relative h-4 w-7 shrink-0 rounded-full transition-colors',
-                      on ? 'bg-gold' : 'bg-ash/50 ring-1 ring-ash/40',
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'absolute top-0.5 size-3 rounded-full bg-void transition-transform',
-                        on ? 'left-3.5' : 'left-0.5',
-                      )}
-                    />
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 text-[11px]">
-            <span className="text-ash-dim">
-              {config.maze_bundle ? (
-                <>
-                  Serving <span className="text-ivory">{bundleName(config.maze_bundle)}</span> · signed
-                </>
-              ) : (
-                <>Serving the built-in stub bundle — approve one in Maze</>
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={onOpenMaze}
-              className="btn-fill border border-gold/60 px-3 py-1.5 text-[11px] font-medium text-gold [--btn-fill:var(--color-gold)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-            >
-              Open Maze
-            </button>
-          </div>
-        </section>
-      )}
-
-      {sessions.length === 0 && !offline ? (
-        <Card className="py-12 text-center">
-          <p className="text-[13px] text-ash">No sessions yet.</p>
-          <p className="mt-1 text-[12px] text-ash-dim">
-            Start Perimeter with <code className="font-mono text-ivory">make dev</code> and traffic
-            will appear here.
-          </p>
+      {core.status !== 'online' ? (
+        <Card className="py-10 text-center">
+          <CardTitle className="text-base">The Vantage core is not running</CardTitle>
+          <CardBody className="mx-auto mt-2 max-w-[52ch] text-[13px]">
+            Perimeter is read through the local core on :7710. Start Sentinel and this screen fills
+            in from the gateway.
+          </CardBody>
+        </Card>
+      ) : selectedId === null ? (
+        <Card className="py-10 text-center">
+          <CardTitle className="text-base">
+            {apps.length === 0 ? 'No app to protect yet' : 'No app selected'}
+          </CardTitle>
+          <CardBody className="mx-auto mt-2 max-w-[56ch] text-[13px]">
+            {apps.length === 0
+              ? 'Add the app whose server you want a gateway in front of. Perimeter reads it from the core.'
+              : 'Pick an app in the bar above; Perimeter follows the app the whole shell has selected.'}
+          </CardBody>
+          {apps.length === 0 && (
+            <Button variant="secondary" size="sm" className="mt-4" onClick={() => navigateTo('apps')}>
+              Open Apps
+            </Button>
+          )}
+        </Card>
+      ) : overviewError ? (
+        <Card className="py-8">
+          <CardTitle className="text-base">Perimeter is not available from this core</CardTitle>
+          <CardBody className="mt-2">
+            <p role="alert" className="text-[13px] text-ember">
+              {overviewError}
+            </p>
+            <Button variant="secondary" size="sm" className="mt-3" onClick={() => void loadOverview()}>
+              Try again
+            </Button>
+          </CardBody>
         </Card>
       ) : (
-        <section className="border bg-transparent" aria-label="Live sessions">
-          <div className="flex flex-wrap items-center justify-between gap-3 p-6">
-            <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
-              <h2 className="text-[13px] font-semibold text-ivory">Sessions</h2>
-              <p className="text-[12px] text-ash">
-                {sessions.length} live · {agents} flagged
-              </p>
-              <ul className="flex flex-wrap gap-3" aria-label="Sessions by level">
-                {[3, 2, 1, 0]
-                  .filter((level) => levelCounts[3 - level] > 0)
-                  .map((level) => (
-                    <li key={level} className="flex items-baseline gap-1">
-                      <span
-                        className={cn(
-                          'font-mono text-[12px]',
-                          level >= 2 ? 'text-ember' : level === 1 ? 'text-gold' : 'text-ash',
-                        )}
-                      >
-                        {levelCounts[3 - level]}
-                      </span>
-                      <span className="text-[11px] text-ash-dim">{LEVEL_LABELS[level]}</span>
-                    </li>
-                  ))}
-              </ul>
-            </div>
-            <div className="flex items-center gap-3">
-              {filtering && (
-                <span role="status" className="text-[11px] text-ash-dim">
-                  Showing {matched} of {sessions.length}
-                </span>
-              )}
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter sessions"
-                aria-label="Filter sessions"
-                className="h-9 w-56 border border-ash/40 bg-void px-3 text-[12px] text-ivory placeholder:text-ash"
-              />
-            </div>
-          </div>
+        <>
+          <ProtectionStrip overview={overview} loading={overviewLoading} />
 
-          <div className="flex flex-wrap gap-1.5 px-6 pb-4" role="group" aria-label="Filter by level">
-            {(['all', 3, 2, 1, 0] as const).map((level) => {
-              const count = level === 'all' ? sessions.length : levelCounts[3 - level]
-              if (level !== 'all' && count === 0) return null
-              const active = levelFilter === level
-              return (
-                <button
-                  key={String(level)}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setLevelFilter(level)}
-                  className={cn(
-                    'btn-fill border px-3 py-1 text-[10px] uppercase tracking-wide',
-                    '[--btn-fill:color-mix(in_oklab,var(--color-gold)_12%,transparent)]',
-                    '[--btn-hover-color:var(--color-gold-bright)]',
-                    active ? 'border-gold/60 text-ivory' : 'border-seam text-ash',
-                  )}
-                >
-                  {level === 'all' ? 'All' : LEVEL_LABELS[level]}
-                  <span className="ml-1.5 font-mono text-[10px] text-ash-dim">{count}</span>
-                </button>
-              )
-            })}
-          </div>
-
-          {visibleGroups.length === 0 ? (
-            <div className="border-t px-6 py-10 text-center">
-              <p className="text-[13px] text-ash">No sessions match this filter.</p>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="mt-3"
-                onClick={() => {
-                  setLevelFilter('all')
-                  setQuery('')
-                }}
-              >
-                Clear filters
-              </Button>
-            </div>
-          ) : (
-            visibleGroups.map((g) => {
-              const open = openLevels.has(g.level) || filtering
-              const rows = filtering || showAllLevels.has(g.level) ? g.sessions : g.sessions.slice(0, 10)
-              return (
-                <div key={g.level} className="border-t">
-                  <h3 className="m-0">
-                    <button
-                      type="button"
-                      aria-expanded={open}
-                      aria-controls={`lvl-rows-${g.level}`}
-                      onClick={() => toggleLevel(g.level)}
-                      className="flex w-full items-center gap-3 px-6 py-3 text-left transition-colors hover:bg-raised/40"
-                    >
-                      <ChevronDown
-                        aria-hidden
-                        strokeWidth={1.5}
-                        className={cn(
-                          'size-4 shrink-0 text-ash transition-transform',
-                          open && 'rotate-180',
-                        )}
-                      />
-                      <span
-                        aria-hidden
-                        className={cn('size-2 shrink-0 rounded-full', levelDot(g.level))}
-                      />
-                      <span className="text-[13px] text-ivory">{g.label}</span>
-                      <span className="text-[11px] text-ash-dim">
-                        {g.sessions.length} {g.sessions.length === 1 ? 'session' : 'sessions'} ·{' '}
-                        {g.requests} requests
-                      </span>
-                    </button>
-                  </h3>
-
-                  <div
-                    id={`lvl-rows-${g.level}`}
-                    inert={!open}
-                    className={cn(
-                      'grid overflow-hidden transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
-                      open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-                    )}
-                  >
-                    <div className="min-h-0">
-                      <ul>
-                        {rows.map((s) => (
-                          <li key={s.id} className="border-t border-seam/40">
-                            <div className="flex items-center">
-                              <button
-                                type="button"
-                                onClick={() => setDetail(s)}
-                                className="flex min-w-0 flex-1 items-center gap-3 px-6 py-2 text-left transition-colors hover:bg-raised/40"
-                              >
-                                <span
-                                  aria-hidden
-                                  className={cn(
-                                    'size-1.5 shrink-0 rounded-full',
-                                    levelDot(clampLevel(s.level)),
-                                  )}
-                                />
-                                <span
-                                  className="w-20 shrink-0 truncate font-mono text-[12px] text-ash"
-                                  title={s.id}
-                                >
-                                  …{s.id.slice(-6)}
-                                </span>
-                                <RiskBar value={s.risk} alert={s.level >= 2} className="w-16" />
-                                <span
-                                  className={cn(
-                                    'w-9 shrink-0 text-right font-mono text-[12px] tabular-nums',
-                                    s.level >= 2
-                                      ? 'text-ember'
-                                      : s.level === 1
-                                        ? 'text-gold'
-                                        : 'text-ivory',
-                                  )}
-                                >
-                                  {s.risk.toFixed(2)}
-                                </span>
-                                <span className="hidden w-12 shrink-0 text-right font-mono text-[11px] tabular-nums text-ash sm:block">
-                                  {s.requests}
-                                </span>
-                                <span className="w-14 shrink-0 text-right font-mono text-[11px] text-ash-dim">
-                                  {ago(s.last_seen)}
-                                </span>
-                                {(s.signals ?? []).length > 0 && (
-                                  <span className="hidden shrink-0 sm:block">
-                                    <SignalList signals={s.signals} limit={2} />
-                                  </span>
-                                )}
-                                <span
-                                  className="min-w-0 flex-1 truncate text-[12px] text-ash"
-                                  title={s.reason || undefined}
-                                >
-                                  {s.reason || '—'}
-                                </span>
-                                <span className="sr-only">Open session {s.id}</span>
-                              </button>
-                              <div className="flex shrink-0 items-center gap-2 pr-6">
-                                <button
-                                  type="button"
-                                  onClick={() => resetSession(s.id)}
-                                  className="rounded border border-seam px-2 py-1 text-[10px] uppercase tracking-wide text-ash transition-colors hover:border-gold/60 hover:text-gold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                                >
-                                  Reset<span className="sr-only"> session {s.id}</span>
-                                </button>
-                                {ipPinned[s.id] && (
-                                  <button
-                                    type="button"
-                                    onClick={() => resetSession(s.id, 'ip')}
-                                    title="Also clear this address's record budget and cookie-less counters"
-                                    className="rounded border border-gold/60 px-2 py-1 text-[10px] uppercase tracking-wide text-gold transition-colors hover:border-gold hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                                  >
-                                    Release address
-                                    <span className="sr-only"> for session {s.id}, still pinned</span>
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                      {!filtering && g.sessions.length > 10 && (
-                        <div className="border-t border-seam/40 px-6 py-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setShowAllLevels((prev) => {
-                                const next = new Set(prev)
-                                if (next.has(g.level)) next.delete(g.level)
-                                else next.add(g.level)
-                                return next
-                              })
-                            }
-                            className="rounded text-[11px] text-gold transition-colors hover:text-gold-bright focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                          >
-                            {showAllLevels.has(g.level)
-                              ? 'Show fewer'
-                              : `Show all ${g.sessions.length}`}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )
-            })
+          {overview && (
+            <NeedsYou
+              items={overview.hasServer ? overview.needsYou ?? [] : []}
+              busy={needsBusy || selfTestBusy}
+              onAction={runNeeds}
+            />
           )}
-        </section>
+
+          {selfTestError && (
+            <p role="alert" className="rounded-md border border-ember/40 bg-basalt px-4 py-3 text-[13px] text-ember">
+              {selfTestError}
+            </p>
+          )}
+          {selfTest && <SelfTestResult result={selfTest} />}
+
+          {notice && (
+            <p role="status" className="rounded-md border border-seam/60 bg-basalt px-4 py-2 text-[12px] text-ash">
+              {notice}
+            </p>
+          )}
+
+          {noServer && (
+            <Card className="py-8">
+              <CardTitle className="text-base">No traffic to protect</CardTitle>
+              <CardBody className="mt-2 max-w-[62ch]">
+                <p className="text-[13px] leading-[1.55]">
+                  This app has no server URL — protect its files with Fortify.
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="mt-3"
+                  onClick={() => navigateTo('fortify', 'dragnet')}
+                >
+                  Open Fortify
+                </Button>
+              </CardBody>
+            </Card>
+          )}
+
+          {overview && overview.hasServer && !connected && (
+            overview.target?.kind === 'local' ? (
+              <Card className="py-6">
+                <CardTitle className="text-base">The local gateway is not answering</CardTitle>
+                <CardBody className="mt-2 max-w-[64ch]">
+                  <p className="text-[13px] leading-[1.55]">
+                    Perimeter runs next to your app. Start it on{' '}
+                    <span className="font-mono text-ivory">{overview.target.adminUrl || 'the local admin port'}</span>{' '}
+                    and this screen fills in.
+                  </p>
+                  {overview.target.lastError && (
+                    <p role="alert" className="mt-2 text-[12px] text-ember">
+                      {overview.target.lastError}
+                    </p>
+                  )}
+                  <Button variant="secondary" size="sm" className="mt-3" onClick={() => void loadOverview()}>
+                    Retry
+                  </Button>
+                </CardBody>
+              </Card>
+            ) : (
+              <div ref={setupRef}>
+                <PerimeterSetup
+                  key={selectedId ?? 'none'}
+                  appId={selectedId ?? 0}
+                  appName={appName}
+                  appUrl={app?.url}
+                  overview={overview}
+                  onChanged={() => void loadOverview()}
+                  onSelfTest={() => void runSelfTest()}
+                  selfTestBusy={selfTestBusy}
+                  selfTestDone={selfTest !== null}
+                />
+              </div>
+            )
+          )}
+
+          {connected && (
+            <>
+              <ClientsPanel
+                clients={clients}
+                window={clientsWindow}
+                onWindowChange={setClientsWindow}
+                loading={clientsLoading}
+                error={clientsError}
+                onRetry={() => void loadClients()}
+                onOpen={setDrawerClient}
+                selectedId={drawerClient}
+              />
+
+              <Outcomes
+                activity={activity}
+                window={activityWindow}
+                onWindowChange={setActivityWindow}
+                loading={activityLoading}
+                error={activityError}
+                onRetry={() => void loadActivity()}
+                events={outcomeEvents}
+                clients={clients}
+                quiet24={quiet24}
+                onOpenClient={setDrawerClient}
+              />
+
+              {selectedId !== null && <PolicyPanel key={selectedId} appId={selectedId} />}
+            </>
+          )}
+        </>
       )}
 
-      <section aria-labelledby="feed-title" className="border bg-transparent p-6">
-        <h2 id="feed-title" className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
-          Live feed
-        </h2>
-        <ul className="mt-2">
-          {feed.map((e, i) => (
-            <li
-              key={`${e.ts}-${e.session}-${e.kind}-${i}`}
-              className="grid grid-cols-[72px_150px_90px_minmax(0,1fr)] items-baseline gap-3 py-1.5 text-[12px]"
-            >
-              <time className="font-mono tabular-nums text-ash-dim" dateTime={e.ts}>
-                {clock(e.ts)}
-              </time>
-              <span className="truncate font-mono text-gold">{e.session}</span>
-              <span
-                className={cn(
-                  'text-[10px] uppercase tracking-wide',
-                  e.kind === 'attack' ? 'text-ember' : 'text-ash',
-                )}
-              >
-                {e.kind}
-              </span>
-              <span className="truncate text-ash">
-                {e.reason || '—'}
-                {e.kind === 'attack' && e.path && (
-                  <span className="ml-1 font-mono text-ash-dim">{e.path}</span>
-                )}
-              </span>
-            </li>
-          ))}
-          {feed.length === 0 && (
-            <li className="py-2 text-[13px] text-ash-dim">Waiting for Perimeter events…</li>
-          )}
-        </ul>
-      </section>
+      <ClientDrawer
+        appId={selectedId ?? 0}
+        clientId={drawerClient}
+        onClose={() => setDrawerClient(null)}
+        onChanged={afterChange}
+      />
 
-      <Dialog open={detail !== null} onOpenChange={(open) => !open && setDetail(null)}>
-        <DialogContent>
-          <div className="pr-8">
-            <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Session</div>
-            <DialogTitle className="mt-1 break-all font-mono text-[14px]">
-              {detail?.id ?? '—'}
-            </DialogTitle>
-            <DialogDescription>
-              A live Perimeter session. Every number comes from the gateway; nothing is inferred
-              here.
-            </DialogDescription>
-          </div>
-
-          {detail && (
-            <div className="mt-6 space-y-6">
-              <div>
-                <div className="flex items-end justify-between gap-4">
-                  <div>
-                    <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Risk</div>
-                    <div
-                      className={cn(
-                        'mt-1 font-mono text-[40px] leading-none tabular-nums',
-                        detail.level >= 2
-                          ? 'text-ember'
-                          : detail.level === 1
-                            ? 'text-gold'
-                            : 'text-ivory',
-                      )}
-                    >
-                      {detail.risk.toFixed(2)}
-                    </div>
-                  </div>
-                  <Badge className={LEVEL_TONES[clampLevel(detail.level)]}>
-                    {LEVEL_LABELS[clampLevel(detail.level)]}
-                  </Badge>
-                </div>
-                <RiskBar value={detail.risk} alert={detail.level >= 2} className="mt-3 w-full" />
-              </div>
-
-              <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                {[
-                  ['Requests', String(detail.requests)],
-                  ['Detected in', fmtSeconds(detail.latency_ms)],
-                  ['First seen', clock(detail.first_seen)],
-                  ['Last seen', clock(detail.last_seen)],
-                ].map(([label, value]) => (
-                  <div key={label} className="min-w-0">
-                    <dt className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                      {label}
-                    </dt>
-                    <dd className="mt-1 font-mono text-[13px] tabular-nums text-ivory">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                  Risk history
-                </div>
-                {detail.history.length > 1 ? (
-                  <div className="mt-2">
-                    <Sparkline
-                      history={detail.history}
-                      alert={detail.level >= 2}
-                      width={440}
-                      height={44}
-                      className="w-full"
-                    />
-                  </div>
-                ) : (
-                  <p className="mt-2 text-[12px] text-ash-dim">
-                    Not enough requests yet for a history.
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">Signals</div>
-                <div className="mt-1.5">
-                  <SignalList signals={detail.signals} />
-                </div>
-              </div>
-
-              <div className="border-l-2 border-amber pl-4">
-                <div className="text-[10px] uppercase tracking-[0.08em] text-amber">
-                  Why it was flagged
-                </div>
-                <p className="mt-1 text-[13px] leading-[1.55] text-ivory">
-                  {detail.reason || '—'}
-                </p>
-              </div>
-
-              <div>
-                <div className="text-[10px] uppercase tracking-[0.08em] text-ash-dim">
-                  User agent
-                </div>
-                <p className="mt-1 break-all font-mono text-[12px] leading-relaxed text-ash">
-                  {detail.ua || '—'}
-                </p>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      {toast && (
+        <OutcomeToast
+          text={toast.text}
+          onOpen={() => {
+            if (toast.client) setDrawerClient(toast.client)
+            setToast(null)
+          }}
+          onDismiss={() => setToast(null)}
+        />
+      )}
     </section>
   )
 }

@@ -208,6 +208,34 @@ func (r *Reputation) Allow(ipHash string, until time.Time) {
 	}
 }
 
+// Forget erases what the memory holds about an address and, when ids are given,
+// those sessions. It is what POST /forget calls: a false positive must stop
+// costing the client its level as soon as the operator says so.
+func (r *Reputation) Forget(ipHash string, sessions ...string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range sessions {
+		delete(r.byID, id)
+	}
+	if ipHash != "" {
+		delete(r.byAddr, ipHash)
+		delete(r.allowed, ipHash)
+		for k, e := range r.byClient {
+			if e.IPHash == ipHash {
+				delete(r.byClient, k)
+			}
+		}
+		for k, e := range r.byID {
+			if e.IPHash == ipHash {
+				delete(r.byID, k)
+			}
+		}
+	}
+}
+
 // Entries reports the memory, decayed and unexpired, newest first: what the
 // admin route shows and what an operator reviews before allowing an address.
 func (r *Reputation) Entries(now time.Time) []ReputationEntry {

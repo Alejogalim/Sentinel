@@ -159,3 +159,41 @@ func TestBuildWithoutACanarySaysSo(t *testing.T) {
 		t.Fatal("no warning on a pack that cannot attribute anything")
 	}
 }
+
+// TestBuildReadsASecondLedger: a copy served by a remote gateway must name the
+// session in that gateway's synced ledger, not just the local one.
+func TestBuildReadsASecondLedger(t *testing.T) {
+	opts := fixtureOptions(t)
+	remote := filepath.Join(t.TempDir(), "remote-ledger.jsonl")
+	lines := []string{
+		`{"ts":"2026-12-08T11:00:00Z","session":"s_remote000001","type":"mark","mark":"REMOTE23","canary":"resolveTenantLedgerAliasV7","ip":"198.51.100.9","ua":"copybot/1.0","path":"/api/materials"}`,
+	}
+	if err := os.WriteFile(remote, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts.LedgerPaths = []string{remote}
+
+	pack, err := BuildText(opts, []byte(`{"name":"resolveTenantLedgerAliasV7-REMOTE23","price":9}`))
+	if err != nil {
+		t.Fatalf("BuildText: %v", err)
+	}
+	m := pack.Manifest
+	var found *SessionEvidence
+	for i := range m.Sessions {
+		if m.Sessions[i].Session == "s_remote000001" {
+			found = &m.Sessions[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("sessions = %+v, want the remote ledger's session", m.Sessions)
+	}
+	if found.IP != "198.51.100.9" || len(found.Ledger) != 1 {
+		t.Fatalf("session = %+v, want the address and line from the remote ledger", *found)
+	}
+	if m.Chain.Lines != 3 || !m.Chain.OK {
+		t.Fatalf("chain = %+v, want both ledgers read and verifying", m.Chain)
+	}
+	if !strings.Contains(m.Summary, "198.51.100.9") {
+		t.Fatalf("summary does not name the remote address:\n%s", m.Summary)
+	}
+}

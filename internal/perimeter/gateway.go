@@ -48,6 +48,8 @@ const (
 	recordKeep = 24 * time.Hour
 	// maxIPWindows bounds the per-IP tracking table.
 	maxIPWindows = 8192
+	// maxClients bounds the grouped client table; idle rows are pruned first.
+	maxClients = 20000
 	// maxRecordsPerIP bounds one address's record set; the oldest hashes are evicted.
 	maxRecordsPerIP = 20000
 	// maxRecordsPerSession bounds one session's record set.
@@ -132,6 +134,7 @@ type infoKey struct{}
 type reqInfo struct {
 	level      int    // the session's level when the request was scored
 	id         string // session ID
+	client     string // grouped client id (ip hash + UA)
 	ip         string // client address
 	ipHash     string // keyed hash of ip; what the ledger keeps
 	ua         string // the User-Agent as sent (empty means none)
@@ -139,6 +142,9 @@ type reqInfo struct {
 	asset      bool   // static asset by extension
 	cookieless bool   // the request carried no valid session cookie
 	verified   bool   // the request carried a valid verified-client token
+	allowed    bool   // the operator cleared this client: no budget or level applies
+	api        bool   // the request matched an api-policy route
+	selftest   bool   // the request carried a valid self-test nonce
 }
 
 // session is one tracked client session.
@@ -160,6 +166,27 @@ type session struct {
 
 	win      Window
 	detected bool
+
+	// client is the grouped identity this session belongs to (ip hash + UA);
+	// policy is the route policy its latest request matched. selftest marks a
+	// request that carried a valid self-test nonce: it is scored normally, so
+	// the test proves the ladder, but it never becomes reputation, never alerts
+	// and never persists as a copier. stopTold publishes the budget crossing once.
+	client   string
+	policy   string
+	selftest bool
+	stopTold bool
+
+	// recordsBase is the record count a restart restored; the live set is added
+	// to it, so a copier that resumes after a deploy is not handed a fresh budget.
+	recordsBase int
+
+	// state throttles the durable copy of the gateway's own state, like
+	// persistedAt throttles attribution.
+	stateAt      time.Time
+	stateRecords int
+	stateLevel   int
+	stateHard    bool
 
 	pages      int                 // page/API requests over the session's lifetime
 	records    map[uint64]struct{} // distinct data records received (canonical JSON hashes)
@@ -211,6 +238,11 @@ type observation struct {
 	increased bool
 	firstSeen time.Time
 
+	// stopped is the first request that took this session past a records budget;
+	// the caller publishes it once, outside the lock.
+	stopped    bool
+	stopReason string
+
 	// attribution is the durable snapshot this request should record, when one
 	// is due. The gateway cannot write it itself: observe holds g.mu, and a
 	// disk write under that lock would serialize every request behind a fsync.
@@ -221,29 +253,50 @@ type observation struct {
 // requestFacts is what one proxied request adds to its session's scoring.
 type requestFacts struct {
 	ip         string
+	ipHash     string
+	client     string
 	req        Request
 	headless   float64 // header automation hints
 	ua         string
 	cookieless int  // cookie-less page/API requests from this address in the last 10 minutes
 	ipPinned   bool // this address is over its rolling 24-hour record budget
+	allowed    bool // the operator cleared this client: no budget or level applies
+	api        bool // the request matched an api-policy route
+	selftest   bool // the request carried a valid self-test nonce
 }
 
 // ipWindow is one address's recent history: the cookie-less request times of the last ten
 // minutes, its distinct data records over the rolling day, and when it was last seen.
 type ipWindow struct {
-	times     []time.Time          // every cookie-less page/API request
-	dataTimes []time.Time          // the subset that got JSON (a data response)
-	records   map[uint64]time.Time // record hash → when this address first received it
-	pinUntil  time.Time            // data responses are withheld from this address until then
-	pinTold   bool                 // the current pin's ladder event has been published
-	lastPrune time.Time            // when records were last aged out
-	last      time.Time            // newest request, for pruning
+	times     []time.Time // every cookie-less page/API request
+	dataTimes []time.Time // the subset that got JSON (a data response)
+	// cookielessStop records that this window's cookie-less data cap has already
+	// stopped a client, so repeated refusals do not flood the feed or the webhook.
+	cookielessStop bool
+	records        map[uint64]time.Time // record hash → when this address first received it
+	pinUntil       time.Time            // data responses are withheld from this address until then
+	pinTold        bool                 // the current pin's ladder event has been published
+	pinStopped     bool                 // the current pin's stopped event has been published
+	lastPrune      time.Time            // when records were last aged out
+	last           time.Time            // newest request, for pruning
+
+	// recordsBase and recordsSince are the count a restart restored and when that
+	// window began; the live record set adds to the base until it ages out.
+	recordsBase  int
+	recordsSince time.Time
+	stateAt      time.Time
+	stateRecords int
+	statePin     time.Time
 }
 
 // Gateway is the Perimeter reverse proxy with agent detection and the response ladder.
 type Gateway struct {
-	cfgMu sync.RWMutex
-	cfg   Config
+	cfgMu   sync.RWMutex
+	cfg     Config
+	cfgPath string // where PUT /config saves, when the gateway was started with -config
+
+	// started is when this process began serving; /status reports it.
+	started time.Time
 
 	model  *Model
 	keyer  *Keyer
@@ -262,12 +315,30 @@ type Gateway struct {
 	mu           sync.Mutex
 	sessions     map[string]*session
 	ipWindows    map[string]*ipWindow
-	vouchExports map[string]vouchUse // verified token session -> exports in its window
-	cov          coverage            // distinct records served to heavy readers in the rolling hour
+	addrRestored map[string]*ipWindow // address hash -> day state loaded on start
+	clients      map[string]*clientState
+	addrAllow    map[string]time.Time // address hash -> allow expiry
+	vouchExports map[string]vouchUse  // verified token session -> exports in its window
+	cov          coverage             // distinct records served to heavy readers in the rolling hour
 	absorbed     int
 	blocked      int
 	tarpitHeld   time.Duration // total time tarpitted requests were actually held, across sessions
 	lastSweep    time.Time
+
+	// activity is the rolling minute ring /activity and /status read.
+	activity activity
+
+	// nonces are the live self-test nonces, valid for selftestNonceTTL.
+	nonceMu sync.Mutex
+	nonces  map[string]time.Time
+
+	// upstream health, probed by the background monitor Admin starts.
+	upstreamMu        sync.Mutex
+	upstreamUp        bool
+	upstreamDownSince time.Time
+	upstreamTold      bool
+	upstreamDownAfter time.Duration
+	bgOnce            sync.Once
 
 	sem         chan struct{} // global tarpit slots
 	tarpitDelay time.Duration
@@ -292,23 +363,30 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 		return nil, err
 	}
 	g := &Gateway{
-		cfg:          cfg,
-		model:        model,
-		keyer:        keyer,
-		bus:          bus,
-		bundle:       bundle,
-		rec:          rec,
-		ledger:       newMarkLedger(cfg.Tripwire.Ledger),
-		shield:       NewShield(cfg.Shield),
-		target:       target,
-		trusted:      trusted,
-		sessions:     make(map[string]*session),
-		ipWindows:    make(map[string]*ipWindow),
-		vouchExports: make(map[string]vouchUse),
-		cov:          coverage{seen: make(map[uint64]time.Time)},
-		sem:          make(chan struct{}, maxTarpits),
-		tarpitDelay:  defaultTarpitDelay,
-		aiSem:        make(chan struct{}, maxAIReasons),
+		cfg:               cfg,
+		started:           time.Now(),
+		model:             model,
+		keyer:             keyer,
+		bus:               bus,
+		bundle:            bundle,
+		rec:               rec,
+		ledger:            newMarkLedger(cfg.Tripwire.Ledger),
+		shield:            NewShield(cfg.Shield),
+		target:            target,
+		trusted:           trusted,
+		sessions:          make(map[string]*session),
+		ipWindows:         make(map[string]*ipWindow),
+		addrRestored:      make(map[string]*ipWindow),
+		clients:           make(map[string]*clientState),
+		addrAllow:         make(map[string]time.Time),
+		vouchExports:      make(map[string]vouchUse),
+		nonces:            make(map[string]time.Time),
+		upstreamUp:        true,
+		upstreamDownAfter: upstreamDownAfter,
+		cov:               coverage{seen: make(map[uint64]time.Time)},
+		sem:               make(chan struct{}, maxTarpits),
+		tarpitDelay:       defaultTarpitDelay,
+		aiSem:             make(chan struct{}, maxAIReasons),
 	}
 	if cfg.VouchPub != "" {
 		g.vouch = newVouchGate(cfg.VouchPub, VouchPath)
@@ -339,11 +417,38 @@ func NewGateway(cfg Config, model *Model, keyer *Keyer, bus *events.Bus, bundle 
 
 // ServeHTTP proxies one request, inspecting, scoring and applying the response ladder.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	cfg := g.config()
+
+	// A self-test request is processed exactly like any other — that is what makes
+	// the test prove the ladder — but its responses carry the answer header, and
+	// its session never becomes reputation, never alerts and never persists as a
+	// copier.
+	selftest := g.selftestRequest(r)
+	if selftest {
+		w.Header().Set(selftestOKHeader, "1")
+	}
+
 	id, set := g.keyer.Key(r)
 	if set != nil {
 		http.SetCookie(w, set)
 	}
 	cookieless := set != nil
+
+	ip := g.clientIP(r)
+	ipHash := g.hashIP(ip)
+	ua := r.UserAgent()
+	client := clientID(ipHash, ua)
+	allowed := g.allowed(client, ipHash, now)
+
+	if !selftest {
+		g.activity.request(now)
+	}
+	defer func() {
+		if !selftest {
+			g.saveStateFor(id, time.Now())
+		}
+	}()
 
 	// Vouch: one endpoint needs a verified-client token. The gate answers before
 	// scoring and before the upstream, so a refused request touches neither.
@@ -356,9 +461,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	verified := g.vouch != nil && g.vouch.guards(r.URL.Path) && g.vouch.verified(r)
-	if verified && r.Method == http.MethodGet && g.vouchExhausted(w, r, id, time.Now()) {
+	if verified && r.Method == http.MethodGet && g.vouchExhausted(w, r, id, client, time.Now()) {
 		return
 	}
+
+	norm := normalizePath(r.URL.Path)
+	asset := isAssetPath(norm)
+	policy := g.routePolicy(norm)
+	api := policy == RouteAPI
 
 	// Honest files reach everyone at every level, unscored. The two an agent reads
 	// for permission carry a per-session reference: a normal, visible line that
@@ -368,11 +478,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if body, ok := g.bundle.Files[name]; ok {
-			if name == "robots.txt" {
-				g.mark(id, func(s *session) { s.robots = true })
+			robots := name == "robots.txt"
+			g.mark(id, func(s *session) {
+				if robots {
+					s.robots = true
+				}
+				g.attributeSessionLocked(s, client, ua, policy, selftest)
+			})
+			if !selftest {
+				g.mu.Lock()
+				g.touchClientLocked(client, ipHash, ua, norm, api, false, now)
+				g.mu.Unlock()
 			}
 			if name == "AGENTS.md" || name == "llms.txt" {
-				body = g.referenceHonestFile(id, name, body, r.UserAgent())
+				body = g.referenceHonestFile(id, name, body, ua, ipHash, client)
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
@@ -403,15 +522,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
-	cfg := g.config()
-
-	// The upstream still receives the original path; matching happens on the normalized one.
-	norm := normalizePath(r.URL.Path)
-	asset := isAssetPath(norm)
-
 	// Attack signatures and abuse limits come before scoring: a blocked request is never proxied.
-	if v := g.shield.Inspect(r, id, g.clientIP(r), now); v.Block {
+	if v := g.shield.Inspect(r, id, ip, now); v.Block {
 		// Only a confident attack, or repeated blocks, pins the session at level 3. A single
 		// low-confidence rule still refuses this request, but must not lock a human out.
 		level := 3
@@ -422,15 +534,23 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.blockedAdd(1)
 		reason := v.Rule + ": " + v.Detail
-		g.publish(events.Event{TS: now, Session: id, Kind: events.KindAttack, Path: r.URL.Path, Risk: 1, Level: level, Reason: reason})
+		if !selftest {
+			g.activity.attacks(now)
+		}
+		g.mu.Lock()
+		if s := g.sessions[id]; s != nil {
+			g.attributeSessionLocked(s, client, ua, policyName(api), selftest)
+		}
+		g.touchClientLocked(client, ipHash, ua, norm, api, selftest, now)
+		g.clientAttackLocked(client, norm, now)
+		g.mu.Unlock()
+		g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindAttack, Path: r.URL.Path, Risk: 1, Level: level, Reason: reason})
 		if v.Pin {
-			g.publish(events.Event{TS: now, Session: id, Kind: events.KindLadder, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
+			g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindLadder, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
 		}
 		g.writeBlocked(w, v)
 		return
 	}
-
-	ip := g.clientIP(r)
 
 	// A client that never returns its cookie is a fresh session every request; once an IP
 	// floods that way, every new session it opens starts up the ladder.
@@ -442,12 +562,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The cookie-less data cap is decided on what the upstream actually returned (see modify),
 	// so a client claiming a document on a JSON fetch is counted like any other. A claimed
 	// data request past the cap is refused here; a claimed document is proxied and refused at
-	// response time if the upstream answers with anything but HTML.
-	if cookieless && !asset && !verified && !isDocumentNavigation(r) && !isHealthPath(norm) && cfg.Budget.CookielessDataPer10m > 0 {
+	// response time if the upstream answers with anything but HTML. An allowed client skips
+	// every budget, this one included.
+	if cookieless && !asset && !verified && !allowed && !isDocumentNavigation(r) && !isHealthPath(norm) && cfg.Budget.CookielessDataPer10m > 0 {
 		if n := g.cookielessDataCount(ip, now); n >= cfg.Budget.CookielessDataPer10m {
 			g.blockedAdd(1)
 			reason := fmt.Sprintf("%s: %d cookie-less data responses to this address in 10m", signalCookielessFlood, n)
-			g.publish(events.Event{TS: now, Session: id, Kind: events.KindLadder, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
+			g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindLadder, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
+			g.announceCookielessStop(id, client, ip, r.URL.Path, reason, selftest, now)
 			w.Header().Set("Retry-After", "600")
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 			return
@@ -457,7 +579,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The per-address record budget is fed from response bodies, not request paths:
 	// rotating cookies does not reset how much of the catalog the address has received.
 	facts := requestFacts{
-		ip: ip,
+		ip:       ip,
+		ipHash:   ipHash,
+		client:   client,
+		allowed:  allowed,
+		api:      api,
+		selftest: selftest,
 		req: Request{
 			T:        now,
 			Path:     norm,
@@ -466,15 +593,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Decoy:    g.isDecoy(norm),
 		},
 		headless:   HeadlessHints(r.Header),
-		ua:         r.UserAgent(),
+		ua:         ua,
 		cookieless: flood,
 	}
-	if limit := cfg.Budget.RecordsPerIPDay; limit > 0 && !verified && g.ipPinned(ip, now) {
+	if limit := cfg.Budget.RecordsPerIPDay; limit > 0 && !verified && !allowed && g.ipPinned(ip, now) {
 		facts.ipPinned = true
 		// One ladder event per pin, not one per refused request: the feed would drown.
 		if g.announcePin(ip) {
-			g.publish(events.Event{TS: now, Session: id, Kind: events.KindLadder, Path: r.URL.Path, Risk: 1, Level: 3,
+			g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindLadder, Path: r.URL.Path, Risk: 1, Level: 3,
 				Reason: fmt.Sprintf("ip_budget: %d distinct records to this address in 24h", g.ipRecordCount(ip, now))})
+		}
+		if g.announcePinStop(ip) {
+			g.announceStopped(id, client, r.URL.Path, fmt.Sprintf("ip_budget: %d distinct records to this address in 24h", g.ipRecordCount(ip, now)), 3)
 		}
 	}
 	obs := g.observe(id, facts, cfg)
@@ -486,31 +616,35 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.rec.record(id+"@"+strconv.FormatInt(obs.firstSeen.Unix(), 10), obs.feats)
 	}
 
-	g.publish(events.Event{TS: now, Session: id, Kind: events.KindRequest, Path: r.URL.Path, Risk: obs.risk, Level: obs.level})
+	g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindRequest, Path: r.URL.Path, Risk: obs.risk, Level: obs.level})
 	if obs.increased {
-		g.publish(events.Event{TS: now, Session: id, Kind: events.KindLadder, Path: r.URL.Path, Risk: obs.risk, Level: obs.level, Reason: obs.reason})
+		g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindLadder, Path: r.URL.Path, Risk: obs.risk, Level: obs.level, Reason: obs.reason})
 		if os.Getenv("SENTINEL_AI_KEY") != "" {
 			select {
 			case g.aiSem <- struct{}{}:
 				go func() {
 					defer func() { <-g.aiSem }()
-					g.aiReason(id, obs.risk, obs.level, obs.feats)
+					g.aiReason(id, client, obs.risk, obs.level, obs.feats)
 				}()
 			default: // all slots busy: keep the template reason
 			}
 		}
 	}
+	if obs.stopped {
+		g.announceStopped(id, client, r.URL.Path, obs.stopReason, obs.level)
+	}
 
 	// Decoy content is only ever served to a session at level ≥2, and only when the maze step is on.
 	// The body is stamped per session before it is written: a harvested decoy page then
 	// names the session that received it instead of only proving that someone copied.
-	if decoy, ok := g.decoy(norm); ok && obs.level >= 2 && cfg.Ladder.Maze {
+	// An api-policy request is budgets, shield and record counting only: no decoy, no beacon.
+	if decoy, ok := g.decoy(norm); ok && obs.level >= 2 && cfg.Ladder.Maze && !api {
 		g.absorbedAdd(1)
-		g.publish(events.Event{TS: now, Session: id, Kind: events.KindDecoyHit, Path: r.URL.Path, Risk: obs.risk, Level: obs.level})
+		g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindDecoyHit, Path: r.URL.Path, Risk: obs.risk, Level: obs.level})
 		body := decoy.Body
 		if mark := g.sessionMark(id); mark != "" && decoy.Canary != "" {
 			body = markDecoyBody(body, decoy.Canary, mark)
-			g.noteDecoyServed(&reqInfo{id: id, ip: ip, ipHash: g.hashIP(ip), ua: r.UserAgent(), path: norm, level: obs.level}, decoy.Canary, mark)
+			g.noteDecoyServed(&reqInfo{id: id, ip: ip, ipHash: ipHash, ua: ua, path: norm, level: obs.level, client: client}, decoy.Canary, mark)
 		}
 		w.Header().Set("Content-Type", decoyContentType(decoy.Kind))
 		w.Header().Set("Cache-Control", "no-store")
@@ -523,7 +657,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Documents, assets, the beacon and health paths still work; a document claim that
 	// turns out to be JSON is withheld by modify (the headers are not trusted).
 	if obs.level >= 3 && cfg.Ladder.Tarpit && !verified && isDataRequest(r, asset, norm) {
-		g.tarpit(w, r, id, obs.risk, obs.level)
+		g.tarpit(w, r, id, client, obs.risk, obs.level)
 		return
 	}
 
@@ -531,12 +665,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		level:      obs.level,
 		id:         id,
 		ip:         ip,
-		ipHash:     g.hashIP(ip),
-		ua:         r.UserAgent(),
+		ipHash:     ipHash,
+		ua:         ua,
 		path:       norm,
 		asset:      asset,
 		cookieless: cookieless,
 		verified:   verified,
+		client:     client,
+		allowed:    allowed,
+		api:        api,
+		selftest:   selftest,
 	})
 	g.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
@@ -548,6 +686,7 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	defer g.mu.Unlock()
 
 	g.sweepLocked(now)
+	isNew := false
 	s := g.sessions[id]
 	if s == nil {
 		if len(g.sessions) >= maxLiveSessions {
@@ -555,20 +694,25 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 		}
 		s = newSession(id, now)
 		g.sessions[id] = s
+		isNew = true
 		// A client we have judged before does not get a clean slate: the level it
 		// left at (decayed by silence, capped by how much we can recognise) is the
-		// level it starts at, and the reason says which match earned it.
-		if lvl, reason, sigs := g.reputationFloor(id, facts, now); lvl > 0 {
-			s.Level = lvl
-			s.Reason = reason
-			for _, sig := range sigs {
-				s.addSignal(sig)
+		// level it starts at, and the reason says which match earned it. The
+		// self-test and an allowed client are exceptions: neither is a copier, and
+		// the self-test must prove the live ladder, not a remembered level.
+		if !facts.selftest && !facts.allowed {
+			if lvl, reason, sigs := g.reputationFloor(id, facts, now); lvl > 0 {
+				s.Level = lvl
+				s.Reason = reason
+				for _, sig := range sigs {
+					s.addSignal(sig)
+				}
 			}
 		}
 		// A cookie-less client is a fresh session every request, so per-session budgets can
 		// never see its volume; the address does. Over budget it starts at level 2, over
 		// twice the budget at level 3, where page/API requests are refused outright.
-		if limit := cfg.Budget.CookielessPer10m; limit > 0 && facts.cookieless > limit {
+		if limit := cfg.Budget.CookielessPer10m; limit > 0 && !facts.allowed && facts.cookieless > limit {
 			s.addSignal(signalCookielessFlood)
 			s.hard = true
 			s.Level = 2
@@ -582,16 +726,14 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 
 	s.LastSeen = now
 	s.Requests++
-	if s.UA == "" {
-		s.UA = truncate(facts.ua, maxUA)
-	}
+	g.attributeSessionLocked(s, facts.client, facts.ua, policyName(facts.api), facts.selftest)
 	if !facts.req.Asset {
 		s.pages++
 	}
 	s.win.Add(facts.req)
 
 	s.ip = facts.ip
-	if facts.ipPinned {
+	if facts.ipPinned && !facts.allowed {
 		// The address budget is a time-boxed fact, not a sticky one: the level is floored at 3
 		// while the 24-hour window holds, then de-escalates like any model-only raise.
 		s.addSignal(signalIPBudget)
@@ -602,7 +744,13 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	if s.webdriver || s.automation {
 		headless = 1
 	}
-	f := s.win.Features(headless, s.html && s.pages >= 10 && !s.beacon)
+	// An api-policy route is budgets, shield and record counting only: header
+	// automation hints, the no-JS signal and the model's level raise do not apply.
+	if facts.api {
+		headless = 0
+	}
+	noJS := !facts.api && s.html && s.pages >= 10 && !s.beacon
+	f := s.win.Features(headless, noJS)
 	if f[7] > 0 {
 		s.addSignal(signalNoJS)
 	}
@@ -633,7 +781,7 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	if modelLevel > 1 && s.pages < minPagesForModel {
 		modelLevel = 1
 	}
-	if proven {
+	if proven || facts.api || facts.allowed {
 		modelLevel = 0
 	}
 	if modelLevel > candidate && s.riskRun >= minRaiseStreak {
@@ -641,7 +789,7 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	}
 
 	// Hard signals bypass hysteresis: they are facts, not probabilities.
-	if facts.req.Decoy && (s.Level >= 1 || s.robots) {
+	if facts.req.Decoy && !facts.api && !facts.allowed && (s.Level >= 1 || s.robots) {
 		s.addSignal(signalDecoy)
 		s.hard = true
 		s.Reason = "followed a decoy route"
@@ -652,16 +800,26 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	// The session budget: distinct data records received, whatever the page, query or
 	// method that returned them. Paging a listing a few times is normal; hundreds of rows
 	// is a copy.
-	if limit := cfg.Budget.RecordsPerSession; limit > 0 && len(s.records) > limit {
+	stopped := false
+	stopReason := ""
+	if limit := cfg.Budget.RecordsPerSession; limit > 0 && !facts.allowed && s.recordCount() > limit {
 		s.addSignal(signalBudget)
 		s.hard = true
-		s.Reason = fmt.Sprintf("data budget: %d distinct records received", len(s.records))
-		if len(s.records) > 2*limit {
+		s.Reason = fmt.Sprintf("data budget: %d distinct records received", s.recordCount())
+		if s.recordCount() > 2*limit {
 			if candidate < 3 {
 				candidate = 3
 			}
 		} else if candidate < 2 {
 			candidate = 2
+		}
+		// The crossing is announced once per session, at the moment it happens: the
+		// client hit a records budget, and from here every decision is a refusal,
+		// a tarpit or a mark.
+		if !s.stopTold {
+			s.stopTold = true
+			stopped = true
+			stopReason = fmt.Sprintf("stopped at its data budget: %d distinct records (limit %d)", s.recordCount(), limit)
 		}
 	}
 
@@ -681,8 +839,13 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 	}
 	// The address budget is a floor, not a sticky signal: while the rolling window holds,
 	// every session from that address stays at 3 however quiet its own history is.
-	if facts.ipPinned {
+	if facts.ipPinned && !facts.allowed {
 		candidate = 3
+	}
+	// An allowed client skips every level as well as every budget.
+	if facts.allowed {
+		candidate = 0
+		s.hard = false
 	}
 	if candidate > 3 {
 		candidate = 3
@@ -717,9 +880,25 @@ func (g *Gateway) observe(id string, facts requestFacts, cfg Config) observation
 		ms := float64(now.Sub(s.FirstSeen).Milliseconds())
 		s.LatencyMS = &ms
 	}
-	out := observation{risk: risk, level: candidate, feats: f, reason: reason, increased: increased, firstSeen: s.FirstSeen}
+	g.recordClientLocked(s, facts, now, isNew)
+	out := observation{
+		risk: risk, level: candidate, feats: f, reason: reason, increased: increased,
+		firstSeen: s.FirstSeen, stopped: stopped, stopReason: stopReason,
+	}
 	out.attribution, out.haveAttribution = g.attributionLocked(s, now)
 	return out
+}
+
+// recordCount is how many distinct data records this session received,
+// including the base a restart restored.
+func (s *session) recordCount() int {
+	return s.recordsBase + len(s.records)
+}
+
+// recordCount is how many distinct data records this address received in its
+// rolling day, including the base a restart restored.
+func (w *ipWindow) recordCount() int {
+	return w.recordsBase + len(w.records)
 }
 
 // newSession returns a session at level 0 with its ladders empty.
@@ -848,15 +1027,39 @@ func (g *Gateway) writeBlocked(w http.ResponseWriter, v Verdict) {
 	_, _ = io.WriteString(w, "request blocked by perimeter\n")
 }
 
+// ipWindowPeek returns the address window keyed by hash, whether it is already
+// adopted under the raw address or still waiting in the restored table.
+func (g *Gateway) ipWindowPeek(key string) *ipWindow {
+	if w := g.ipWindows[key]; w != nil {
+		return w
+	}
+	if w := g.addrRestored[key]; w != nil {
+		return w
+	}
+	for addr, w := range g.ipWindows {
+		if g.hashIP(addr) == key {
+			return w
+		}
+	}
+	return nil
+}
+
 // ipWindowLocked returns the tracking window for ip, creating and pruning it when needed.
 // The caller holds g.mu.
 func (g *Gateway) ipWindowLocked(ip string, now time.Time) *ipWindow {
 	w := g.ipWindows[ip]
 	if w == nil {
+		// A state row loaded on start is keyed by the address hash, because the
+		// raw address is not persisted. The first request adopts it.
+		if r := g.addrRestored[g.hashIP(ip)]; r != nil {
+			w = r
+			delete(g.addrRestored, g.hashIP(ip))
+		} else {
+			w = &ipWindow{records: make(map[uint64]time.Time)}
+		}
 		if len(g.ipWindows) >= maxIPWindows {
 			g.pruneIPWindowsLocked(now)
 		}
-		w = &ipWindow{records: make(map[uint64]time.Time)}
 		g.ipWindows[ip] = w
 	}
 	return w
@@ -920,6 +1123,9 @@ func trimDataTimes(w *ipWindow, now time.Time) {
 	if drop > 0 {
 		w.dataTimes = append(w.dataTimes[:0], w.dataTimes[drop:]...)
 	}
+	if len(w.dataTimes) == 0 {
+		w.cookielessStop = false // a fresh window may stop a client again
+	}
 }
 
 // noteRecords adds the record hashes of one delivered JSON response to the session's set and
@@ -938,6 +1144,9 @@ func (g *Gateway) noteRecords(id, ip string, hashes []uint64, now time.Time) {
 				break
 			}
 			s.records[h] = struct{}{}
+		}
+		if !s.selftest {
+			g.activity.records(now, len(hashes))
 		}
 	}
 	if ip != "" {
@@ -970,7 +1179,7 @@ func (g *Gateway) ipRecordCount(ip string, now time.Time) int {
 	if w.lastPrune.IsZero() || now.Sub(w.lastPrune) >= time.Minute {
 		g.pruneIPRecordsLocked(w, now)
 	}
-	return len(w.records)
+	return w.recordCount()
 }
 
 // ipPinned reports whether ip's data responses are withheld by its day budget.
@@ -991,7 +1200,7 @@ func (g *Gateway) heavyAfter(id string, hashes []uint64, b Budget) bool {
 	if s == nil {
 		return false
 	}
-	n := len(s.records)
+	n := s.recordCount()
 	fresh := make(map[uint64]struct{}, len(hashes))
 	for _, h := range hashes {
 		if _, ok := s.records[h]; ok {
@@ -1035,7 +1244,7 @@ func (g *Gateway) ipWouldExceed(ip string, hashes []uint64, limit int, now time.
 		seen[h] = struct{}{}
 		fresh++
 	}
-	return len(w.records)+fresh > limit
+	return w.recordCount()+fresh > limit
 }
 
 // distinct counts the distinct hashes in h.
@@ -1057,6 +1266,9 @@ func (g *Gateway) pinIPData(ip string, now time.Time) {
 	defer g.mu.Unlock()
 	w := g.ipWindowLocked(ip, now)
 	w.last = now
+	if !now.Before(w.pinUntil) {
+		w.pinStopped = false // a new pin stops its client once
+	}
 	w.pinUntil = now.Add(recordKeep)
 	w.pinTold = false // a new pin announces itself once
 }
@@ -1074,13 +1286,33 @@ func (g *Gateway) announcePin(ip string) bool {
 	return true
 }
 
+// announcePinStop reports whether ip's current pin has not stopped its client
+// yet, marking it told. One pin stops a client once, however many requests it
+// refuses afterwards.
+func (g *Gateway) announcePinStop(ip string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	w := g.ipWindows[ip]
+	if w == nil || w.pinStopped {
+		return false
+	}
+	w.pinStopped = true
+	return true
+}
+
 // pruneIPRecordsLocked drops the records ip received more than a rolling day ago.
+// The restored base ages out with the same window: it is a count whose records
+// all arrived when that window began.
 func (g *Gateway) pruneIPRecordsLocked(w *ipWindow, now time.Time) {
 	cut := now.Add(-recordKeep)
 	for h, at := range w.records {
 		if at.Before(cut) {
 			delete(w.records, h)
 		}
+	}
+	if !w.recordsSince.IsZero() && w.recordsSince.Before(cut) {
+		w.recordsBase = 0
+		w.recordsSince = time.Time{}
 	}
 	w.lastPrune = now
 }
@@ -1273,7 +1505,43 @@ func (g *Gateway) evictOldestLocked() {
 		}
 	}
 	if oldestID != "" {
+		g.detachClientLocked(g.sessions[oldestID])
 		delete(g.sessions, oldestID)
+	}
+}
+
+// detachClientLocked drops a session from its client's live set. The caller
+// holds g.mu.
+func (g *Gateway) detachClientLocked(s *session) {
+	if s == nil || s.client == "" {
+		return
+	}
+	if c := g.clients[s.client]; c != nil {
+		delete(c.live, s.ID)
+	}
+}
+
+// pruneClientsLocked keeps the client map bounded by dropping the clients seen
+// longest ago with no live sessions. The caller holds g.mu.
+func (g *Gateway) pruneClientsLocked() {
+	type entry struct {
+		id   string
+		last time.Time
+	}
+	all := make([]entry, 0, len(g.clients))
+	for id, c := range g.clients {
+		if len(c.live) > 0 {
+			continue
+		}
+		all = append(all, entry{id, c.LastSeen})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].last.Before(all[j].last) })
+	need := len(g.clients) - maxClients/2
+	if need > len(all) {
+		need = len(all)
+	}
+	for _, e := range all[:need] {
+		delete(g.clients, e.id)
 	}
 }
 
@@ -1297,7 +1565,19 @@ func (g *Gateway) sweepLocked(now time.Time) {
 	for k, s := range g.sessions {
 		if now.Sub(s.LastSeen) > sessionTTL {
 			delete(g.sessions, k)
+			g.detachClientLocked(s)
 		}
+	}
+	// Clients are display state, not evidence: an idle one is dropped after a
+	// week, and the map never grows without a bound.
+	cut := now.Add(-clientKeep)
+	for id, c := range g.clients {
+		if c.LastSeen.Before(cut) && len(c.live) == 0 {
+			delete(g.clients, id)
+		}
+	}
+	if len(g.clients) > maxClients {
+		g.pruneClientsLocked()
 	}
 	for ip, w := range g.ipWindows {
 		if now.Sub(w.last) > recordKeep && !now.Before(w.pinUntil) {
@@ -1327,6 +1607,11 @@ func (g *Gateway) modify(resp *http.Response) error {
 		if resp.Request.Method != http.MethodGet {
 			return nil
 		}
+		// An api-policy response carries no beacon and no decoy link: the mode is
+		// budgets, shield and record counting only.
+		if info != nil && info.api {
+			return nil
+		}
 		return g.injectHTML(resp, info)
 	}
 
@@ -1342,25 +1627,30 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// A verified client's data is what the tier buys, so it is never withheld and, at the
 	// end of this function, never counted; every other caller is held to the level and
 	// address budgets.
-	if !info.verified && ((info.level >= 3 && cfg.Ladder.Tarpit) || (cfg.Budget.RecordsPerIPDay > 0 && g.ipPinned(info.ip, now))) {
+	if !info.verified && !info.allowed && ((info.level >= 3 && cfg.Ladder.Tarpit) || (cfg.Budget.RecordsPerIPDay > 0 && g.ipPinned(info.ip, now))) {
 		reason := "level 3: data response withheld"
 		if info.level < 3 {
 			reason = fmt.Sprintf("ip_budget: %d distinct records to this address in 24h", g.ipRecordCount(info.ip, now))
+			if g.announcePinStop(info.ip) {
+				g.announceStopped(info.id, info.client, info.path, reason, 3)
+			}
 		}
 		g.absorbedAdd(1)
-		g.publish(events.Event{TS: now, Session: info.id, Kind: events.KindTarpit, Path: info.path, Level: info.level, Reason: reason})
+		g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindTarpit, Path: info.path, Level: info.level, Reason: reason})
 		withheld(resp)
 		return nil
 	}
 	// A cookie-less response that is not HTML is a data response, whatever the request
 	// claimed: past the cap it is withheld here, and the next request from the address is
 	// refused before any upstream call.
-	if info.cookieless && !info.verified {
+	if info.cookieless && !info.verified && !info.allowed {
 		if limit := cfg.Budget.CookielessDataPer10m; limit > 0 {
 			if n := g.cookielessDataCount(info.ip, now); n >= limit {
 				g.blockedAdd(1)
-				g.publish(events.Event{TS: now, Session: info.id, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: 3,
-					Reason: fmt.Sprintf("%s: %d cookie-less data responses to this address in 10m", signalCookielessFlood, n)})
+				reason := fmt.Sprintf("%s: %d cookie-less data responses to this address in 10m", signalCookielessFlood, n)
+				g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: 3,
+					Reason: reason})
+				g.announceCookielessStop(info.id, info.client, info.ip, info.path, reason, info.selftest, now)
 				withheld(resp)
 				return nil
 			}
@@ -1398,7 +1688,7 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// is judged on the session's records after this response, and the same decision decides
 	// the coverage add below.
 	limit := cfg.Budget.CoveragePerHour
-	heavy := limit > 0 && !info.verified && g.heavyAfter(info.id, hashes, cfg.Budget)
+	heavy := limit > 0 && !info.verified && !info.allowed && g.heavyAfter(info.id, hashes, cfg.Budget)
 	if heavy {
 		g.mu.Lock()
 		g.cov.prune(now)
@@ -1406,10 +1696,21 @@ func (g *Gateway) modify(resp *http.Response) error {
 		served := g.cov.count()
 		g.mu.Unlock()
 		if fresh > 0 && served+fresh > limit {
-			g.mark(info.id, func(s *session) { s.addSignal(signalCoverage) })
+			first := false
+			g.mark(info.id, func(s *session) {
+				s.addSignal(signalCoverage)
+				if !s.stopTold {
+					s.stopTold = true
+					first = true
+				}
+			})
 			g.blockedAdd(1)
-			g.publish(events.Event{TS: now, Session: info.id, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: info.level,
+			g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: info.level,
 				Reason: fmt.Sprintf("coverage: heavy readers received %d distinct records this hour", served)})
+			if first {
+				g.announceStopped(info.id, info.client, info.path,
+					fmt.Sprintf("stopped at the hourly coverage budget: heavy readers received %d distinct records", served), 3)
+			}
 			withheld(resp)
 			return nil
 		}
@@ -1417,11 +1718,14 @@ func (g *Gateway) modify(resp *http.Response) error {
 	// The address budget withholds a response that would take it past its rolling day: the
 	// copier never receives the page that crosses 800 records, and every later data request
 	// from the address is refused until the window clears.
-	if limit := cfg.Budget.RecordsPerIPDay; !info.verified && g.ipWouldExceed(info.ip, hashes, limit, now) {
+	if limit := cfg.Budget.RecordsPerIPDay; !info.verified && !info.allowed && g.ipWouldExceed(info.ip, hashes, limit, now) {
 		g.pinIPData(info.ip, now)
 		g.blockedAdd(1)
-		g.publish(events.Event{TS: now, Session: info.id, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: 3,
-			Reason: fmt.Sprintf("ip_budget: %d distinct records to this address in 24h", g.ipRecordCount(info.ip, now))})
+		reason := fmt.Sprintf("ip_budget: %d distinct records to this address in 24h", g.ipRecordCount(info.ip, now))
+		g.publish(events.Event{TS: now, Session: info.id, Client: info.client, Kind: events.KindLadder, Path: info.path, Risk: 1, Level: 3, Reason: reason})
+		if g.announcePinStop(info.ip) {
+			g.announceStopped(info.id, info.client, info.path, reason, 3)
+		}
 		withheld(resp)
 		return nil
 	}
@@ -1787,7 +2091,7 @@ func lastIndexFold(s, sub string) int {
 
 // tarpit holds a level-3 page/API request for the configured delay, then refuses it with a
 // 429: the client waits and leaves with no data at all.
-func (g *Gateway) tarpit(w http.ResponseWriter, r *http.Request, id string, risk float64, level int) {
+func (g *Gateway) tarpit(w http.ResponseWriter, r *http.Request, id, client string, risk float64, level int) {
 	if !g.acquireTarpit(id) {
 		w.Header().Set("Retry-After", "30")
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
@@ -1796,7 +2100,7 @@ func (g *Gateway) tarpit(w http.ResponseWriter, r *http.Request, id string, risk
 	defer g.releaseTarpit(id)
 
 	g.absorbedAdd(1)
-	g.publish(events.Event{TS: time.Now(), Session: id, Kind: events.KindTarpit, Path: r.URL.Path, Risk: risk, Level: level})
+	g.publish(events.Event{TS: time.Now(), Session: id, Client: client, Kind: events.KindTarpit, Path: r.URL.Path, Risk: risk, Level: level})
 
 	// Each held request adds its time once: on the client's cancel or on the delay, never both.
 	start := time.Now()
@@ -1848,7 +2152,7 @@ func (g *Gateway) releaseTarpit(id string) {
 }
 
 // aiReason asks the hosted model for one plain sentence about the features alone, then publishes it.
-func (g *Gateway) aiReason(id string, risk float64, level int, f Features) {
+func (g *Gateway) aiReason(id, client string, risk float64, level int, f Features) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -1872,7 +2176,7 @@ func (g *Gateway) aiReason(id string, risk float64, level int, f Features) {
 	if !g.setReason(id, level, reason) {
 		return // the session escalated again meanwhile; its newer reason stands
 	}
-	g.publish(events.Event{TS: time.Now(), Session: id, Kind: events.KindScore, Risk: risk, Level: level, Reason: reason})
+	g.publish(events.Event{TS: time.Now(), Session: id, Client: client, Kind: events.KindScore, Risk: risk, Level: level, Reason: reason})
 }
 
 // setReason stores a session's reason text and reports whether the session is still at level.
@@ -1890,7 +2194,7 @@ func (g *Gateway) setReason(id string, level int, reason string) bool {
 // vouchExhausted counts one export by the verified token on r against that token
 // session's quota. When the quota is spent it records the signal, publishes an
 // attack event, answers 429 without touching the upstream, and returns true.
-func (g *Gateway) vouchExhausted(w http.ResponseWriter, r *http.Request, id string, now time.Time) bool {
+func (g *Gateway) vouchExhausted(w http.ResponseWriter, r *http.Request, id, client string, now time.Time) bool {
 	key := g.vouch.session(r)
 	if key == "" {
 		// The token has no session claim: key on the token itself.
@@ -1928,7 +2232,8 @@ func (g *Gateway) vouchExhausted(w http.ResponseWriter, r *http.Request, id stri
 
 	g.mark(id, func(s *session) { s.addSignal(signalVouchQuota) })
 	reason := signalVouchQuota + ": export quota spent for this verified session"
-	g.publish(events.Event{TS: now, Session: id, Kind: events.KindAttack, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
+	g.activity.attacks(now)
+	g.publish(events.Event{TS: now, Session: id, Client: client, Kind: events.KindAttack, Path: r.URL.Path, Risk: 1, Level: 3, Reason: reason})
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "export quota for this verified session is spent"})
 	return true
 }
@@ -1938,13 +2243,19 @@ func (g *Gateway) publish(e events.Event) {
 	if g.bus != nil {
 		g.bus.Publish(e)
 	}
-	// A decoy hit and a canary served are the two events evidence is built from:
-	// they name a route a copier followed and a mark it received. Requests and
-	// scores stay live-only, because one row per request would dwarf the record
-	// it is meant to support.
+	// The outcomes are the rows evidence and history are built from: a decoy hit
+	// or a canary served names a route and a mark, and a stop, an allow or a
+	// forget names a decision. Requests and scores stay live-only, because one
+	// row per request would dwarf the record it is meant to support. A self-test
+	// session is never persisted as a copier.
 	switch e.Kind {
-	case events.KindDecoyHit, events.KindCanaryServed:
-		g.saveEvent(EventRecord{TS: e.TS, Session: e.Session, Kind: string(e.Kind), Path: e.Path, Reason: e.Reason, Risk: e.Risk, Level: e.Level})
+	case events.KindDecoyHit, events.KindCanaryServed, events.KindLadder, events.KindAttack,
+		events.KindTarpit, events.KindStopped, events.KindAllowed, events.KindForgotten:
+		if e.Session != "" && g.isSelftest(e.Session) {
+			return
+		}
+		g.saveEvent(EventRecord{TS: e.TS, Session: e.Session, Client: e.Client, Kind: string(e.Kind),
+			Path: e.Path, Reason: e.Reason, Risk: e.Risk, Level: e.Level})
 	}
 }
 
@@ -2112,6 +2423,53 @@ func (r *Recorder) record(id string, f Features) {
 	_, _ = r.f.Write(append(b, '\n'))
 }
 
+// RestoreState installs what the store kept across a restart: client rows,
+// live sessions and address day counts. Anything newer in memory wins, so a
+// second call cannot roll a running gateway backwards.
+func (g *Gateway) RestoreState(records []StateRecord, now time.Time) {
+	g.restoreClients(records, now)
+	g.restoreSessions(records, now)
+	g.restoreAddresses(records)
+}
+
+// restoreSessions revives the sessions that are still inside their idle TTL. A
+// session that has been gone longer is not restored: the next request mints a
+// new one, and reputation meets the client with the level it left at.
+func (g *Gateway) restoreSessions(records []StateRecord, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, rec := range records {
+		if rec.Kind != StateSession || rec.ID == "" || now.Sub(rec.LastSeen) > sessionTTL {
+			continue
+		}
+		s := g.sessions[rec.ID]
+		if s == nil {
+			s = newSession(rec.ID, rec.FirstSeen)
+			g.sessions[rec.ID] = s
+		}
+		if rec.FirstSeen.Before(s.FirstSeen) || s.FirstSeen.IsZero() {
+			s.FirstSeen = rec.FirstSeen
+		}
+		if rec.LastSeen.After(s.LastSeen) {
+			s.LastSeen = rec.LastSeen
+		}
+		s.client = rec.Client
+		if rec.UA != "" {
+			s.UA = truncate(rec.UA, maxUA)
+		}
+		if rec.Level > s.Level {
+			s.Level = rec.Level
+		}
+		s.hard = s.hard || rec.Hard
+		if rec.Records > s.recordsBase+len(s.records) {
+			s.recordsBase = rec.Records
+		}
+		if c := g.clients[s.client]; c != nil {
+			c.live[s.ID] = struct{}{}
+		}
+	}
+}
+
 // markDecoyBody puts the session's mark on a decoy body. The canary is replaced
 // the first time it appears, so the served text reads like the template it was
 // copied from; a body that does not contain the canary gets one line instead of
@@ -2127,7 +2485,7 @@ func markDecoyBody(body, canary, mark string) string {
 // referenceHonestFile appends the per-session reference to the two honest files an
 // agent reads for permission, and records it in the ledger. The line is truthful:
 // it is a reference number that maps to this visit, and the owner can look it up.
-func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
+func (g *Gateway) referenceHonestFile(id, name, body, ua, ipHash, client string) string {
 	// Prefer a name-shaped canary for a human-readable reference line: an
 	// endpoint route ("/api/_v8/...") or a SKU reads like a path or a product
 	// code, not like the reference number a person would quote.
@@ -2151,6 +2509,6 @@ func (g *Gateway) referenceHonestFile(id, name, body, ua string) string {
 	if canary == "" || mark == "" || g.ledger == nil {
 		return body
 	}
-	g.noteDecoyServed(&reqInfo{id: id, ua: ua, path: "/" + name}, canary, mark)
+	g.noteDecoyServed(&reqInfo{id: id, ua: ua, ipHash: ipHash, path: "/" + name, client: client}, canary, mark)
 	return body + "\n## Reference\n\nQuote this when you contact us: " + canary + "-" + mark + "\n"
 }

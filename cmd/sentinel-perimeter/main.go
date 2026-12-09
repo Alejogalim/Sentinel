@@ -4,12 +4,15 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -49,6 +52,18 @@ func runServe(args []string) {
 	if err != nil {
 		log.Fatalf("perimeter: %v", err)
 	}
+	// A packaged deployment has one writable volume; put the store and the
+	// cookie secret there unless the operator pinned them through the env.
+	applyDataDir(cfg)
+	adminTLS := cfg.AdminTLS.Cert != "" && cfg.AdminTLS.Key != ""
+	if cfg.AdminToken == "" && !adminLoopback(cfg.Admin) {
+		log.Fatalf("perimeter: the admin API listens on %s without an admin_token; "+
+			"set admin_token, or keep the admin address on loopback", cfg.Admin)
+	}
+	if cfg.AdminToken != "" && !adminTLS && !adminLoopback(cfg.Admin) {
+		log.Fatalf("perimeter: admin_token is set but the admin API listens on %s without TLS; "+
+			"set admin_tls.cert and admin_tls.key, or keep the admin address on loopback", cfg.Admin)
+	}
 	model, err := loadModel(*weights)
 	if err != nil {
 		log.Fatalf("perimeter: %v", err)
@@ -69,12 +84,12 @@ func runServe(args []string) {
 		}
 		log.Printf("perimeter: maze bundle %s", cfg.MazeBundle)
 	default:
-		b, p, derr := perimeter.DiscoverBundle(perimeter.DefaultMazeDir(), os.Getenv("PERIMETER_APP"))
+		b, p, derr := perimeter.DiscoverBundle(perimeter.DefaultMazeDir(), cfg.App)
 		if derr == nil {
 			bundle = b
 			log.Printf("perimeter: maze bundle %s (discovered)", p)
 		} else {
-			bundle = perimeter.HonestOnlyBundle(os.Getenv("PERIMETER_APP"), os.Getenv("SENTINEL_MAZE_CONTACT"))
+			bundle = perimeter.HonestOnlyBundle(cfg.App, os.Getenv("SENTINEL_MAZE_CONTACT"))
 			log.Printf("perimeter: honest notices only: %v (set PERIMETER_APP and approve a bundle in Vantage to serve decoys)", derr)
 		}
 	}
@@ -96,19 +111,25 @@ func runServe(args []string) {
 	if err != nil {
 		log.Fatalf("perimeter: %v", err)
 	}
+	// -config names the file PUT /config saves to; without it the change stays
+	// in memory and the answer says saved:false.
+	if *cfgPath != "" {
+		gw.SetConfigPath(*cfgPath)
+	}
 
 	// Durable attribution. A store that cannot be opened is a warning, not a
 	// failure: the gateway still protects the app, it just cannot prove later
 	// which client received what, and that limitation is logged rather than
 	// hidden.
 	var st *store.Store
-	if opened, err := store.Open(store.DefaultPath()); err != nil {
+	dbPath := store.DefaultPath()
+	if opened, err := store.Open(dbPath); err != nil {
 		log.Printf("perimeter: attribution disabled: %v", err)
 	} else {
 		st = opened
 		defer st.Close()
 		gw.SetSink(storeSink{st: st})
-		log.Printf("perimeter: attribution -> %s", store.DefaultPath())
+		log.Printf("perimeter: attribution -> %s", dbPath)
 	}
 
 	// Recognition outlives the process; retention bounds the address it uses.
@@ -123,9 +144,18 @@ func runServe(args []string) {
 		}()
 	}
 
+	if cfg.Alerts.WebhookURL != "" {
+		// Alerts are the gateway's own: they keep firing while the desktop is
+		// closed, which is the whole point of running Perimeter on the server.
+		// Log the host only: the URL can carry a secret token.
+		go perimeter.NewAlerter(gw, bus, cfg).Run(context.Background())
+		log.Printf("perimeter: webhook alerts -> %s (at most one per client every %d min)", webhookHost(cfg.Alerts.WebhookURL), cfg.Alerts.MinIntervalMinutes)
+	}
+
+	log.Printf("perimeter: app %q, public url %s", cfg.App, cfg.PublicURL)
 	log.Printf("perimeter: model n=%d auc=%.3f", model.N, model.AUC)
 	log.Printf("perimeter: proxying %s -> %s", cfg.Listen, cfg.Upstream)
-	log.Printf("perimeter: admin on %s", cfg.Admin)
+	log.Printf("perimeter: admin on %s (auth on=%t, tls on=%t)", cfg.Admin, cfg.AdminToken != "", adminTLS)
 
 	errc := make(chan error, 2)
 	// No WriteTimeout: SSE and the tarpit write for as long as a session lasts.
@@ -135,9 +165,22 @@ func runServe(args []string) {
 	}()
 	go func() {
 		srv := &http.Server{Addr: cfg.Admin, Handler: gw.Admin(), ReadHeaderTimeout: 10 * time.Second}
+		if adminTLS {
+			errc <- srv.ListenAndServeTLS(cfg.AdminTLS.Cert, cfg.AdminTLS.Key)
+			return
+		}
 		errc <- srv.ListenAndServe()
 	}()
 	log.Fatalf("perimeter: %v", <-errc)
+}
+
+// webhookHost is the webhook's host for logs; the full URL may carry a secret.
+func webhookHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "webhook"
+	}
+	return u.Host
 }
 
 // loadModel returns the trained weights at path, or the built-in prior.
@@ -222,6 +265,8 @@ func runPackage(args []string) {
 	fs := flag.NewFlagSet("package", flag.ExitOnError)
 	out := fs.String("out", "", "output directory (required)")
 	cfgPath := fs.String("config", "", "path to perimeter.yaml (empty = defaults)")
+	adminHost := fs.String("admin-host", "", "host name or IP the desktop dials for the admin API (SAN of the admin cert)")
+	bundle := fs.String("bundle", "", "signed Maze bundle to ship (empty = none)")
 	_ = fs.Parse(args)
 	if *out == "" {
 		log.Fatal("perimeter: package: -out is required")
@@ -230,8 +275,14 @@ func runPackage(args []string) {
 	if err != nil {
 		log.Fatalf("perimeter: %v", err)
 	}
-	if err := perimeter.WritePackage(*out, cfg); err != nil {
+	res, err := perimeter.WritePackage(*out, cfg, perimeter.PackageOptions{AdminHost: *adminHost, BundlePath: *bundle})
+	if err != nil {
 		log.Fatalf("perimeter: %v", err)
 	}
-	fmt.Printf("wrote %s/{perimeter.yaml,Dockerfile,docker-compose.yml}\n", *out)
+	for _, name := range res.Files {
+		fmt.Printf("wrote %s\n", filepath.Join(*out, name))
+	}
+	fmt.Printf("\nadmin token (paste in Sentinel → Live → Perimeter): %s\n", res.Token)
+	fmt.Printf("admin certificate SHA-256: %s\n", res.CertSHA256)
+	fmt.Printf("\nnext: edit upstream in %s, then docker compose up -d there.\n", filepath.Join(*out, "perimeter.yaml"))
 }

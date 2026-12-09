@@ -220,7 +220,7 @@ func TestDecodeSuspectFindsMarkAndSession(t *testing.T) {
 		}},
 		{text: "Materials: BM-7741-Q-K3PZ7QXR in stock"},
 	}
-	ev, err := decodeSuspect("", shots, []string{"BM-7741-Q"}, ledger)
+	ev, err := decodeSuspect("", shots, []string{"BM-7741-Q"}, []string{ledger})
 	if err != nil {
 		t.Fatalf("decodeSuspect: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestDecodeSuspectFindsMarkAndSession(t *testing.T) {
 func TestDecodeSuspectCleanSuspect(t *testing.T) {
 	ledger := TripwireFixture(t)
 	shots := []stepShot{{responses: [][]byte{[]byte(`{"items":[{"sku":"AX-1111-A"}]}`)}}}
-	ev, err := decodeSuspect("", shots, []string{"BM-7741-Q"}, ledger)
+	ev, err := decodeSuspect("", shots, []string{"BM-7741-Q"}, []string{ledger})
 	if err != nil {
 		t.Fatalf("decodeSuspect: %v", err)
 	}
@@ -1280,7 +1280,7 @@ func TestVerdictScalesPHashToThirtyTwo(t *testing.T) {
 // TestDecodeSuspectReturnsFolderError: a root nobody can read is a failure to
 // look, not a clean folder.
 func TestDecodeSuspectReturnsFolderError(t *testing.T) {
-	_, err := decodeSuspect(filepath.Join(t.TempDir(), "missing"), nil, []string{"BM-7741-Q"}, "")
+	_, err := decodeSuspect(filepath.Join(t.TempDir(), "missing"), nil, []string{"BM-7741-Q"}, nil)
 	if err == nil {
 		t.Fatal("a missing root decoded as a clean folder")
 	}
@@ -1289,7 +1289,7 @@ func TestDecodeSuspectReturnsFolderError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "big.bin"), make([]byte, 64), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ev, err := decodeSuspect(dir, nil, nil, "")
+	ev, err := decodeSuspect(dir, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("a readable folder: %v", err)
 	}
@@ -1340,5 +1340,30 @@ func TestWriteShotsClearsStaleFiles(t *testing.T) {
 	}
 	if len(shots) != 1 || len(shots["step-01-original.png"]) == 0 {
 		t.Errorf("shots = %v, want only the new capture", shots)
+	}
+}
+
+// TestLineupReadsEveryLedger is the multi-gateway case: a mark served by a
+// remote Perimeter target names its session even though the local ledger never
+// saw it, and the report carries that ledger's line.
+func TestLineupReadsEveryLedger(t *testing.T) {
+	local := TripwireFixture(t) // session s_ab12, mark K3PZ7QXR
+	remote := filepath.Join(t.TempDir(), "remote.jsonl")
+	line := `{"ts":"2026-12-07T09:00:00Z","session":"s_remote","type":"mark","mark":"M2N3P4Q5","canary":"BM-7741-Q"}`
+	if err := os.WriteFile(remote, []byte(line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shots := []stepShot{{responses: [][]byte{[]byte(`{"items":[{"sku":"BM-7741-Q-M2N3P4Q5"}]}`)}}}
+
+	ev, err := decodeSuspect("", shots, []string{"BM-7741-Q"}, []string{local, remote})
+	if err != nil {
+		t.Fatalf("decodeSuspect: %v", err)
+	}
+	if len(ev.Sessions) != 1 || ev.Sessions[0].Session != "s_remote" {
+		t.Fatalf("sessions = %+v, want s_remote from the synced ledger", ev.Sessions)
+	}
+	excerpt := ledgerExcerpt([]string{local, remote}, ev.Sessions, nil)
+	if len(excerpt) != 1 || !strings.Contains(excerpt[0], `"s_remote"`) {
+		t.Fatalf("excerpt = %v, want the remote ledger's line", excerpt)
 	}
 }
