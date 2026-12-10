@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Alejogalim/sentinel/internal/overclock"
@@ -23,5 +24,17 @@ func TestMain(m *testing.M) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	_ = os.Setenv("SENTINEL_PERIMETER_ADMIN", dead.URL)
-	os.Exit(m.Run())
+	// The core opens the credential vault while building its handler. A macOS
+	// test process would otherwise block on a Keychain prompt; the file backend
+	// is the same vault without the UI.
+	_ = os.Setenv("SENTINEL_VAULT_BACKEND", "file")
+	// Never read or write the operator's real Nightscope secrets from a test.
+	dir, err := os.MkdirTemp("", "sentinel-nightscope-test-")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("SENTINEL_NIGHTSCOPE_SECRETS", filepath.Join(dir, "secrets.json"))
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }

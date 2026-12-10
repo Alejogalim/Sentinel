@@ -2,6 +2,7 @@
 *.db
 *.db-*
 /bin/
+/dist/
 /sentinel-vantage
 /sentinel-perimeter
 /sentinel-nucleus

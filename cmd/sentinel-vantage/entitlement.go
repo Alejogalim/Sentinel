@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Alejogalim/sentinel/internal/nightscope"
 	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
@@ -67,6 +68,46 @@ func requireFeature(ctx context.Context, st *store.Store, f overclock.Feature) e
 		}
 	}
 	return errLocked{Feature: f, Plan: status.Plan}
+}
+
+// nightscopeEntitled reports whether Nightscope may run: a live local trial or
+// an Overclock licence. It is separate from requireFeature because the trial is
+// a per-install state, not a signed claim, and because the settings view needs a
+// boolean without turning a normal lock into an error page.
+func nightscopeEntitled(ctx context.Context, st *store.Store, now time.Time) (bool, error) {
+	set, _, err := st.LoadNightscopeSettings(ctx)
+	if err != nil {
+		return false, err
+	}
+	if nightscope.TrialActive(set.TrialStarted, now) {
+		return true, nil
+	}
+	err = entitlementCheck(ctx, st, overclock.FeatureNightscope)
+	if err == nil {
+		return true, nil
+	}
+	var locked errLocked
+	if errors.As(err, &locked) {
+		return false, nil
+	}
+	return false, err
+}
+
+// nightscopeCheck is the route/CLI gate: a trial opens it exactly like a
+// licence does, and a lock keeps the feature name and current plan.
+func nightscopeCheck(ctx context.Context, st *store.Store, now time.Time) error {
+	ok, err := nightscopeEntitled(ctx, st, now)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	status, err := licenseStatusFor(ctx, st, now)
+	if err != nil {
+		return err
+	}
+	return errLocked{Feature: overclock.FeatureNightscope, Plan: status.Plan}
 }
 
 // writeLocked answers a locked feature with 402 JSON {error,feature,plan} and reports

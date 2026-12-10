@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"log"
@@ -92,6 +93,24 @@ func main() {
 	}
 	if _, err := startCore(st, bus, ui); err != nil {
 		log.Fatalf("vantage: core: %v", err)
+	}
+
+	// The radar runs in Nucleus. A packaged desktop app starts a local copy and
+	// stops it on exit; `make dev` already has one, so the health check skips it.
+	// The headless `core` command does not set this, so a CLI stays a CLI.
+	nucleusCtx, stopNucleus := context.WithCancel(context.Background())
+	if sup := newNucleusSupervisor(); sup != nil {
+		localNucleus = sup
+		if err := sup.Ensure(nucleusCtx); err != nil {
+			log.Printf("vantage: nucleus: %v", err)
+		}
+		go sup.Watch(nucleusCtx)
+		defer func() {
+			stopNucleus()
+			sup.Stop()
+		}()
+	} else {
+		defer stopNucleus()
 	}
 
 	// Create an instance of the app structure

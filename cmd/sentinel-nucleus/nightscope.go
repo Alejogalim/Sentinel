@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Alejogalim/sentinel/internal/nightscope"
+	"github.com/Alejogalim/sentinel/internal/overclock"
 	"github.com/Alejogalim/sentinel/internal/store"
 )
 
@@ -29,15 +30,63 @@ const runTimeout = 5 * time.Minute
 // on each other.
 type radar struct {
 	st *store.Store
-	// sources builds the source set from settings. Tests replace it so routes
-	// and the scheduler can be exercised without the network.
-	sources func(nightscope.Settings) []nightscope.Source
+	// sources builds the source set from settings and the shared credentials.
+	// Tests replace it so routes and the scheduler can be exercised without
+	// the network.
+	sources func(nightscope.Settings, nightscope.Credentials) []nightscope.Source
 	mu      sync.Mutex
+	// lockedAt throttles the "trial/licence required" log to once an hour: a
+	// locked scheduler checks every five minutes and must not spam the log.
+	lockedAt time.Time
 }
 
 // newRadar wires the real sources.
 func newRadar(st *store.Store) *radar {
-	return &radar{st: st, sources: func(s nightscope.Settings) []nightscope.Source { return s.Sources() }}
+	return &radar{
+		st: st,
+		sources: func(s nightscope.Settings, c nightscope.Credentials) []nightscope.Source {
+			return s.Sources(c)
+		},
+	}
+}
+
+// entitled reports whether a sweep may search: the local trial or a signed
+// Overclock licence. The core checks the same rule before proxying, but a
+// scheduler that trusted the caller would let a loopback client bypass it.
+func (r *radar) entitled(ctx context.Context, set nightscope.Settings, now time.Time) (bool, error) {
+	if nightscope.TrialActive(set.TrialStarted, now) {
+		return true, nil
+	}
+	token, claims, found, err := r.st.LoadLicense(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	verified, err := overclock.Verify(overclock.PublicKey, token, now)
+	switch {
+	case err == nil:
+		claims = verified
+	case errors.Is(err, overclock.ErrExpired):
+		// Describe still reports the stored plan and date, which is what the
+		// log needs.
+	default:
+		return false, nil
+	}
+	for _, u := range overclock.Describe(claims, now).Unlocked {
+		if u == string(overclock.FeatureNightscope) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// loadCredentials reads the shared file. A missing file is normal; a broken
+// one is returned so the UI can say why the keyed sources are not running.
+func (r *radar) loadCredentials() (nightscope.Credentials, error) {
+	creds, _, err := nightscope.LoadCredentials()
+	return creds, err
 }
 
 // run sweeps one app and returns what it did.
@@ -57,7 +106,18 @@ func (r *radar) run(ctx context.Context, appID int64) (nightscope.RunResult, err
 	if err != nil {
 		return nightscope.RunResult{}, err
 	}
-	res, err := nightscope.Run(runCtx, r.st, appID, r.sources(set), set.Notifier())
+	ok, err := r.entitled(ctx, set, time.Now())
+	if err != nil {
+		return nightscope.RunResult{}, err
+	}
+	if !ok {
+		return nightscope.RunResult{}, errors.New("nightscope needs an Overclock licence or a trial")
+	}
+	creds, err := r.loadCredentials()
+	if err != nil {
+		return nightscope.RunResult{}, err
+	}
+	res, err := nightscope.Run(runCtx, r.st, appID, r.sources(set, creds), set.Notifier())
 	if err != nil {
 		return res, err
 	}
@@ -82,12 +142,24 @@ func (r *radar) sweep(ctx context.Context) {
 		log.Printf("nucleus: nightscope: settings: %v", err)
 		return
 	}
+	now := time.Now().UTC()
+	ok, err := r.entitled(ctx, set, now)
+	if err != nil {
+		log.Printf("nucleus: nightscope: licence: %v", err)
+		return
+	}
+	if !ok {
+		if r.lockedAt.IsZero() || now.Sub(r.lockedAt) >= time.Hour {
+			r.lockedAt = now
+			log.Printf("nucleus: nightscope: paused: start the trial or activate an Overclock licence")
+		}
+		return
+	}
 	last, err := r.st.LastNightscopeRuns(ctx)
 	if err != nil {
 		log.Printf("nucleus: nightscope: last runs: %v", err)
 		return
 	}
-	now := time.Now().UTC()
 	for _, app := range apps {
 		if ctx.Err() != nil {
 			return
@@ -220,8 +292,13 @@ func nightscopeRoutes(mux *http.ServeMux, r *radar) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		sources := make([]nightscope.SourceStatus, 0, 3)
-		for _, src := range r.sources(set) {
+		creds, err := r.loadCredentials()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		sources := make([]nightscope.SourceStatus, 0, 4)
+		for _, src := range r.sources(set, creds) {
 			st := nightscope.SourceStatus{Name: src.Name(), Enabled: true}
 			if ok, reason := nightscope.Ready(src); !ok {
 				st.Enabled = false

@@ -151,3 +151,66 @@ Live (2026-12-06, binaries rebuilt to `/tmp/l4/nucleus` + `/tmp/l4/sv`, both ser
   `{"suspect":{"root":"~/.local/share/sentinel/nightscope/clones/Alejogalim__nightscope-canary-test"}}`
   in 0.7 s, so the clone half works for the new source too.
 - No canary values or webhook URL recorded here.
+
+## Product pass (2026-12-09)
+
+Nightscope is now a screen an external user can configure without editing an environment.
+
+- The duplicate APP pill row is gone. Nightscope uses the shell's shared
+  `useAppSelection`; the header selector is the only app picker, and switching apps
+  clears stale hits, runs, errors and the last-run banner.
+- The source chips became four cards (GitHub code, GitHub repositories, App Store,
+  Web pages) with a plain-language state: Watching, Needs a key, Needs a folder,
+  Needs marks, Trial or licence, Paused, Off, Search failed. Each card carries the
+  last sweep count, total found, an on/off switch and a setup action. A "Last sweep"
+  panel shows every source's result, status, duration and recent runs.
+- GitHub and Brave credentials are entered in a source dialog and stored in a 0600
+  `nightscope-secrets.json` beside the SQLite store (shared by the core and Nucleus,
+  env as the headless fallback). The settings API returns `hasGitHubToken` /
+  `hasBraveKey` and `*FromEnv`, never the value. `watchRepos` is now stored in the
+  settings row (migration `0022`).
+- Source setup copy is current: GitHub fine-grained tokens with public-repo access
+  (no permissions for public code), Brave's $5 monthly credit (card required, no
+  card-free free tier), and Apple's iTunes Search API attribution.
+- A local 14-day trial is available from the screen (`POST /api/nightscope/trial`).
+  Both Run now and the Nucleus scheduler accept it, so the free/paid split is no
+  longer "scheduled sweeps are free and the button is locked". Overclock remains the
+  permanent path.
+- The desktop app starts and supervises a sibling `sentinel-nucleus` on loopback,
+  stops it on exit, and restarts it if it dies. `make build` puts Nucleus inside the
+  macOS bundle; `make dist` produces a zip with the app and scheduler. A remote
+  `SENTINEL_NUCLEUS_URL` disables autostart.
+- GitHub 401/403 responses are now actionable auth errors and stop after one canary
+  instead of repeating six times; rate-limit 403s are distinguished by the exhausted
+  budget headers. Brave 401/403/404/402 errors map to setup/credit copy.
+- Web is opt-in on new installs because Brave now needs a paid key.
+
+Verified with real services on 2026-12-09:
+
+- `go test ./internal/nightscope ./internal/store ./cmd/sentinel-nucleus ./cmd/sentinel-vantage` pass;
+  `npm run build` passes; `make build` and `make dist` produce a macOS app with
+  `Contents/MacOS/sentinel-nucleus`.
+- A fresh temp store + app launched with `SENTINEL_CORE_ADDR=127.0.0.1:17720` and
+  `SENTINEL_NUCLEUS_URL=127.0.0.1:17721` brought both health endpoints up without a
+  pre-existing Nucleus; killing the app stopped the child.
+- A seeded Tradequote app with 6 real Tripwire marks and a 14-day trial ran a live
+  sweep (run 3). App Store returned the two real lookalikes already known
+  (`TradeQuote Pro`, `Tradequote`); the fake GitHub token produced one actionable
+  401 per GitHub source instead of six per mark. A second run deduped (0 new).
+- Screenshots: `docs/results/nightscope/nightscope-sources.png` and
+  `docs/results/nightscope/nightscope-github-dialog.png`.
+
+UI pass on the product branch (2026-12-10, `teammate/nightscope-ui-on-lead`):
+
+- Kept the lead's source cards, in-app GitHub/Brave setup, trial and scheduler lifecycle.
+- Rebuilt the findings half in the planned style: an ember-ruled "Copies found" evidence
+  card per canary hit, and a two-column "Similar apps" grid with host, seller · genre,
+  name match, first/last seen, and `Open in Lineup` / `View on App Store`.
+- Collapsed "Last sweep" and "Alerts and scope" by default; removed the duplicate
+  "last sweep" and "ready" counts so the page reads top to bottom.
+- `readyCount` now counts only sources in the `watching` state, not locked/paused ones.
+- `npm run build` passes. Verified against the live core at 1440 with the trial started.
+- Existing DB was already past this branch's migrations, so `0022_nightscope_product.sql`
+  could not add its columns; `watch_repos` and `trial_started` were added by hand after a
+  backup at `~/.local/share/sentinel/sentinel.db.before-lead-nightscope-*`. A rebase onto
+  current `origin/main` will make this unnecessary.

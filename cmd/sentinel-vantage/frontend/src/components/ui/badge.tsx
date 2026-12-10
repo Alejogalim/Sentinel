@@ -7,6 +7,8 @@ const tones: Record<Tone, string> = {
   ash: 'border-seam text-ash',
   ember: 'border-ember/40 text-ember',
   verdigris: 'border-verdigris/40 text-verdigris',
+  // Setup and search failures are not attacks: amber keeps ember reserved for
+  // a real canary hit.
   amber: 'border-amber/40 text-amber',
 }
 

@@ -2086,7 +2086,7 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 	})
 
 	mux.HandleFunc("POST /api/nightscope/run", func(w http.ResponseWriter, r *http.Request) {
-		if err := entitlementCheck(r.Context(), st, overclock.FeatureNightscope); err != nil {
+		if err := nightscopeCheck(r.Context(), st, time.Now()); err != nil {
 			if !writeLocked(w, err) {
 				writeError(w, http.StatusInternalServerError, err)
 			}
@@ -2110,6 +2110,13 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 			return
 		}
 
+		// The desktop app supervises a local Nucleus. If it crashed or was never
+		// started, bring it up before spending a request on a dead port.
+		if err := ensureNucleus(r.Context()); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Errorf(
+				"the radar service could not start: %w", err))
+			return
+		}
 		u := *nucleusURL()
 		u.Path = "/nightscope/run"
 		payload, _ := json.Marshal(map[string]int64{"appId": body.AppID})
@@ -2165,26 +2172,76 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 		_, _ = w.Write(bodyBytes)
 	})
 
-	// nightscopeView is what GET/PUT /api/nightscope/settings answer. The
-	// webhook URL is a credential, so it is never returned: the screen gets
-	// whether one is set and the host it points at.
-	type nightscopeView struct {
-		WebhookHost   string   `json:"webhookHost"`
-		HasWebhook    bool     `json:"hasWebhook"`
-		IgnoreRepos   []string `json:"ignoreRepos"`
-		OwnListings   []string `json:"ownListings"`
-		Sources       []string `json:"sources"`
-		IntervalHours int      `json:"intervalHours"`
-	}
-	renderNightscope := func(set nightscope.Settings) nightscopeView {
-		return nightscopeView{
-			WebhookHost:   nightscope.MaskWebhookURL(set.WebhookURL),
-			HasWebhook:    strings.TrimSpace(set.WebhookURL) != "",
-			IgnoreRepos:   set.IgnoreRepos,
-			OwnListings:   set.OwnListings,
-			Sources:       set.Enabled,
+	// saveNightscope writes every field the one row owns. Keeping it in one
+	// place is what stops a settings save from dropping the trial or watch list.
+	saveNightscope := func(ctx context.Context, set nightscope.Settings) error {
+		return st.SaveNightscopeSettings(ctx, store.NightscopeSettings{
+			WebhookURL:    set.WebhookURL,
+			IgnoreRepos:   nightscope.JoinList(set.IgnoreRepos),
+			WatchRepos:    nightscope.JoinList(set.WatchRepos),
+			OwnListings:   nightscope.JoinList(set.OwnListings),
+			Sources:       nightscope.JoinList(set.Enabled),
 			IntervalHours: set.IntervalHours,
+			TrialStarted:  set.TrialStarted,
+		})
+	}
+
+	// nightscopeView is what GET/PUT /api/nightscope/settings answer. The
+	// webhook and source tokens are credentials, so they are never returned:
+	// the screen gets whether one is set and, for the webhook, its host.
+	type nightscopeView struct {
+		WebhookHost        string   `json:"webhookHost"`
+		HasWebhook         bool     `json:"hasWebhook"`
+		IgnoreRepos        []string `json:"ignoreRepos"`
+		WatchRepos         []string `json:"watchRepos"`
+		OwnListings        []string `json:"ownListings"`
+		Sources            []string `json:"sources"`
+		IntervalHours      int      `json:"intervalHours"`
+		HasGitHubToken     bool     `json:"hasGitHubToken"`
+		HasBraveKey        bool     `json:"hasBraveKey"`
+		GitHubTokenFromEnv bool     `json:"githubTokenFromEnv"`
+		BraveKeyFromEnv    bool     `json:"braveKeyFromEnv"`
+		Entitled           bool     `json:"entitled"`
+		TrialActive        bool     `json:"trialActive"`
+		TrialAvailable     bool     `json:"trialAvailable"`
+		TrialEndsAt        string   `json:"trialEndsAt,omitempty"`
+		TrialDays          int      `json:"trialDays"`
+		TrialDaysLeft      int      `json:"trialDaysLeft"`
+	}
+	renderNightscope := func(ctx context.Context, set nightscope.Settings) (nightscopeView, error) {
+		_, credState, err := nightscope.LoadCredentials()
+		if err != nil {
+			return nightscopeView{}, err
 		}
+		now := time.Now()
+		entitled, err := nightscopeEntitled(ctx, st, now)
+		if err != nil {
+			return nightscopeView{}, err
+		}
+		trialActive := nightscope.TrialActive(set.TrialStarted, now)
+		view := nightscopeView{
+			WebhookHost:        nightscope.MaskWebhookURL(set.WebhookURL),
+			HasWebhook:         strings.TrimSpace(set.WebhookURL) != "",
+			IgnoreRepos:        set.IgnoreRepos,
+			WatchRepos:         set.WatchRepos,
+			OwnListings:        set.OwnListings,
+			Sources:            set.Enabled,
+			IntervalHours:      set.IntervalHours,
+			HasGitHubToken:     credState.HasGitHubToken,
+			HasBraveKey:        credState.HasBraveKey,
+			GitHubTokenFromEnv: credState.GitHubFromEnv,
+			BraveKeyFromEnv:    credState.BraveFromEnv,
+			Entitled:           entitled,
+			TrialActive:        trialActive,
+			TrialAvailable:     set.TrialStarted.IsZero() && !entitled,
+			TrialDays:          nightscope.TrialDays,
+			TrialDaysLeft:      nightscope.TrialDaysLeft(set.TrialStarted, now),
+		}
+		if !set.TrialStarted.IsZero() {
+			view.TrialEndsAt = set.TrialStarted.Add(
+				time.Duration(nightscope.TrialDays) * 24 * time.Hour).UTC().Format(time.RFC3339)
+		}
+		return view, nil
 	}
 
 	mux.HandleFunc("GET /api/nightscope/settings", func(w http.ResponseWriter, r *http.Request) {
@@ -2193,21 +2250,31 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, renderNightscope(set))
+		view, err := renderNightscope(r.Context(), set)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
 	})
 
 	mux.HandleFunc("PUT /api/nightscope/settings", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 		var body struct {
-			// WebhookURL is write-only: absent or empty keeps the stored value,
-			// because the screen never has the old one to send back. To clear
-			// it, send the clear flag.
-			WebhookURL    string    `json:"webhookURL"`
-			ClearWebhook  bool      `json:"clearWebhook"`
-			IgnoreRepos   *[]string `json:"ignoreRepos"`
-			OwnListings   *[]string `json:"ownListings"`
-			Sources       *[]string `json:"sources"`
-			IntervalHours *int      `json:"intervalHours"`
+			// WebhookURL and the source tokens are write-only: absent or empty
+			// keeps the stored value, because the screen never has the old one
+			// to send back. To clear one, send its clear flag.
+			WebhookURL       string    `json:"webhookURL"`
+			ClearWebhook     bool      `json:"clearWebhook"`
+			IgnoreRepos      *[]string `json:"ignoreRepos"`
+			WatchRepos       *[]string `json:"watchRepos"`
+			OwnListings      *[]string `json:"ownListings"`
+			Sources          *[]string `json:"sources"`
+			IntervalHours    *int      `json:"intervalHours"`
+			GitHubToken      string    `json:"githubToken"`
+			ClearGitHubToken bool      `json:"clearGitHubToken"`
+			BraveKey         string    `json:"braveKey"`
+			ClearBraveKey    bool      `json:"clearBraveKey"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
@@ -2221,9 +2288,11 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 		next := nightscope.Settings{
 			WebhookURL:    current.WebhookURL,
 			IgnoreRepos:   current.IgnoreRepos,
+			WatchRepos:    current.WatchRepos,
 			OwnListings:   current.OwnListings,
 			Enabled:       current.Enabled,
 			IntervalHours: current.IntervalHours,
+			TrialStarted:  current.TrialStarted,
 		}
 		switch {
 		case body.ClearWebhook:
@@ -2243,6 +2312,15 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 				}
 			}
 			next.IgnoreRepos = *body.IgnoreRepos
+		}
+		if body.WatchRepos != nil {
+			for _, repo := range *body.WatchRepos {
+				if err := validRepoName(repo); err != nil {
+					writeError(w, http.StatusBadRequest, err)
+					return
+				}
+			}
+			next.WatchRepos = *body.WatchRepos
 		}
 		if body.OwnListings != nil {
 			next.OwnListings = *body.OwnListings
@@ -2274,13 +2352,38 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 			}
 			next.IntervalHours = *body.IntervalHours
 		}
-		if err := st.SaveNightscopeSettings(r.Context(), store.NightscopeSettings{
-			WebhookURL:    next.WebhookURL,
-			IgnoreRepos:   nightscope.JoinList(next.IgnoreRepos),
-			OwnListings:   nightscope.JoinList(next.OwnListings),
-			Sources:       nightscope.JoinList(next.Enabled),
-			IntervalHours: next.IntervalHours,
-		}); err != nil {
+
+		// Patch the credentials file, not the merged view: an environment key
+		// must not be copied into the file just because another field was saved.
+		storedCreds, err := nightscope.LoadStoredCredentials()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		credsChanged := false
+		switch {
+		case body.ClearGitHubToken:
+			storedCreds.GitHubToken = ""
+			credsChanged = true
+		case strings.TrimSpace(body.GitHubToken) != "":
+			storedCreds.GitHubToken = strings.TrimSpace(body.GitHubToken)
+			credsChanged = true
+		}
+		switch {
+		case body.ClearBraveKey:
+			storedCreds.BraveKey = ""
+			credsChanged = true
+		case strings.TrimSpace(body.BraveKey) != "":
+			storedCreds.BraveKey = strings.TrimSpace(body.BraveKey)
+			credsChanged = true
+		}
+		if credsChanged {
+			if err := nightscope.SaveCredentials(storedCreds); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		if err := saveNightscope(r.Context(), next); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
@@ -2289,7 +2392,40 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, renderNightscope(stored))
+		view, err := renderNightscope(r.Context(), stored)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+
+	// The trial is a local state, not a signed claim. One start per install;
+	// the settings row is the record, so the UI and Nucleus agree on it.
+	mux.HandleFunc("POST /api/nightscope/trial", func(w http.ResponseWriter, r *http.Request) {
+		current, err := nightscopeSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if current.TrialStarted.IsZero() {
+			current.TrialStarted = time.Now().UTC().Truncate(time.Second)
+			if err := saveNightscope(r.Context(), current); err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		stored, err := nightscopeSettings(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		view, err := renderNightscope(r.Context(), stored)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
 	})
 
 	mux.HandleFunc("POST /api/nightscope/test-webhook", func(w http.ResponseWriter, r *http.Request) {

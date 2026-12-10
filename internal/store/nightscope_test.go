@@ -126,11 +126,14 @@ func TestNightscopeRunAndSettingsRoundTrip(t *testing.T) {
 	if _, found, err := st.LoadNightscopeSettings(ctx); err != nil || found {
 		t.Fatalf("first-run settings: found=%t err=%v", found, err)
 	}
+	trial := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	if err := st.SaveNightscopeSettings(ctx, NightscopeSettings{
 		WebhookURL:    "https://hooks.slack.com/services/x",
 		IgnoreRepos:   "Alejogalim/sentinel,other/repo",
+		WatchRepos:    "base/app,other/fork",
 		Sources:       "github,itunes",
 		IntervalHours: 6,
+		TrialStarted:  trial,
 	}); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
@@ -139,7 +142,8 @@ func TestNightscopeRunAndSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("LoadSettings: found=%t err=%v", found, err)
 	}
 	if set.WebhookURL != "https://hooks.slack.com/services/x" || set.IntervalHours != 6 ||
-		set.Sources != "github,itunes" || set.IgnoreRepos != "Alejogalim/sentinel,other/repo" {
+		set.Sources != "github,itunes" || set.IgnoreRepos != "Alejogalim/sentinel,other/repo" ||
+		set.WatchRepos != "base/app,other/fork" || !set.TrialStarted.Equal(trial) {
 		t.Fatalf("settings = %+v", set)
 	}
 

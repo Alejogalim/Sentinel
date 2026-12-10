@@ -401,7 +401,17 @@ function Shell({
         <Nightscope
           apps={apps}
           status={core.status}
-          onOpenLineup={() => goTo('copies', 'lineup')}
+          onGoTo={(target) => {
+            if (target === 'overclock') {
+              goTo('settings', 'overclock')
+            } else if (target === 'tripwire') {
+              goTo('fortify', 'tripwire')
+            } else if (target === 'apps') {
+              goTo('apps')
+            } else {
+              goTo('copies', 'lineup')
+            }
+          }}
         />
       )}
       {group === 'copies' && sub === 'lineup' && <Lineup apps={apps} status={core.status} />}

@@ -295,7 +295,8 @@ GET    /api/license                      -> { plan, email?, expires?, active, un
 POST   /api/license { token }             -> same; 422 on expired/tampered/malformed
 DELETE /api/license                      -> same, Free
 // Gated: POST /api/lineup/run (lineup), POST /api/nightscope/run (nightscope) → 402 { error,
-// feature, plan } without an unlocking licence; the CLIs exit 3.
+// feature, plan } without an unlocking licence; nightscope also accepts a live local trial.
+// The CLIs exit 3.
 // Nucleus POST /license needs `Authorization: Bearer $NUCLEUS_ADMIN_TOKEN` (503 when unset).
 // app = { id, name, kind:"web|desktop", root?, url?, license?, contact?, created }
 //   license and contact are what Maze's honest files tell agents: the terms of use
@@ -381,10 +382,15 @@ GET  /api/nightscope/runs?appId=&limit=   -> [ run ]
 GET  /api/nightscope/status               -> { sources, apps:[{appId,app,lastRun?,due}], intervalHours }
                                              // relayed from Nucleus; 502 when it is down
 POST /api/nightscope/run    { appId }     -> RunResult (synchronous; 502 when Nucleus is down)
-GET  /api/nightscope/settings             -> settings view (the webhook URL is never returned)
-PUT  /api/nightscope/settings { webhookURL?, clearWebhook?, ignoreRepos?, sources?, intervalHours? }
-                                             // an empty webhookURL keeps the stored one; a new URL
-                                             // must be http(s); intervalHours >= 1
+GET  /api/nightscope/settings             -> settings view (the webhook URL and source tokens are
+                                             never returned; has* + fromEnv flags only)
+PUT  /api/nightscope/settings { webhookURL?, clearWebhook?, ignoreRepos?, watchRepos?,
+                               sources?, intervalHours?, githubToken?, clearGitHubToken?,
+                               braveKey?, clearBraveKey? }
+                                             // an empty credential/webhook keeps the stored value;
+                                             // clear* removes it; a new webhook must be http(s);
+                                             // intervalHours >= 1; watch/ignore repos owner/name
+POST /api/nightscope/trial                -> settings view (starts one 14-day local trial per install)
 POST /api/nightscope/test-webhook         -> { ok, webhookHost } (409: no webhook configured)
 POST /api/nightscope/open-in-lineup { hitId } -> { suspect:{root?,url?} }
                                              // GitHub hit: shallow clone into
@@ -397,20 +403,34 @@ GET  /nightscope/status            -> { sources, apps, intervalHours }
 //         repo?, path?, snippet?, score?, firstSeen, lastSeen }
 // github-repos: GitHub's REST code search does not index every public repo, so this source finds
 //   candidates with repository search (app name in name/description) plus forks of
-//   SENTINEL_NIGHTSCOPE_WATCH_REPOS (owner/repo,...), downloads each default-branch tarball
-//   (max 10 repos, 25 MB, 30 s) and scans text files <= 512 KB in memory for every canary.
-//   Its URLs share the github form https://github.com/<repo>/blob/HEAD/<path>, so both dedupe.
-// run = { id, appId, started, finished, status:"ok|partial|error", error?, newHits, totalHits,
-//         sources:[{name, enabled, reason?, hits, error?}] }
+//   the settings watchRepos list or SENTINEL_NIGHTSCOPE_WATCH_REPOS (owner/repo,...), downloads
+//   each default-branch tarball (max 10 repos, 25 MB, 30 s) and scans text files <= 512 KB in
+//   memory for every canary. Its URLs share the github form
+//   https://github.com/<repo>/blob/HEAD/<path>, so both dedupe.
+// run = { id, appId, started, finished, status:"ok|partial|error|skipped", error?, newHits,
+//         totalHits, sources:[{name, enabled, reason?, hits, error?}] }
 // RunResult = run + { app, hits:[hit], notified, notifyError? }
-// settings view = { webhookHost, hasWebhook, ignoreRepos[], sources[], intervalHours }
+// settings view = { webhookHost, hasWebhook, ignoreRepos[], watchRepos[], ownListings[],
+//                   sources[], intervalHours, hasGitHubToken, hasBraveKey, githubTokenFromEnv,
+//                   braveKeyFromEnv, entitled, trialActive, trialAvailable, trialEndsAt?,
+//                   trialDays, trialDaysLeft }
 // A hit is unique per (app, source, url, canary): a repo that keeps a mark is bumped, not
 // re-alerted, and the webhook is posted only for hits a run added. Discord gets {content, embeds},
 // Slack {text}, chosen from the URL host. Sweeps run every `intervalHours` (default 6), one app at
 // a time; the scheduler checks every 5 minutes.
-// Env: SENTINEL_GITHUB_TOKEN or GITHUB_TOKEN (code search; no token = source disabled with a reason),
-//      SENTINEL_BRAVE_KEY (web search; absent = source disabled), SENTINEL_NUCLEUS_URL
-//      (default http://127.0.0.1:7700).
+// Credentials: githubToken and braveKey are stored together in a 0600
+//   nightscope-secrets.json beside the SQLite store (SENTINEL_NIGHTSCOPE_SECRETS
+//   overrides the path), never in the DB or a response. Env remains the headless
+//   fallback: SENTINEL_GITHUB_TOKEN or GITHUB_TOKEN, SENTINEL_BRAVE_KEY.
+// Scheduler: the desktop app starts and supervises a sibling sentinel-nucleus on
+//   loopback; SENTINEL_NUCLEUS_URL points at a remote one and disables autostart.
+//   `sentinel-vantage core` does not autostart.
+// Trial: one 14-day local trial per install; both Run now and the scheduler
+//   accept it in place of an Overclock licence. POST /api/nightscope/trial.
+// Defaults: github, github-repos, itunes. Web is opt-in because Brave needs a
+//   paid key; a new install never starts a paid source by itself.
+// Env: SENTINEL_NIGHTSCOPE_WATCH_REPOS is the first-run fallback for the stored
+//      watch list; SENTINEL_NUCLEUS_URL defaults to http://127.0.0.1:7700.
 // CLI: sentinel-vantage nightscope run --app <id|name>  prints RunResult JSON
 ```
 

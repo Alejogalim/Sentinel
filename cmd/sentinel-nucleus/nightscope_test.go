@@ -37,7 +37,15 @@ func newRadarForTest(t *testing.T) (*radar, *store.Store, store.App) {
 	if err != nil {
 		t.Fatalf("CreateApp: %v", err)
 	}
-	r := &radar{st: st, sources: func(nightscope.Settings) []nightscope.Source {
+	// The scheduler now honours the same trial/licence gate as the screen.
+	// A test store starts with a live local trial so route tests exercise the
+	// sweep, not the paywall.
+	if err := st.SaveNightscopeSettings(context.Background(), store.NightscopeSettings{
+		TrialStarted: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("SaveNightscopeSettings: %v", err)
+	}
+	r := &radar{st: st, sources: func(nightscope.Settings, nightscope.Credentials) []nightscope.Source {
 		return []nightscope.Source{&fakeSource{hits: []nightscope.Hit{{
 			Source: nightscope.SourceGitHub, Kind: nightscope.KindCanary, Canary: "mark-1",
 			URL: "https://github.com/x/clone/blob/main/a.ts", Repo: "x/clone",
@@ -106,8 +114,8 @@ func TestNightscopeRoutesRefuseRemoteCalls(t *testing.T) {
 // sentence that says how to enable it.
 func TestNightscopeStatusReportsSources(t *testing.T) {
 	r, _, _ := newRadarForTest(t)
-	r.sources = func(nightscope.Settings) []nightscope.Source {
-		return []nightscope.Source{nightscope.NewWeb()} // no key in tests
+	r.sources = func(nightscope.Settings, nightscope.Credentials) []nightscope.Source {
+		return []nightscope.Source{nightscope.NewWeb("")} // no key in tests
 	}
 	mux := http.NewServeMux()
 	nightscopeRoutes(mux, r)
@@ -127,7 +135,7 @@ func TestNightscopeStatusReportsSources(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Sources) != 1 || out.Sources[0].Enabled || !strings.Contains(out.Sources[0].Reason, "SENTINEL_BRAVE_KEY") {
+	if len(out.Sources) != 1 || out.Sources[0].Enabled || !strings.Contains(out.Sources[0].Reason, "Brave") {
 		t.Fatalf("sources = %+v", out.Sources)
 	}
 	if len(out.Apps) != 1 || !out.Apps[0].Due {

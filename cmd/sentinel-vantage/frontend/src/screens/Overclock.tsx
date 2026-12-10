@@ -80,7 +80,7 @@ const GATED: Record<GatedFeatureKey, { name: string; what: string }> = {
   },
   nightscope: {
     name: 'Nightscope',
-    what: 'A scheduled search for your Tripwire marks and lookalikes, with webhook alerts instead of a dashboard to remember.',
+    what: 'A scheduled search for your Tripwire marks and lookalikes, with webhook alerts instead of a dashboard to remember. A 14-day local trial is available on the Nightscope screen.',
   },
   lineup: {
     name: 'Lineup',
