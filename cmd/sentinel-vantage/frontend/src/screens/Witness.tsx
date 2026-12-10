@@ -6,8 +6,12 @@ import {
   Copy,
   Download,
   FileCheck2,
+  History,
   Minus,
+  Settings2,
   ShieldCheck,
+  Tag,
+  Terminal,
 } from 'lucide-react'
 import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView } from '../lib/api'
 import type { AppView } from '../lib/useApps'
@@ -17,7 +21,8 @@ import type { EventsState } from '../lib/useEvents'
 import { EvidencePanel } from '../components/EvidencePanel'
 import { RecordSummary } from '../components/witness/RecordSummary'
 import { VersionRow } from '../components/witness/VersionRow'
-import { compareReason, firstStamped, rekorLabel, verifyCommand } from '../components/witness/model'
+import { ProofCallout, ProofSection } from '../components/witness/ProofSection'
+import { compareReason, firstStamped, rekorLabel, stampDateUTC, verifyCommand } from '../components/witness/model'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -884,6 +889,7 @@ function ProofDetail({
   const [bundle, setBundle] = useState<WitnessBundle | null>(null)
   const [bundleProblem, setBundleProblem] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [showAllHashes, setShowAllHashes] = useState(false)
   const v = version.proof
   const result = check?.result
   const state = statusOf(version, check)
@@ -922,6 +928,12 @@ function ProofDetail({
   const attested = v.tsaGenTime ?? v.created
   const first = firstStamped(version)
   const firstAttested = first.tsaGenTime ?? first.created
+  const firstDate = stampDateUTC(version.first.created)
+  const latestDate = stampDateUTC(version.latest.created)
+  const recordingsSummary =
+    version.views.length === 1 || firstDate === latestDate
+      ? `${plural(version.views.length, 'recording')} · ${firstDate}`
+      : `First ${firstDate} · latest ${latestDate}`
   const firstFact = first.tsaGenTime
     ? `first stamped ${stampUTC(firstAttested)}`
     : `first recorded ${stampUTC(firstAttested)}`
@@ -1154,179 +1166,278 @@ function ProofDetail({
           </div>
         )}
 
-        <details className="mt-4 border-t border-seam pt-3">
-          <summary className="cursor-pointer text-[12px] text-ivory">
-            What this proves
-          </summary>
-          <p className="mt-2 max-w-[80ch] text-[11px] leading-relaxed text-ash">
-            {first.tsaGenTime
-              ? `This exact content existed by ${stampUTC(firstAttested)}.`
-              : `This exact content was recorded on ${stampUTC(firstAttested)}; that time is not signed.`}{' '}
-            It does not prove authorship, or that a later copy came from you. A timestamp proves
-            existence at a time, not authorship.
-          </p>
-        </details>
-
-        <details className="mt-3 border-t border-seam pt-3">
-          <summary className="cursor-pointer text-[12px] text-ivory">
-            Check it yourself
-          </summary>
-          <p className="mt-2 text-[11px] leading-relaxed text-ash">
-            Keep the proof file and run:
-          </p>
-          <code className="mt-1 block break-all border border-seam bg-void px-2 py-1.5 font-mono text-[11px] text-ivory">
-            {verifyCommand(v)}
-          </code>
-          <p className="mt-1 text-[11px] leading-relaxed text-ash">
-            It needs no network; add <span className="font-mono">--root</span> or{' '}
-            <span className="font-mono">--url</span> to compare today’s copy.
-          </p>
-        </details>
-
-        <details className="mt-3 border-t border-seam pt-3">
-          <summary className="cursor-pointer text-[12px] text-ivory">
-            Recordings of this version · {version.views.length}
-          </summary>
-          <ul className="mt-2 space-y-1 text-[11px] text-ash">
-            {version.views.map((r) => (
-              <li key={r.id} className="flex flex-wrap justify-between gap-2">
-                <span>{stampUTC(r.created)}</span>
-                <span className="font-mono">
-                  {r.tsa ? 'time stamped' : 'no timestamp'} · {r.rekor ? 'logged' : 'no log'}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </details>
-
-        <details className="mt-3 border-t border-seam pt-3">
-          <summary className="cursor-pointer text-[12px] text-ivory">Tracing marks</summary>
-          {v.kind === 'url' ? (
-            <p className="mt-2 text-[11px] leading-snug text-ash">
-              A URL record hashes the page it fetched. It can carry mark values but cannot locate
-              them in source files. Open a folder record to see where marks were found.
-            </p>
-          ) : marks.length === 0 ? (
-            <>
-              <p className="mt-2 text-[11px] leading-snug text-ash">
-                This version carried no tracing marks. Set them up in Tripwire before your next
-                record if you want a copy to be traceable.
-              </p>
-              <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => onGoTo('tripwire')}>
-                Set up marks in Tripwire
-              </Button>
-            </>
-          ) : (
-            <>
-              {found.length > 0 && (
-                <ul className="mt-2 space-y-1">
-                  {found.map((m) => (
-                    <li key={`${m.value}-${m.file}-${m.line}`} className="font-mono text-[11px] text-ivory">
-                      {m.value}
-                      <span className="ml-2 text-ash">
-                        {m.file}
-                        {m.line ? `:${m.line}` : ''}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {missing.length > 0 && (
-                <>
-                  <p className="mt-2 text-[11px] text-amber">
-                    {plural(missing.length, 'mark')} named but not found in the files. They are
-                    declared, not planted, so they do not trace this copy.
-                  </p>
-                  <div className="mt-2">
-                    <Button type="button" variant="ghost" size="sm" onClick={() => onGoTo('tripwire')}>
-                      Plant marks for your next record
-                    </Button>
-                  </div>
-                  <details className="mt-2">
-                    <summary className="cursor-pointer text-[11px] text-ash">Show the marks</summary>
-                    <ul className="mt-1 flex flex-wrap gap-1.5">
-                      {missing.map((m) => (
-                        <li key={m.value} className="border border-seam px-1.5 py-0.5 font-mono text-[10px] text-ash">
-                          {m.value}
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                </>
-              )}
-            </>
-          )}
-        </details>
+        {bundleProblem && (
+          <div role="alert" className="mt-4 border border-amber/40 px-4 py-3">
+            <p className="text-[12px] text-amber">The proof file could not be read.</p>
+            <p className="mt-0.5 break-words text-[11px] text-ash">{bundleProblem}</p>
+          </div>
+        )}
 
         {notes.length > 0 && (
-          <details className="mt-3 border-t border-seam pt-3">
-            <summary className="cursor-pointer text-[12px] text-ivory">
-              Partial record · {plural(notes.length, 'detail')} left out
-            </summary>
-            <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] leading-snug text-ash">
+          <ProofCallout
+            icon={AlertTriangle}
+            tone="amber"
+            title="Partial record"
+            summary={`${plural(notes.length, 'detail')} left out`}
+            className="mt-4"
+          >
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] leading-relaxed text-ash">
               {notes.map((n) => (
                 <li key={n}>{n}</li>
               ))}
             </ul>
-          </details>
+          </ProofCallout>
         )}
 
-        <details className="mt-3 border-t border-seam pt-3">
-          <summary className="cursor-pointer text-[12px] text-ivory">Technical details</summary>
-          <dl className="mt-2 space-y-1.5 text-[11px]">
-            <div className="flex justify-between gap-4">
-              <dt className="text-ash">Digest rule</dt>
-              <dd className="text-ivory">{v.digestAlg || 'legacy (sha256-v1)'}</dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-ash">Timestamp authority</dt>
-              <dd className="truncate text-ivory" title={v.tsaUrl}>{v.tsaUrl || 'none'}</dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-ash">Trust anchor</dt>
-              <dd className="text-ivory">{v.tsaAnchor || 'none'}</dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-ash">Rekor entry</dt>
-              <dd className="flex min-w-0 items-center justify-end gap-2">
-                <span className="truncate font-mono text-ivory" title={v.rekorUuid}>
-                  {v.rekorUuid || 'none'}
-                </span>
-                {v.rekorUuid && <CopyValue value={v.rekorUuid} label="Copy" what="public log ID" />}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt className="text-ash">Proof digest</dt>
-              <dd className="break-all font-mono text-ivory">{v.digest}</dd>
-            </div>
-            {result?.subjectError && (
-              <div className="flex justify-between gap-4">
-                <dt className="text-ash">Comparison</dt>
-                <dd className="break-all text-ivory">{result.subjectError}</dd>
+        <div className="mt-5 border-t border-seam pt-4">
+          <h3 className="text-[11px] text-ash">More about this proof</h3>
+
+          <ProofCallout
+            icon={ShieldCheck}
+            tone={state.kind === 'verified' || state.kind === 'warning' ? 'verdigris' : 'default'}
+            title="What this proves"
+            summary={
+              first.tsaGenTime
+                ? `Existed by ${stampDateUTC(firstAttested)} · not authorship`
+                : `Recorded ${stampDateUTC(firstAttested)} · time not signed`
+            }
+            className="mt-2"
+          >
+            <dl className="grid gap-2">
+              <div className="flex gap-2">
+                <Check
+                  className={cn(
+                    'mt-0.5 size-4 shrink-0',
+                    state.kind === 'verified' || state.kind === 'warning'
+                      ? 'text-verdigris'
+                      : 'text-ash',
+                  )}
+                  strokeWidth={1.5}
+                  aria-hidden
+                />
+                <div>
+                  <dt className="text-[11px] text-ash">Proves</dt>
+                  <dd className="text-[12px] leading-relaxed text-ivory">
+                    {first.tsaGenTime
+                      ? `This exact content existed by ${stampUTC(firstAttested)}.`
+                      : `This exact content was recorded on ${stampUTC(firstAttested)}; that time is not signed.`}
+                  </dd>
+                </div>
               </div>
-            )}
-          </dl>
-          {loading && <p role="status" className="mt-2 text-[11px] text-ash">Reading the proof file…</p>}
-          {bundleProblem && <p className="mt-2 text-[11px] text-amber">{bundleProblem}</p>}
-          {files.length > 0 && (
-            <div className="mt-3">
-              <p className="text-[11px] text-ash">File hashes</p>
-              <ul className="mt-1 space-y-0.5">
-                {files.slice(0, FILES_SHOWN).map((f) => (
-                  <li key={f.path} className="flex justify-between gap-3 text-[11px]">
-                    <span className="truncate font-mono text-ivory" title={f.path}>{f.path}</span>
-                    <span className="shrink-0 font-mono text-ash">{shortDigest(f.sha256)}</span>
+              <div className="flex gap-2">
+                <Minus className="mt-0.5 size-4 shrink-0 text-ash" strokeWidth={1.5} aria-hidden />
+                <div>
+                  <dt className="text-[11px] text-ash">Does not prove</dt>
+                  <dd className="text-[12px] leading-relaxed text-ivory">
+                    Authorship, or that a later copy came from you.
+                  </dd>
+                </div>
+              </div>
+            </dl>
+            <p className="mt-2 text-[11px] leading-relaxed text-ash">
+              A timestamp is a postmark: it dates the envelope, not the author.
+            </p>
+          </ProofCallout>
+
+          <ProofSection
+            icon={Terminal}
+            title="Check it yourself"
+            summary="One command. No network needed."
+            count="1 command"
+            className="mt-3"
+          >
+            <p className="text-[11px] leading-relaxed text-ash">Keep the proof file and run:</p>
+            <div className="mt-2 flex flex-wrap items-start gap-2">
+              <code className="min-w-0 flex-1 break-all border border-seam bg-void px-2 py-1.5 font-mono text-[11px] leading-relaxed text-ivory">
+                {verifyCommand(v)}
+              </code>
+              <CopyValue value={verifyCommand(v)} label="Copy" what="verification command" />
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-ash">
+              It should print <span className="font-mono text-ivory">VERIFIED</span>. It needs no
+              network; add <span className="font-mono">--root</span> or{' '}
+              <span className="font-mono">--url</span> to compare today’s copy.
+            </p>
+          </ProofSection>
+
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <ProofSection
+              icon={History}
+              title="Recordings"
+              summary={recordingsSummary}
+              count={String(version.views.length)}
+            >
+              <ul className="space-y-1.5 text-[11px]">
+                {version.views.map((r) => (
+                  <li
+                    key={r.id}
+                    className="flex flex-wrap items-center justify-between gap-2 border-b border-seam/40 pb-1.5 last:border-0 last:pb-0"
+                  >
+                    <span className="font-mono text-ivory">{stampUTC(r.created)}</span>
+                    <span className="flex flex-wrap items-center gap-2 text-ash">
+                      <span>
+                        {r.tsa ? 'time stamped' : 'no timestamp'} · {r.rekor ? 'logged' : 'no log'}
+                      </span>
+                      {r.id === v.id && (
+                        <span className="border border-gold/40 px-1.5 py-0.5 text-[10px] text-gold">
+                          This proof
+                        </span>
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>
-              {files.length > FILES_SHOWN && (
-                <p className="mt-1 text-[11px] text-ash">
-                  Showing {FILES_SHOWN} of {files.length} files. The fingerprint covers all of them.
+            </ProofSection>
+
+            <ProofSection
+              icon={Tag}
+              title="Tracing marks"
+              summary={
+                v.kind === 'url'
+                  ? 'URL record · locations not stored'
+                  : marks.length === 0
+                    ? 'No marks in this version'
+                    : `${plural(found.length, 'mark')} found${missing.length > 0 ? ` · ${missing.length} missing` : ''}`
+              }
+              count={marks.length > 0 ? String(marks.length) : undefined}
+            >
+              {v.kind === 'url' ? (
+                <p className="text-[11px] leading-relaxed text-ash">
+                  A URL record hashes the page it fetched. It can carry mark values but cannot locate
+                  them in source files. Open a folder record to see where marks were found.
                 </p>
+              ) : marks.length === 0 ? (
+                <>
+                  <p className="text-[11px] leading-relaxed text-ash">
+                    This version carried no tracing marks. Set them up in Tripwire before your next
+                    record if you want a copy to be traceable.
+                  </p>
+                  <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => onGoTo('tripwire')}>
+                    Set up marks in Tripwire
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {found.length > 0 && (
+                    <ul className="space-y-1">
+                      {found.map((m) => (
+                        <li key={`${m.value}-${m.file}-${m.line}`} className="font-mono text-[11px] text-ivory">
+                          {m.value}
+                          <span className="ml-2 text-ash">
+                            {m.file}
+                            {m.line ? `:${m.line}` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {missing.length > 0 && (
+                    <>
+                      <p className="mt-2 text-[11px] text-amber">
+                        {plural(missing.length, 'mark')} named but not found in the files. They are
+                        declared, not planted, so they do not trace this copy.
+                      </p>
+                      <div className="mt-2">
+                        <Button type="button" variant="ghost" size="sm" onClick={() => onGoTo('tripwire')}>
+                          Plant marks for your next record
+                        </Button>
+                      </div>
+                      <ul className="mt-2 flex flex-wrap gap-1.5">
+                        {missing.map((m) => (
+                          <li key={m.value} className="border border-seam px-1.5 py-0.5 font-mono text-[10px] text-ash">
+                            {m.value}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </>
               )}
-            </div>
-          )}
-        </details>
+            </ProofSection>
+          </div>
+
+          <ProofSection
+            icon={Settings2}
+            title="Technical details"
+            summary={`${v.digestAlg || 'v1'} · ${authorityName(v.tsaUrl)}`}
+            count={files.length > 0 ? `${files.length} ${files.length === 1 ? 'hash' : 'hashes'}` : undefined}
+            className="mt-3"
+          >
+            <dl className="space-y-1.5 text-[11px]">
+              <div className="flex justify-between gap-4">
+                <dt className="text-ash">Digest rule</dt>
+                <dd className="text-ivory">{v.digestAlg || 'legacy (sha256-v1)'}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-ash">Timestamp authority</dt>
+                <dd className="truncate text-ivory" title={v.tsaUrl}>{v.tsaUrl || 'none'}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-ash">Trust anchor</dt>
+                <dd className="text-ivory">{v.tsaAnchor || 'none'}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-ash">Rekor entry</dt>
+                <dd className="flex min-w-0 items-center justify-end gap-2">
+                  <span className="truncate font-mono text-ivory" title={v.rekorUuid}>
+                    {v.rekorUuid || 'none'}
+                  </span>
+                  {v.rekorUuid && <CopyValue value={v.rekorUuid} label="Copy" what="public log ID" />}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-ash">Proof digest</dt>
+                <dd className="flex min-w-0 items-center justify-end gap-2">
+                  <span className="break-all font-mono text-ivory">{v.digest}</span>
+                  <CopyValue value={v.digest} label="Copy" what="proof digest" />
+                </dd>
+              </div>
+              {result?.subjectError && (
+                <div className="flex justify-between gap-4">
+                  <dt className="text-ash">Comparison</dt>
+                  <dd className="break-all text-ivory">{result.subjectError}</dd>
+                </div>
+              )}
+            </dl>
+            {loading && <p role="status" className="mt-2 text-[11px] text-ash">Reading the proof file…</p>}
+            {files.length > 0 && (
+              <div className="mt-3">
+                <p className="text-[11px] text-ash">File hashes · {files.length}</p>
+                <ul
+                  tabIndex={0}
+                  role="group"
+                  aria-label="File hashes"
+                  className="scroll-thin mt-1 max-h-64 space-y-0.5 overflow-auto pr-1"
+                >
+                  {files.slice(0, showAllHashes ? FILES_SHOWN : 8).map((f) => (
+                    <li key={f.path} className="flex justify-between gap-3 text-[11px]">
+                      <span className="truncate font-mono text-ivory" title={f.path}>{f.path}</span>
+                      <span className="shrink-0 font-mono text-ash">{shortDigest(f.sha256)}</span>
+                    </li>
+                  ))}
+                </ul>
+                {!showAllHashes && files.length > 8 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="mt-2"
+                    onClick={() => setShowAllHashes(true)}
+                  >
+                    {files.length <= FILES_SHOWN
+                      ? `Show all ${files.length} file hashes`
+                      : `Show first ${FILES_SHOWN} of ${files.length} file hashes`}
+                  </Button>
+                )}
+                {showAllHashes && files.length > FILES_SHOWN && (
+                  <p className="mt-1 text-[11px] text-ash">
+                    Showing {FILES_SHOWN} of {files.length} files. The fingerprint covers all of them.
+                  </p>
+                )}
+              </div>
+            )}
+          </ProofSection>
+        </div>
 
         <div className="mt-5 flex justify-end">
           <DialogClose asChild>

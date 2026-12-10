@@ -173,3 +173,33 @@ plus an ember→amber fix in `EvidencePanel`.
 Checked live with Tradequote and Sentinel data at 1440 and 1280, including a
 verified proof with the live page unavailable (`Not compared — the page isn't
 answering`, record remains Verified). No backend or shared-contract changes.
+
+### Dec 10 — proof-dialog disclosures as cards
+
+The six plain `<details>` rows are now a designed set of boxes:
+
+- **What this proves** is a static, always-visible callout: two rows, `Proves`
+  and `Does not prove`, plus the postmark line. It is neutral until the proof is
+  checked, then the shield and check turn verdigris.
+- **Partial record** is a conditional amber callout above the cards, not a
+  collapsed row. A caveat must never be hidden behind a click.
+- **Check it yourself** is a full-width card, closed by default, with a one-line
+  summary and count. The command has its own copy button and an expected
+  `VERIFIED` line.
+- **Recordings** and **Tracing marks** are two-column cards with counts and
+  summaries; the recording the dialog cites gets a small gold `This proof` tag.
+- **Technical details** is a full-width card with a `v1 · DigiCert` summary and
+  a focused hash count. File hashes show eight first, then `Show first 100 of N`
+  in a keyboard-focusable scroll region; the proof digest has a copy action.
+- All collapsible cards use native `details`/`summary`: 56px header, icon, title,
+  one-line summary, count/status, right-to-down chevron, square border
+  `border-ash/25` on `bg-panel/40`, `seam` inside. The native marker is hidden.
+- `bundleProblem` is surfaced above the cards instead of being hidden inside the
+  closed Technical card. The nested “Show the marks” disclosure was removed;
+  missing marks are shown directly.
+- `components/witness/ProofSection.tsx` holds `ProofSection` and `ProofCallout`.
+
+`npm run build` passes; checked at 1440 with URL and folder records, all cards
+open/closed, the Technical hash list, the copy controls and a mocked partial
+record. `go test ./internal/witness ./internal/evidence` passes. No backend or
+shared-contract changes.
