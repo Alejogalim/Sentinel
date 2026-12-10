@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ChevronDown, Copy } from 'lucide-react'
 import { api, type AgentLaunchResult, type AgentsResponse } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
@@ -25,13 +26,18 @@ function launchProblem(e: unknown): string {
 
 /** The dry run: exactly what the agent will be asked, for copying. Read-only. */
 function PromptDialog({
+  open,
   onClose,
+  onClosed,
   appId,
   items,
   analyze,
   choice,
 }: {
+  open: boolean
   onClose: () => void
+  /** Runs after the exit animation, so the caller can drop the captured choice. */
+  onClosed?: () => void
   appId: number
   items?: string[]
   analyze?: boolean
@@ -80,7 +86,7 @@ function PromptDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()} onExitComplete={onClosed}>
       <DialogContent aria-describedby={descriptionId} className="w-[min(760px,calc(100vw-2rem))]">
         <DialogTitle>What your agent will be asked</DialogTitle>
         <DialogDescription id={descriptionId}>
@@ -186,6 +192,9 @@ function LaunchButton({
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ tone: 'ok' | 'bad'; text: string } | null>(null)
   const [showPrompt, setShowPrompt] = useState(false)
+  /** Held while the dialog closes so its exit animation can run. */
+  const [promptFor, setPromptFor] = useState<AgentChoice | null>(null)
+  const reduce = useReducedMotion()
   const wrap = useRef<HTMLDivElement>(null)
   const chevron = useRef<HTMLButtonElement>(null)
   const currentApp = useRef(appId)
@@ -323,30 +332,45 @@ function LaunchButton({
         >
           <ChevronDown className="size-4" strokeWidth={1.5} aria-hidden />
         </Button>
-        {open && (
-          <div
-            className={cn(
-              'absolute z-40 text-left',
-              placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-2',
-              align === 'center' ? 'left-1/2 -translate-x-1/2' : align === 'start' ? 'left-0' : 'right-0',
-            )}
-          >
-            <AgentPicker
-              agents={agents}
-              choice={choice}
-              canLaunch={!noTerminal && canHandOff && !disabled}
-              onUse={(c) => {
-                close(false)
-                void launch(c)
-              }}
-              onSave={(c) => {
-                saveChoice(c)
-                close(true)
-              }}
-              onEscape={() => close(true)}
-            />
-          </div>
-        )}
+        <AnimatePresence>
+          {open && (
+            <motion.div
+              key="picker"
+              initial={
+                reduce ? { opacity: 0 } : { opacity: 0, y: placement === 'up' ? 4 : -4, scale: 0.98 }
+              }
+              animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+              exit={
+                reduce ? { opacity: 0 } : { opacity: 0, y: placement === 'up' ? 4 : -4, scale: 0.98 }
+              }
+              transition={{ duration: reduce ? 0 : 0.14, ease: 'easeOut' }}
+              className={cn(
+                'absolute z-40 text-left',
+                placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-2',
+                align === 'center'
+                  ? 'left-1/2 -translate-x-1/2'
+                  : align === 'start'
+                    ? 'left-0'
+                    : 'right-0',
+              )}
+            >
+              <AgentPicker
+                agents={agents}
+                choice={choice}
+                canLaunch={!noTerminal && canHandOff && !disabled}
+                onUse={(c) => {
+                  close(false)
+                  void launch(c)
+                }}
+                onSave={(c) => {
+                  saveChoice(c)
+                  close(true)
+                }}
+                onEscape={() => close(true)}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       <div
@@ -365,7 +389,11 @@ function LaunchButton({
           type="button"
           className="text-[11px] text-ash underline decoration-seam underline-offset-2 transition-colors hover:text-ivory disabled:opacity-50 disabled:hover:text-ash"
           disabled={!canHandOff || !promptChoice}
-          onClick={() => setShowPrompt(true)}
+          onClick={() => {
+            if (!promptChoice) return
+            setPromptFor(promptChoice)
+            setShowPrompt(true)
+          }}
         >
           Show the prompt
         </button>
@@ -384,13 +412,15 @@ function LaunchButton({
         </p>
       )}
 
-      {showPrompt && promptChoice && (
+      {promptFor && (
         <PromptDialog
+          open={showPrompt}
           onClose={() => setShowPrompt(false)}
+          onClosed={() => setPromptFor(null)}
           appId={appId}
           items={items}
           analyze={analyze}
-          choice={promptChoice}
+          choice={promptFor}
         />
       )}
     </div>

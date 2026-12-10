@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '../../lib/utils'
+import { Collapse } from '../ui/collapse'
 
 /** The core's raw words, never the headline: one disclosure, no stack in the page. */
 export function TechnicalDetails({
@@ -10,20 +11,30 @@ export function TechnicalDetails({
   label?: string
   children: ReactNode
 }) {
+  const [open, setOpen] = useState(false)
+  const contentId = useId()
   return (
-    <details className="group mt-1.5">
-      <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-[11px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
+    <div className="mt-1.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={contentId}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-fit cursor-pointer items-center gap-1 text-[11px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+      >
         <ChevronDown
-          className="size-3 transition-transform group-open:rotate-180"
+          className={cn('size-3 transition-transform duration-200', open && 'rotate-180')}
           strokeWidth={1.5}
           aria-hidden
         />
         {label}
-      </summary>
-      <div className="mt-1.5 break-words font-mono text-[11px] leading-relaxed text-ash/90">
-        {children}
-      </div>
-    </details>
+      </button>
+      <Collapse open={open} id={contentId}>
+        <div className="mt-1.5 break-words font-mono text-[11px] leading-relaxed text-ash/90">
+          {children}
+        </div>
+      </Collapse>
+    </div>
   )
 }
 

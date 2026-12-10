@@ -60,3 +60,18 @@ removed: nothing referenced them from the live path.
 
 **Dependencies:** canaries are placeholders until `tripwire.Generate` (L2);
 served counters need L1.
+
+## Notes
+
+### Dec 10 — open/close motion
+
+- `TechnicalDetails` (used by Maze's own problem note, Apply, Plan and Verify)
+  is a controlled disclosure on `Collapse`: button with `aria-expanded`, chevron
+  from state, body glides 220 ms both ways. One change covers all five uses.
+- `AgentLaunch` is shared by six screens; its picker now mounts through
+  `AnimatePresence` (fade + 4 px rise + 0.98 scale, 140 ms, reduced-motion fade
+  only) and keeps its up/centered placement.
+- The "Show the prompt" dialog captures its choice so it stays mounted through
+  the 280 ms exit instead of unmounting on close.
+- No palette, layout or copy changes; checked mid-animation frames for the
+  disclosure, the picker and the dialog, plus `npm run build`.
