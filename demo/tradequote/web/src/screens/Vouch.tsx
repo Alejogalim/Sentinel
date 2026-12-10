@@ -18,6 +18,12 @@ import {
   passkeysSupported,
   secureContextOk,
 } from '../lib/webauthn'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 
 type Notice = {
   kind: 'ok' | 'error' | 'info'
@@ -262,168 +268,176 @@ export default function Vouch() {
         : 'Locked: this browser is not verified. Enrol or sign in above, then export.'
 
   return (
-    <section className="card vouch" id="verified-client" aria-labelledby="vouch-title">
-      <div className="vouch-head">
-        <div>
-          <h2 id="vouch-title">Verified client</h2>
-          <p className="small muted vouch-sub">Optional. Nothing is required to use Tradequote.</p>
+    <Card id="verified-client" aria-labelledby="vouch-title">
+      <CardHeader>
+        <CardTitle id="vouch-title">Verified client</CardTitle>
+        <CardDescription>Optional. Nothing is required to use Tradequote.</CardDescription>
+        <CardAction>
+          <Badge variant={verified ? 'default' : 'outline'} className="gap-1.5">
+            <span aria-hidden="true">{verified ? '✓' : checking ? '…' : '○'}</span>
+            {pillLabel}
+          </Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="grid gap-6">
+        <div className="grid gap-6 md:grid-cols-2">
+          <div className="grid content-start gap-2">
+            <h3 className="text-base font-medium">What it does</h3>
+            <ul className="grid list-disc gap-2 pl-5 text-sm">
+              <li>
+                This browser proves it is you with a passkey — the same Face ID, Touch ID or Windows Hello sign in
+                you already use.
+              </li>
+              <li>It unlocks the bulk materials export. Nothing else in Tradequote needs it.</li>
+              <li>The verified session lives in a cookie on this machine, not in an account somewhere else.</li>
+            </ul>
+          </div>
+          <div className="grid content-start gap-2">
+            <h3 className="text-base font-medium">What it does not do</h3>
+            <ul className="grid list-disc gap-2 pl-5 text-sm">
+              <li>No password to create, remember or reset. The passkey stays in your device or password manager.</li>
+              <li>No tracking, no analytics, no profile. Nothing leaves this machine.</li>
+              <li>You can revoke it any time by signing out. The passkey itself stays with you.</li>
+            </ul>
+          </div>
         </div>
-        <span className={verified ? 'vouch-pill verified' : 'vouch-pill'}>
-          <span aria-hidden="true">{verified ? '✓' : checking ? '…' : '○'}</span>
-          {pillLabel}
-        </span>
-      </div>
+        <p className="text-sm text-muted-foreground">
+          Quotes, materials and settings work exactly the same whether or not this browser is verified.
+        </p>
 
-      <div className="vouch-explain">
-        <div>
-          <h3>What it does</h3>
-          <ul>
-            <li>
-              This browser proves it is you with a passkey — the same Face ID, Touch ID or Windows Hello sign in
-              you already use.
-            </li>
-            <li>It unlocks the bulk materials export. Nothing else in Tradequote needs it.</li>
-            <li>The verified session lives in a cookie on this machine, not in an account somewhere else.</li>
-          </ul>
-        </div>
-        <div>
-          <h3>What it does not do</h3>
-          <ul>
-            <li>No password to create, remember or reset. The passkey stays in your device or password manager.</li>
-            <li>No tracking, no analytics, no profile. Nothing leaves this machine.</li>
-            <li>You can revoke it any time by signing out. The passkey itself stays with you.</li>
-          </ul>
-        </div>
-      </div>
-      <p className="small muted vouch-sub">
-        Quotes, materials and settings work exactly the same whether or not this browser is verified.
-      </p>
+        <p className="text-sm" role="status" aria-live="polite">
+          {checking
+            ? 'Checking this browser with the core…'
+            : statusProblem
+              ? statusProblem.text
+              : verified
+                ? `This browser is verified${userLabel ? ` as ${userLabel}` : ''}${
+                    status?.tier ? ` · ${status.tier}` : ''
+                  }.`
+                : 'This browser is not verified. Bulk export stays locked; everything else is unchanged.'}
+        </p>
+        {statusProblem && <p className="text-sm text-muted-foreground">{statusProblem.next}</p>}
 
-      <p className="vouch-status" role="status" aria-live="polite">
-        {checking
-          ? 'Checking this browser with the core…'
-          : statusProblem
-            ? statusProblem.text
-            : verified
-              ? `This browser is verified${userLabel ? ` as ${userLabel}` : ''}${
-                  status?.tier ? ` · ${status.tier}` : ''
-                }.`
-              : 'This browser is not verified. Bulk export stays locked; everything else is unchanged.'}
-      </p>
-      {statusProblem && <p className="small muted vouch-sub">{statusProblem.next}</p>}
+        <div id="vouch-actions" className="grid scroll-mt-24 gap-4 border-t border-border pt-6">
+          <h3 className="text-base font-medium">Enrol or sign in</h3>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor={nameId}>Name or work email</FieldLabel>
+              <Input
+                id={nameId}
+                ref={nameRef}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="sam@northport.example"
+                autoComplete="username"
+                disabled={busy !== null}
+                aria-describedby={hintId}
+              />
+              <FieldDescription id={hintId}>
+                Use the same name each time — it is how the passkey is matched to you.
+              </FieldDescription>
+            </Field>
+          </FieldGroup>
 
-      <div className="vouch-actions" id="vouch-actions">
-        <h3>Enrol or sign in</h3>
-        <div className="vouch-field">
-          <label htmlFor={nameId}>Name or work email</label>
-          <input
-            id={nameId}
-            ref={nameRef}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="sam@northport.example"
-            autoComplete="username"
-            disabled={busy !== null}
-            aria-describedby={hintId}
-          />
-          <p className="small muted vouch-hint" id={hintId}>
-            Use the same name each time — it is how the passkey is matched to you.
-          </p>
-        </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              onClick={() => void enrol()}
+              disabled={!supported || busy !== null}
+              aria-describedby={supported ? undefined : supportId}
+            >
+              {busy === 'register' ? 'Waiting for your passkey…' : 'Enrol a passkey'}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => void signIn()}
+              disabled={!supported || busy !== null}
+              aria-describedby={supported ? undefined : supportId}
+            >
+              {busy === 'login' ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
+            </Button>
+            {verified && (
+              <Button variant="ghost" onClick={() => void signOut()} disabled={busy !== null}>
+                {busy === 'logout' ? 'Signing out…' : 'Sign out'}
+              </Button>
+            )}
+          </div>
 
-        <div className="button-row">
-          <button
-            className="primary"
-            onClick={() => void enrol()}
-            disabled={!supported || busy !== null}
-            aria-describedby={supported ? undefined : supportId}
-          >
-            {busy === 'register' ? 'Waiting for your passkey…' : 'Enrol a passkey'}
-          </button>
-          <button
-            className="ghost"
-            onClick={() => void signIn()}
-            disabled={!supported || busy !== null}
-            aria-describedby={supported ? undefined : supportId}
-          >
-            {busy === 'login' ? 'Waiting for your passkey…' : 'Sign in with a passkey'}
-          </button>
-          {verified && (
-            <button className="ghost" onClick={() => void signOut()} disabled={busy !== null}>
-              {busy === 'logout' ? 'Signing out…' : 'Sign out'}
-            </button>
+          {!supported && (
+            <Alert role="note" id={supportId}>
+              <AlertDescription>
+                This browser cannot use passkeys, so both buttons are off. Enrol from a current Chrome, Safari, Edge or
+                Firefox on this computer — the rest of Tradequote is unaffected.
+              </AlertDescription>
+            </Alert>
+          )}
+          {supported && !secure && (
+            <Alert role="note">
+              <AlertDescription>
+                Passkeys are blocked on this address. Open Tradequote over https, or on localhost, then reload.
+              </AlertDescription>
+            </Alert>
           )}
         </div>
 
-        {!supported && (
-          <p className="small vouch-warn" id={supportId}>
-            This browser cannot use passkeys, so both buttons are off. Enrol from a current Chrome, Safari, Edge or
-            Firefox on this computer — the rest of Tradequote is unaffected.
-          </p>
+        {notice && (
+          <Alert
+            variant={notice.kind === 'error' ? 'destructive' : 'default'}
+            role={notice.kind === 'error' ? 'alert' : 'status'}
+          >
+            <AlertDescription className="grid gap-1">
+              <p>{notice.text}</p>
+              {notice.next && <p className="text-muted-foreground">{notice.next}</p>}
+              {notice.action && (
+                <p>
+                  <a
+                    className="font-medium text-primary underline underline-offset-4"
+                    href={notice.action.href}
+                    onClick={() => {
+                      nameRef.current?.focus()
+                    }}
+                  >
+                    {notice.action.label}
+                  </a>
+                </p>
+              )}
+            </AlertDescription>
+          </Alert>
         )}
-        {supported && !secure && (
-          <p className="small vouch-warn">
-            Passkeys are blocked on this address. Open Tradequote over https, or on localhost, then reload.
-          </p>
-        )}
-      </div>
 
-      {notice && (
-        <div
-          className={notice.kind === 'error' ? 'banner error vouch-notice' : 'banner vouch-notice'}
-          role={notice.kind === 'error' ? 'alert' : 'status'}
-        >
-          <p className="vouch-notice-text">{notice.text}</p>
-          {notice.next && <p className="small vouch-notice-next">{notice.next}</p>}
-          {notice.action && (
-            <p className="small vouch-notice-next">
+        <div className="grid gap-4 border-t border-border pt-6">
+          <h3 className="text-base font-medium">Bulk export</h3>
+          <p className="text-sm text-muted-foreground">
+            Downloads the whole catalog as JSON — every SKU, price, stock count and lead time. This is the one action
+            that needs a verified browser.
+          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <Button
+              variant="outline"
+              onClick={() => void download()}
+              disabled={exportDisabled}
+              aria-describedby={exportReasonId}
+            >
+              {busy === 'export' ? 'Exporting…' : 'Export all materials'}
+            </Button>
+          </div>
+          <p className="text-sm text-muted-foreground" id={exportReasonId}>
+            {exportReason}
+          </p>
+          {!verified && !checking && !notice?.action && (
+            <p className="text-sm">
               <a
-                className="link"
-                href={notice.action.href}
+                className="font-medium text-primary underline underline-offset-4"
+                href="#vouch-actions"
                 onClick={() => {
                   nameRef.current?.focus()
                 }}
               >
-                {notice.action.label}
+                Go to enrolment
               </a>
             </p>
           )}
         </div>
-      )}
-
-      <div className="vouch-export">
-        <h3>Bulk export</h3>
-        <p className="small muted vouch-sub">
-          Downloads the whole catalog as JSON — every SKU, price, stock count and lead time. This is the one action
-          that needs a verified browser.
-        </p>
-        <div className="button-row">
-          <button
-            className="ghost"
-            onClick={() => void download()}
-            disabled={exportDisabled}
-            aria-describedby={exportReasonId}
-          >
-            {busy === 'export' ? 'Exporting…' : 'Export all materials'}
-          </button>
-        </div>
-        <p className="small muted vouch-reason" id={exportReasonId}>
-          {exportReason}
-        </p>
-        {!verified && !checking && !notice?.action && (
-          <p className="small vouch-reason">
-            <a
-              className="link"
-              href="#vouch-actions"
-              onClick={() => {
-                nameRef.current?.focus()
-              }}
-            >
-              Go to enrolment
-            </a>
-          </p>
-        )}
-      </div>
-    </section>
+      </CardContent>
+    </Card>
   )
 }
