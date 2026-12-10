@@ -4,6 +4,7 @@ import { cn } from '../../lib/utils'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../ui/card'
+import { Disclosure } from '../ui/collapse'
 
 const input =
   'h-9 w-full border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60'
@@ -240,10 +241,11 @@ export function ScheduleCard({
           </Button>
         </div>
 
-        <details className="border-t border-seam/60 pt-3">
-          <summary className="cursor-pointer text-[11px] uppercase tracking-widest text-ash hover:text-ivory">
-            Advanced scope
-          </summary>
+        <Disclosure
+          className="border-t border-seam/60 pt-3"
+          summary="Advanced scope"
+          summaryClassName="uppercase tracking-widest"
+        >
           <div className="mt-3 space-y-3">
             <div>
               <label
@@ -293,7 +295,7 @@ export function ScheduleCard({
               Save advanced scope
             </Button>
           </div>
-        </details>
+        </Disclosure>
         {note && <p role="status" className="text-xs text-ash">{note}</p>}
       </CardBody>
     </Card>

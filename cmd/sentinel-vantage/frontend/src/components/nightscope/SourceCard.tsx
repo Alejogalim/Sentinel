@@ -2,6 +2,7 @@ import { AppWindow, Code2, GitFork, Globe2, type LucideIcon } from 'lucide-react
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Card } from '../ui/card'
+import { Disclosure } from '../ui/collapse'
 import { cn } from '../../lib/utils'
 import type { SourceCardData, SourceState } from '../../lib/nightscopeSources'
 import { SOURCE_STATE_LABEL } from '../../lib/nightscopeSources'
@@ -140,14 +141,15 @@ export function SourceCard({
       </p>
 
       {data.error && (
-        <details className="mt-2 text-[11px] text-ash/80">
-          <summary className="cursor-pointer text-ash hover:text-ivory">
-            Why the last search failed
-          </summary>
+        <Disclosure
+          className="mt-2"
+          summary="Why the last search failed"
+          summaryClassName="text-ash/80"
+        >
           <p className="mt-1 break-words font-mono text-[10px] leading-relaxed text-ash/70">
             {data.error}
           </p>
-        </details>
+        </Disclosure>
       )}
 
       <div className="mt-auto flex flex-wrap items-end justify-between gap-3 pt-4">

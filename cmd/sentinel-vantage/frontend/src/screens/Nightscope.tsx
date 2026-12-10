@@ -18,6 +18,7 @@ import { sourceCards, type RunLike, type SourceName } from '../lib/nightscopeSou
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { Collapse, Disclosure } from '../components/ui/collapse'
 import { SourceCard } from '../components/nightscope/SourceCard'
 import { SourceSetupDialog } from '../components/nightscope/SourceSetupDialog'
 import { AlertsCard, ScheduleCard } from '../components/nightscope/SettingsPanels'
@@ -179,8 +180,11 @@ export function Nightscope({
   const [lastResult, setLastResult] = useState<NightscopeRunResult | null>(null)
   const [savingSource, setSavingSource] = useState<SourceName | null>(null)
   const [setup, setSetup] = useState<'github' | 'brave' | null>(null)
+  const [setupOpen, setSetupOpen] = useState(false)
   const [trialBusy, setTrialBusy] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [sweepOpen, setSweepOpen] = useState(false)
+  const [alertsOpen, setAlertsOpen] = useState(false)
 
   const selectedRef = useRef<number | null>(selectedId)
   const seq = useRef(0)
@@ -625,7 +629,10 @@ export function Nightscope({
                     busy={savingSource === card.name}
                     lastSource={Boolean(settings && settings.sources.length === 1 && card.enabled)}
                     onToggle={() => void toggleSource(card.name)}
-                    onSetup={() => setSetup(card.setup)}
+                    onSetup={() => {
+                      setSetup(card.setup)
+                      setSetupOpen(true)
+                    }}
                     onOpenTripwire={() => onGoTo('tripwire')}
                     onStartTrial={() => void startTrial()}
                     onOpenOverclock={() => onGoTo('overclock')}
@@ -647,11 +654,17 @@ export function Nightscope({
             {remoteNote && <p className="mt-2 text-[11px] text-amber">{remoteNote}</p>}
           </section>
 
-          <details
+          <div
             id="nightscope-last-sweep"
-            className="group mb-6 scroll-mt-24 border border-seam bg-transparent"
+            className="mb-6 scroll-mt-24 border border-seam bg-transparent"
           >
-            <summary className="flex cursor-pointer list-none items-start justify-between gap-3 p-6 marker:content-none [&::-webkit-details-marker]:hidden">
+            <button
+              type="button"
+              aria-expanded={sweepOpen}
+              aria-controls="nightscope-last-sweep-body"
+              onClick={() => setSweepOpen((v) => !v)}
+              className="flex w-full cursor-pointer items-start justify-between gap-3 p-6 text-left"
+            >
               <div>
                 <h2 className="text-sm font-semibold tracking-wide text-ivory">Last sweep</h2>
                 <p className="mt-1 text-[12px] leading-snug text-ash">
@@ -680,61 +693,67 @@ export function Nightscope({
                   Details
                   <ChevronDown
                     aria-hidden
-                    className="size-4 transition-transform group-open:rotate-180"
+                    className={cn(
+                      'size-4 transition-transform duration-200',
+                      sweepOpen && 'rotate-180',
+                    )}
                   />
                 </span>
               </span>
-            </summary>
-            <div className="border-t border-seam p-6">
-              {lastRun ? (
-                <ul className="grid gap-2 text-xs sm:grid-cols-2">
-                  {cards.map((card) => (
-                    <li
-                      key={card.name}
-                      className="flex items-center justify-between gap-3 border border-seam/70 px-3 py-2"
-                    >
-                      <span className="text-ash">{card.label}</span>
-                      <span
-                        className={cn(
-                          'text-right',
-                          card.lastSearched ? 'text-ivory' : 'text-ash-dim',
-                        )}
+            </button>
+            <Collapse open={sweepOpen} id="nightscope-last-sweep-body">
+              <div className="border-t border-seam p-6">
+                {lastRun ? (
+                  <ul className="grid gap-2 text-xs sm:grid-cols-2">
+                    {cards.map((card) => (
+                      <li
+                        key={card.name}
+                        className="flex items-center justify-between gap-3 border border-seam/70 px-3 py-2"
                       >
-                        {card.lastSearched === undefined
-                          ? 'not run'
-                          : card.lastSearched
-                            ? `${card.lastHits ?? 0} hit${card.lastHits === 1 ? '' : 's'}`
-                            : 'not searched'}
-                        {card.error && <span className="ml-1 text-amber">· failed</span>}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-sm text-ash">
-                  A sweep searches every enabled source once and stores only what it finds. Nothing
-                  is downloaded unless you open a hit in Lineup.
-                </p>
-              )}
-              {runs.length > 1 && (
-                <details className="mt-3 border-t border-seam/40 pt-3">
-                  <summary className="cursor-pointer text-[11px] uppercase tracking-widest text-ash hover:text-ivory">
-                    Previous sweeps
-                  </summary>
-                  <ul className="mt-2 space-y-1 text-xs">
-                    {runs.slice(1, 8).map((run) => (
-                      <li key={run.id} className="flex items-center justify-between gap-3">
-                        <span className="text-ash">{stamp(run.started)}</span>
-                        <span className="text-ivory">
-                          {run.status} · {run.newHits} new · {run.totalHits} known
+                        <span className="text-ash">{card.label}</span>
+                        <span
+                          className={cn(
+                            'text-right',
+                            card.lastSearched ? 'text-ivory' : 'text-ash-dim',
+                          )}
+                        >
+                          {card.lastSearched === undefined
+                            ? 'not run'
+                            : card.lastSearched
+                              ? `${card.lastHits ?? 0} hit${card.lastHits === 1 ? '' : 's'}`
+                              : 'not searched'}
+                          {card.error && <span className="ml-1 text-amber">· failed</span>}
                         </span>
                       </li>
                     ))}
                   </ul>
-                </details>
-              )}
-            </div>
-          </details>
+                ) : (
+                  <p className="text-sm text-ash">
+                    A sweep searches every enabled source once and stores only what it finds.
+                    Nothing is downloaded unless you open a hit in Lineup.
+                  </p>
+                )}
+                {runs.length > 1 && (
+                  <Disclosure
+                    className="mt-3 border-t border-seam/40 pt-3"
+                    summary="Previous sweeps"
+                    summaryClassName="uppercase tracking-widest"
+                  >
+                    <ul className="mt-2 space-y-1 text-xs">
+                      {runs.slice(1, 8).map((run) => (
+                        <li key={run.id} className="flex items-center justify-between gap-3">
+                          <span className="text-ash">{stamp(run.started)}</span>
+                          <span className="text-ivory">
+                            {run.status} · {run.newHits} new · {run.totalHits} known
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </Disclosure>
+                )}
+              </div>
+            </Collapse>
+          </div>
 
           <section
             id="nightscope-findings"
@@ -798,11 +817,17 @@ export function Nightscope({
             )}
           </section>
 
-          <details
+          <div
             id="nightscope-alerts"
-            className="group scroll-mt-24 border border-seam bg-transparent"
+            className="scroll-mt-24 border border-seam bg-transparent"
           >
-            <summary className="flex cursor-pointer list-none items-start justify-between gap-3 p-6 marker:content-none [&::-webkit-details-marker]:hidden">
+            <button
+              type="button"
+              aria-expanded={alertsOpen}
+              aria-controls="nightscope-alerts-body"
+              onClick={() => setAlertsOpen((v) => !v)}
+              className="flex w-full cursor-pointer items-start justify-between gap-3 p-6 text-left"
+            >
               <div>
                 <h2 className="text-sm font-semibold tracking-wide text-ivory">
                   Alerts and scope
@@ -819,41 +844,50 @@ export function Nightscope({
                 Edit
                 <ChevronDown
                   aria-hidden
-                  className="size-4 transition-transform group-open:rotate-180"
+                  className={cn(
+                    'size-4 transition-transform duration-200',
+                    alertsOpen && 'rotate-180',
+                  )}
                 />
               </span>
-            </summary>
-            <div className="grid gap-4 border-t border-seam p-6 lg:grid-cols-2">
-              <ScheduleCard
-                settings={settings}
-                nextSweep={dueLabel}
-                onSaved={setSettings}
-                onProblem={(message) =>
-                  setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
-                }
-              />
-              <AlertsCard
-                settings={settings}
-                onSaved={setSettings}
-                onProblem={(message) =>
-                  setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
-                }
-              />
-            </div>
-          </details>
+            </button>
+            <Collapse open={alertsOpen} id="nightscope-alerts-body">
+              <div className="grid gap-4 border-t border-seam p-6 lg:grid-cols-2">
+                <ScheduleCard
+                  settings={settings}
+                  nextSweep={dueLabel}
+                  onSaved={setSettings}
+                  onProblem={(message) =>
+                    setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
+                  }
+                />
+                <AlertsCard
+                  settings={settings}
+                  onSaved={setSettings}
+                  onProblem={(message) =>
+                    setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
+                  }
+                />
+              </div>
+            </Collapse>
+          </div>
         </>
       )}
 
-      <SourceSetupDialog
-        kind={setup}
-        settings={settings}
-        onClose={() => setSetup(null)}
-        onSaved={(next) => {
-          setSettings(next)
-          setAnnouncement('Source settings saved.')
-          void loadSettingsAndStatus(true)
-        }}
-      />
+      {setup && (
+        <SourceSetupDialog
+          kind={setup}
+          open={setupOpen}
+          settings={settings}
+          onClose={() => setSetupOpen(false)}
+          onClosed={() => setSetup(null)}
+          onSaved={(next) => {
+            setSettings(next)
+            setAnnouncement('Source settings saved.')
+            void loadSettingsAndStatus(true)
+          }}
+        />
+      )}
     </>
   )
 }

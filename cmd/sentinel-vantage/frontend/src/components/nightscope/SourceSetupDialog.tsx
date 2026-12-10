@@ -19,13 +19,18 @@ type Kind = 'github' | 'brave' | null
  */
 export function SourceSetupDialog({
   kind,
+  open,
   settings,
   onClose,
+  onClosed,
   onSaved,
 }: {
   kind: Kind
+  open: boolean
   settings: NightscopeSettings | null
   onClose: () => void
+  /** Runs after the exit animation, so the caller can drop the kind and unmount. */
+  onClosed?: () => void
   onSaved: (next: NightscopeSettings) => void
 }) {
   const [token, setToken] = useState('')
@@ -76,7 +81,7 @@ export function SourceSetupDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()} onExitComplete={onClosed}>
       <DialogContent>
         <DialogTitle>{github ? 'GitHub access' : 'Brave Search access'}</DialogTitle>
         <DialogDescription>
