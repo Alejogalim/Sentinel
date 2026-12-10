@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy } from 'lucide-react'
+import { Check } from 'lucide-react'
 import {
   api,
   CoreError,
@@ -10,6 +10,7 @@ import {
 import type { AppView } from '../../lib/useApps'
 import { Button } from '../ui/button'
 import { cn } from '../../lib/utils'
+import { Step } from '../screen/Step'
 import { CodeView, CopyButton } from './FileViewer'
 import { ProblemNote, TechnicalDetails } from './ProblemNote'
 import { count, fileBlurb, problemSentence, signatureShort, trapKind } from './format'
@@ -39,7 +40,7 @@ function trapsOf(bundle: MazeBundle | null): MazeDecoy[] {
 
 function GroupTitle({ title, note, tone }: { title: string; note: string; tone: 'honest' | 'trap' }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-seam px-4 py-2.5">
+    <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-seam/60 py-3">
       <h3 className="text-[13px] font-medium text-ivory">{title}</h3>
       <span className="flex items-center gap-2 text-[11px] text-ash">
         <span
@@ -71,8 +72,8 @@ function FileRow({
     </>
   )
   const className = cn(
-    'flex w-full items-start gap-2.5 px-4 py-2.5 text-left transition-colors',
-    onSelect && (active ? 'bg-raised/70' : 'hover:bg-raised/40'),
+    'flex w-full items-start gap-2.5 py-3 text-left transition-colors',
+    onSelect && (active ? 'bg-ivory/[0.05]' : 'hover:bg-ivory/[0.03]'),
   )
   if (!onSelect) return <div className={className}>{body}</div>
   return (
@@ -105,8 +106,8 @@ function TrapRow({
     </>
   )
   const className = cn(
-    'flex w-full items-start gap-2.5 px-4 py-2.5 text-left transition-colors',
-    onSelect && (active ? 'bg-raised/70' : 'hover:bg-raised/40'),
+    'flex w-full items-start gap-2.5 py-3 text-left transition-colors',
+    onSelect && (active ? 'bg-ivory/[0.05]' : 'hover:bg-ivory/[0.03]'),
   )
   if (!onSelect) return <div className={className}>{body}</div>
   return (
@@ -166,10 +167,10 @@ function TermsEditor({ app, onSaved }: { app: AppView; onSaved: (message: string
   }
 
   const inputClass =
-    'h-9 w-full border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
+    'h-10 w-full border border-seam bg-transparent px-3 text-[13px] text-ivory placeholder:text-ash-dim disabled:opacity-60 md:h-9'
 
   return (
-    <div className="mt-4 border border-seam px-4 py-4">
+    <div>
       <h3 className="text-[13px] font-medium text-ivory">Your terms</h3>
       <p className="mt-1.5 max-w-[76ch] text-[12px] leading-relaxed text-ash">
         These two lines go into the files every agent reads: your terms of use, and a real address to
@@ -226,6 +227,7 @@ function TermsEditor({ app, onSaved }: { app: AppView; onSaved: (message: string
         {problem && (
           <div className="w-full">
             <ProblemNote
+              className="mt-2"
               message={problem.message || 'Sentinel could not save the terms.'}
               hint="Nothing was published. The old terms are still in place."
               detail={problem.message ? undefined : problem.detail}
@@ -249,6 +251,7 @@ export function PlanPanel({
   checksRan,
   published,
   onSaved,
+  done,
 }: {
   app: AppView
   bundle: MazeBundle | null
@@ -258,6 +261,8 @@ export function PlanPanel({
   /** The core says a version is published, even if its files could not be read here. */
   published: boolean
   onSaved: (message: string) => void
+  /** True once the plan is behind the flow (a publish has started or finished). */
+  done: boolean
 }) {
   const files = filesOf(bundle)
   const traps = trapsOf(bundle)
@@ -280,32 +285,29 @@ export function PlanPanel({
     : FILE_ORDER.map((name) => ({ name }))
 
   return (
-    <section aria-labelledby="maze-plan-title">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="maze-plan-title" className="text-[17px] font-medium tracking-[-0.01em] text-ivory">
-          The plan
-        </h2>
-        <p className="text-[12px] text-ash">
-          {bundle
-            ? `${count(files.length, 'file', 'files')} · ${count(traps.length, 'trap', 'traps')}`
-            : published
-              ? 'Published — files could not be read here'
-              : 'Written when you publish'}
-        </p>
-      </div>
-      <p className="mt-2 max-w-[76ch] text-[12px] leading-relaxed text-ash">
-        Two kinds of content, one list. Every agent gets the truth; only a flagged session is offered
-        a trap.
+    <Step
+      id="maze-step"
+      step={2}
+      title="The plan"
+      description="Two kinds of content, one list. Every agent gets the truth; only a flagged session is offered a trap."
+      done={done}
+    >
+      <p className="pb-4 text-[12px] text-ash-dim">
+        {bundle
+          ? `${count(files.length, 'file', 'files')} · ${count(traps.length, 'trap', 'traps')}`
+          : published
+            ? 'Published — files could not be read here'
+            : 'Written when you publish'}
       </p>
       {bundle && !signed && (
-        <p className="mt-2 max-w-[76ch] text-[12px] leading-relaxed text-gold">
+        <p className="mb-4 max-w-[76ch] text-[12px] leading-relaxed text-gold">
           Not published yet. The list below shows what would be served.
         </p>
       )}
 
       <TermsEditor app={app} onSaved={onSaved} />
 
-      <div className="mt-4 border border-seam">
+      <div className="mt-5 border-t border-seam/60">
         <GroupTitle
           title="What agents read"
           note={
@@ -319,9 +321,9 @@ export function PlanPanel({
         />
         <div className="divide-y divide-seam/60">
           {shownFiles.length === 0 ? (
-            <p className="px-4 py-3 text-[12px] text-ash">No notice files found in this publish.</p>
+            <p className="py-3 text-[12px] text-ash">No notice files found in this publish.</p>
           ) : published && !bundle ? (
-            <p className="px-4 py-3 text-[12px] leading-relaxed text-ash">
+            <p className="py-3 text-[12px] leading-relaxed text-ash">
               Sentinel cannot list the published files from here right now. The counts and checks
               below come from the core and Perimeter.
             </p>
@@ -342,19 +344,19 @@ export function PlanPanel({
           note={bundle ? count(traps.length, 'trap', 'traps') : 'written on publish'}
           tone="trap"
         />
-        <p className="px-4 pb-2 pt-2.5 text-[11px] leading-relaxed text-ash">
+        <p className="pb-2 pt-3 text-[12px] leading-relaxed text-ash">
           Only sessions Perimeter flagged — by what they did, or by an address that misbehaved
           before — are offered these. Everyone else never sees them.
         </p>
         <div className="divide-y divide-seam/60 border-t border-seam/60">
           {!bundle ? (
-            <p className="px-4 py-3 text-[12px] leading-relaxed text-ash">
+            <p className="py-3 text-[12px] leading-relaxed text-ash">
               {published
                 ? 'The published version is signed, but its trap list could not be read here just now.'
                 : `Traps are written from routes ${app.name} already answers when you publish. They are never put in your app.`}
             </p>
           ) : traps.length === 0 ? (
-            <p className="px-4 py-3 text-[12px] leading-relaxed text-ash">
+            <p className="py-3 text-[12px] leading-relaxed text-ash">
               None in this publish. Every session gets the notice files only.
             </p>
           ) : (
@@ -371,7 +373,7 @@ export function PlanPanel({
       </div>
 
       {warns.length > 0 && (
-        <div className="mt-3 border border-gold/30 px-4 py-3">
+        <div className="mt-5 border-t border-seam/60 pt-4">
           <p className="text-[12px] font-medium text-ivory">Worth reading</p>
           <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[12px] leading-relaxed text-ash">
             {warns.map((p, i) => (
@@ -502,11 +504,10 @@ export function PlanPanel({
       </TechnicalDetails>
 
       {!bundle && !published && (
-        <p className="mt-3 flex items-center gap-1.5 text-[11px] text-ash">
-          <Copy className="size-3" strokeWidth={1.5} aria-hidden />
+        <p className="mt-4 text-[12px] text-ash">
           Publish to fill this list with the real files and trap routes.
         </p>
       )}
-    </section>
+    </Step>
   )
 }

@@ -36,20 +36,23 @@ export function ProblemNote({
   hint,
   detail,
   tone = 'gold',
+  className,
   children,
 }: {
   message: string
   hint?: string
   detail?: string
   tone?: 'gold' | 'ember' | 'seam'
+  className?: string
   children?: React.ReactNode
 }) {
   return (
     <div
       role="alert"
       className={cn(
-        'mt-4 border px-4 py-3',
+        'border px-4 py-3',
         tone === 'ember' ? 'border-ember/40' : tone === 'gold' ? 'border-gold/40' : 'border-seam',
+        className,
       )}
     >
       <p className={cn('text-sm', tone === 'ember' ? 'text-ember' : 'text-ivory')}>{message}</p>

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { api, type DismissKind, type DismissedFinding } from '../lib/api'
 import { categoryLabel } from '../lib/findings'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
+import { calloutClass } from './screen/Callout'
+import { cn } from '../lib/utils'
 
 function problemOf(e: unknown): string {
   const err = e as { status?: number; message?: string } | null
@@ -113,29 +116,29 @@ export function DismissedList({
   if (count === 0 && restoredCount === 0) return null
 
   return (
-    <section className="rounded-[10px] border border-seam bg-basalt">
+    <div className="flex flex-col">
       <button
         id="dismissed-toggle"
         type="button"
         aria-expanded={open}
         aria-controls="dismissed-panel"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-3 rounded-[10px] px-5 py-3 text-left text-[13px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+        className="flex min-h-10 w-full items-center justify-between gap-3 py-2 text-left text-[13px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
       >
         <span>
           Dismissed <span className="tabular-nums">({agentCount > 0 ? `${count}, ${agentCount} by agent` : count})</span>
         </span>
-        <span aria-hidden className="text-[11px]">{open ? '▴' : '▾'}</span>
+        <ChevronDown aria-hidden strokeWidth={1.5} className={cn('size-4 shrink-0 transition-transform', open && 'rotate-180')} />
       </button>
 
       {open && (
-        <div id="dismissed-panel" className="border-t border-seam px-5 py-4">
+        <div id="dismissed-panel" className="pt-3">
           {restoredCount > 0 && (
             <p
               ref={noteRef}
               tabIndex={-1}
               role="status"
-              className="mb-4 rounded-md border border-verdigris/40 bg-void px-4 py-3 text-[13px] text-verdigris outline-none"
+              className={cn(calloutClass('verdigris'), 'mb-4 outline-none')}
             >
               Restored. Scan again to see it.
             </p>
@@ -184,7 +187,7 @@ export function DismissedList({
                     )}
                     <p
                       title={d.evidence}
-                      className="max-h-20 overflow-hidden break-all rounded bg-void px-3 py-2 font-mono text-[11px] text-ivory/90"
+                      className="max-h-20 overflow-hidden break-all py-1 font-mono text-[11px] text-ivory/90"
                     >
                       {d.evidence}
                     </p>
@@ -215,6 +218,6 @@ export function DismissedList({
           )}
         </div>
       )}
-    </section>
+    </div>
   )
 }

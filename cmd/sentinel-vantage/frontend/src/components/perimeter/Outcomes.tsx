@@ -1,6 +1,7 @@
 import type { CoreEvent, PerimeterActivity, PerimeterClient } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { clock, num, shortId } from './format'
+import { Segmented } from '../screen/Segmented'
 
 const OUTCOME_LABEL: Record<string, string> = {
   stopped: 'Client stopped',
@@ -97,9 +98,9 @@ function Sparkline({ activity }: { activity: PerimeterActivity }) {
 }
 
 /**
- * What actually happened, as outcomes rather than a request trace: the buckets
- * from /activity and the events the gateway publishes. Quiet is said in words,
- * because an empty list is not the same as nothing having been checked.
+ * Body of Perimeter's "What happened" step: the buckets from /activity and the
+ * events the gateway publishes, as outcomes rather than a request trace. Quiet is
+ * said in words, because an empty list is not the same as nothing having been checked.
  */
 export function Outcomes({
   activity,
@@ -131,36 +132,11 @@ export function Outcomes({
     quiet24.stopped + quiet24.marks + quiet24.attacks === 0
 
   return (
-    <section aria-labelledby="outcomes-title" className="border border-seam/60">
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-        <h2 id="outcomes-title" className="text-[13px] font-semibold text-ivory">
-          What happened
-        </h2>
-        <span className="text-[11px] text-ash-dim">outcomes only</span>
-        <div role="group" aria-label="Chart window" className="ml-auto flex flex-wrap gap-1">
-          {ACTIVITY_WINDOWS.map((w) => {
-            const active = window === w
-            return (
-              <button
-                key={w}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onWindowChange(w)}
-                className={cn(
-                  'rounded border px-2.5 py-1 text-[11px] transition-colors',
-                  active
-                    ? 'border-gold/60 bg-raised text-ivory'
-                    : 'border-seam text-ash hover:border-gold/40 hover:text-ivory',
-                )}
-              >
-                {w}
-              </button>
-            )
-          })}
-        </div>
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Segmented label="Chart window" value={window} options={ACTIVITY_WINDOWS} onChange={onWindowChange} />
       </div>
-
-      <div className="px-4 pb-3">
+      <div>
         {loading && !activity && (
           <p role="status" className="text-[12px] text-ash">
             Reading activity…
@@ -172,7 +148,7 @@ export function Outcomes({
             <button
               type="button"
               onClick={onRetry}
-              className="min-h-6 text-gold underline decoration-gold/50 underline-offset-2 hover:decoration-gold"
+              className="min-h-10 text-gold underline decoration-gold/50 underline-offset-2 hover:decoration-gold md:min-h-6"
             >
               Try again
             </button>
@@ -186,10 +162,10 @@ export function Outcomes({
         )}
       </div>
 
-      <div className="border-t border-seam/60 px-4 py-3">
+      <div className="mt-6 border-t border-seam/60 pt-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Live outcomes</h3>
-          <span className="text-[10px] text-ash-dim">since this screen opened</span>
+          <h3 className="text-[13px] font-medium text-ivory">Live outcomes</h3>
+          <span className="text-[11px] text-ash-dim">since this screen opened</span>
         </div>
 
         {events.length === 0 ? (
@@ -203,7 +179,7 @@ export function Outcomes({
             </p>
           )
         ) : (
-          <ul aria-label="Outcome events" className="mt-1 divide-y divide-seam/40">
+          <ul aria-label="Outcome events" className="mt-2 divide-y divide-seam/40">
             {events.map((e, i) => {
               const clickable = Boolean(e.client)
               const content = (
@@ -223,16 +199,18 @@ export function Outcomes({
                     {OUTCOME_LABEL[e.kind] ?? e.kind}
                   </span>
                   {e.client && (
-                    <span className="truncate text-ivory">
+                    <span className="truncate text-ivory max-sm:col-span-full">
                       {clients.find((c) => c.id === e.client)?.uaLabel || shortId(e.client)}
                     </span>
                   )}
-                  <span className="min-w-0 truncate text-ash">
+                  <span className="min-w-0 truncate text-ash max-sm:col-span-full">
                     {e.path && <span className="mr-1 font-mono">{e.path}</span>}
                     {e.reason || ''}
                   </span>
                 </>
               )
+              const grid =
+                'grid w-full grid-cols-[56px_minmax(0,1fr)] items-baseline gap-x-3 gap-y-0.5 py-2.5 text-left text-[11px] sm:grid-cols-[64px_118px_minmax(0,140px)_minmax(0,1fr)] sm:gap-2 sm:py-1.5'
               return (
                 <li key={`${e.ts}-${e.kind}-${i}`}>
                   {clickable ? (
@@ -240,15 +218,13 @@ export function Outcomes({
                       type="button"
                       onClick={() => onOpenClient(e.client!)}
                       aria-haspopup="dialog"
-                      className="grid w-full grid-cols-[64px_118px_minmax(0,140px)_minmax(0,1fr)] items-baseline gap-2 py-1.5 text-left text-[11px] transition-colors hover:bg-raised/40"
+                      className={cn(grid, 'transition-colors hover:bg-ivory/[0.03]')}
                     >
                       {content}
                       <span className="sr-only">Open this client</span>
                     </button>
                   ) : (
-                    <div className="grid grid-cols-[64px_118px_minmax(0,140px)_minmax(0,1fr)] items-baseline gap-2 py-1.5 text-[11px]">
-                      {content}
-                    </div>
+                    <div className={grid}>{content}</div>
                   )}
                 </li>
               )
@@ -256,6 +232,6 @@ export function Outcomes({
           </ul>
         )}
       </div>
-    </section>
+    </>
   )
 }

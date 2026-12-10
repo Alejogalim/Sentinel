@@ -19,10 +19,10 @@ import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { ProtectionPreviewDialog } from './ProtectionPreviewDialog'
 import { navigateTo } from '../perimeter/nav'
+import { Callout } from '../screen/Callout'
+import { inputClass, labelClass } from '../screen/fields'
+import { Step } from '../screen/Step'
 
-const inputClass =
-  'h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
-const labelClass = 'mb-1.5 block text-[12px] font-medium text-ash'
 
 /** Every status the core can answer, in the words the user sees. Never colour alone. */
 const CHIP: Record<ProtectionStatus, { label: string; tone: 'gold' | 'ash' }> = {
@@ -122,7 +122,6 @@ export function ProtectionsPanel({
   enabled: boolean
   onToast: (text: string, tone?: 'ok' | 'error') => void
 }) {
-  const headingId = useId()
   const [plan, setPlan] = useState<FortifyPlan | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadProblem, setLoadProblem] = useState<string | null>(null)
@@ -211,6 +210,7 @@ export function ProtectionsPanel({
   }, [appId, enabled])
 
   const items = plan?.items ?? []
+
   const trap = plan?.trap ?? null
   // A core still landing the field answers a shorter plan; the panel stays readable.
   const profile = plan?.profile
@@ -335,16 +335,12 @@ export function ProtectionsPanel({
   if (!enabled || missing) return null
 
   return (
-    <section
-      aria-labelledby={headingId}
-      className="rounded-[10px] border border-seam bg-basalt px-5 py-4"
+    <Step
+      id="dragnet-step"
+      step={3}
+      title="Protections"
+      description="Not scored. They make copying cost more and let you trace a copy back."
     >
-      <h2 id={headingId} className="text-[14px] font-semibold tracking-wide text-ivory">
-        Protections
-      </h2>
-      <p className="mt-1 text-[13px] leading-[1.55] text-ash">
-        Not scored. They make copying cost more and let you trace a copy back.
-      </p>
 
       {loading && (
         <p role="status" className="mt-3 text-[13px] text-ash">
@@ -353,8 +349,8 @@ export function ProtectionsPanel({
       )}
 
       {loadProblem !== null && (
-        <div role="alert" className="mt-3 rounded-md border border-ember/40 bg-void px-4 py-3">
-          <p className="text-sm text-ember">{loadProblem}</p>
+        <Callout tone="ember" role="alert" className="mt-3">
+          <p>{loadProblem}</p>
           <button
             type="button"
             onClick={() => void load()}
@@ -362,7 +358,7 @@ export function ProtectionsPanel({
           >
             Try again
           </button>
-        </div>
+        </Callout>
       )}
 
       {plan && (
@@ -376,27 +372,27 @@ export function ProtectionsPanel({
             </ul>
           )}
 
-          <ul aria-label="Protections" className="mt-4 divide-y divide-seam/60">
+          <ul aria-label="Protections" className="divide-y divide-seam/60 border-t border-seam/60">
             {items.map((item) => {
               const chip = CHIP[item.status] ?? { label: item.status || 'Unknown', tone: 'ash' as const }
               const selectable = hasFolder && (canApply(item) || item.status === 'agent_only')
               const boxId = `protect-${appId}-${item.id}`
               return (
-                <li key={item.id} className="flex gap-3 py-4 first:pt-0 last:pb-0">
+                <li key={item.id} className="flex gap-3 py-4 last:pb-0">
                   {hasFolder && (
                     <input
                       type="checkbox"
                       id={boxId}
-                      className="mt-1 size-4 shrink-0 accent-gold disabled:opacity-40"
+                      className="mt-2.5 size-4 shrink-0 accent-gold disabled:opacity-40 md:mt-1"
                       checked={selectedSet.has(item.id)}
                       disabled={!selectable || applying}
                       onChange={(e) => toggle(item.id, e.target.checked)}
                     />
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0 md:gap-y-1">
                       {hasFolder ? (
-                        <label htmlFor={boxId} className="text-[13px] text-ivory">
+                        <label htmlFor={boxId} className="flex min-h-10 items-center text-[13px] text-ivory md:min-h-0">
                           {item.title}
                         </label>
                       ) : (
@@ -417,7 +413,7 @@ export function ProtectionsPanel({
                     )}
                     {hasFolder && canApply(item) && (
                       <div className="mt-2">
-                        <Button type="button" variant="ghost" size="sm" onClick={() => openPreview(item)}>
+                        <Button type="button" variant="secondary" size="sm" onClick={() => openPreview(item)}>
                           Preview
                           <span className="sr-only"> {item.title}</span>
                         </Button>
@@ -516,15 +512,15 @@ export function ProtectionsPanel({
           )}
 
           {result !== null && (
-            <p role="status" className="mt-3 break-words rounded-md border border-verdigris/40 bg-void px-4 py-3 text-[13px] text-verdigris">
+            <Callout tone="verdigris" role="status" className="mt-4 break-words">
               {result}
-            </p>
+            </Callout>
           )}
 
           {actionProblem !== null && (
-            <p role="alert" className="mt-3 break-words rounded-md border border-ember/40 bg-void px-4 py-3 text-[13px] text-ember">
+            <Callout tone="ember" role="alert" className="mt-4 break-words">
               {actionProblem}
-            </p>
+            </Callout>
           )}
         </>
       )}
@@ -544,7 +540,7 @@ export function ProtectionsPanel({
         trapPublished={trap?.published ?? false}
         onApplied={(res) => void afterWrite(res)}
       />
-    </section>
+    </Step>
   )
 }
 
@@ -639,8 +635,8 @@ function TrapBlock({
   const blocks = problems.filter((p) => p.severity === 'block')
   const canPublish = hasFolder && item.status !== 'not_applicable' && item.status !== 'agent_only'
   return (
-    <div className="mt-3 rounded-md border border-seam bg-void px-3 py-3">
-      <p className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Trap content</p>
+    <div className="mt-4 border-t border-seam/60 pt-4">
+      <h4 className="text-[12px] font-medium text-ivory">Trap content</h4>
       <dl className="mt-2 grid gap-x-4 gap-y-1 text-[12px] sm:grid-cols-2">
         <div className="flex gap-1.5">
           <dt className="text-ash">Prefix</dt>
@@ -722,13 +718,13 @@ function SettingsForm({
 }) {
   const id = useId()
   return (
-    <div className="mt-4 border-t border-seam/60 pt-3">
+    <div className="mt-4 border-t border-seam/60 pt-1">
       <button
         type="button"
         aria-expanded={open}
         aria-controls={`${id}-panel`}
         onClick={onToggle}
-        className="flex items-center gap-2 text-[12px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+        className="flex min-h-10 items-center gap-2 text-[12px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
       >
         Settings
         <ChevronDown

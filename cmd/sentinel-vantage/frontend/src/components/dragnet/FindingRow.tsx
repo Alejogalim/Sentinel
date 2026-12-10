@@ -32,8 +32,8 @@ const severityWord: Record<Finding['severity'], string> = {
 }
 
 const noteTone = {
-  amber: { rail: 'bg-amber/80', text: 'text-amber' },
-  verdigris: { rail: 'bg-verdigris', text: 'text-verdigris' },
+  amber: { text: 'text-amber' },
+  verdigris: { text: 'text-verdigris' },
 } as const
 
 /** An open finding: a disclosure row with one actions menu. */
@@ -52,16 +52,18 @@ export function FindingRow({ finding: f, ...actions }: RowActions & { finding: F
           aria-expanded={open}
           aria-controls={open ? panelId : undefined}
           onClick={() => setOpen((o) => !o)}
-          className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40 focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold"
+          className="flex min-w-0 flex-1 flex-col gap-2 py-3 pl-1 pr-1 text-left transition-colors hover:bg-ivory/[0.03] focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold sm:flex-row sm:items-center sm:gap-3 sm:pl-3"
         >
-          <span aria-hidden className={cn('size-2 shrink-0 rounded-full', pipTone[f.severity])} />
-          <span className="sr-only">{severityWord[f.severity]} severity: </span>
-          <span className="min-w-0 flex-1">
-            <span className={cn('block truncate text-[13px]', structural ? 'text-ash' : 'text-ivory')}>{title}</span>
-            <span className="block truncate text-[12px] text-ash">{gainLine[f.category]}</span>
-            <span className="block truncate font-mono text-[11px] text-ash-dim">{shortLocation(f)}</span>
+          <span className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+            <span aria-hidden className={cn('mt-1.5 size-2 shrink-0 rounded-full sm:mt-0', pipTone[f.severity])} />
+            <span className="sr-only">{severityWord[f.severity]} severity: </span>
+            <span className="min-w-0 flex-1">
+              <span className={cn('block text-[13px] sm:truncate', structural ? 'text-ash' : 'text-ivory')}>{title}</span>
+              <span className="block text-[12px] text-ash sm:truncate">{gainLine[f.category]}</span>
+              <span className="block break-all font-mono text-[11px] text-ash-dim sm:truncate">{shortLocation(f)}</span>
+            </span>
           </span>
-          <span className="flex shrink-0 items-center gap-1.5">
+          <span className="flex shrink-0 items-center gap-1.5 pl-5 sm:pl-0">
             {f.confidence && (
               <Badge
                 tone="ash"
@@ -92,16 +94,16 @@ export function FindingRow({ finding: f, ...actions }: RowActions & { finding: F
             className={cn('size-4 shrink-0 text-ash transition-transform', open && 'rotate-180')}
           />
         </button>
-        <div className="relative flex shrink-0 items-center pr-2">
+        <div className="relative flex shrink-0 items-start pt-1 sm:items-center sm:pt-0">
           <ActionsMenu finding={f} {...actions} />
         </div>
       </div>
       {open && (
         <div
           id={panelId}
-          className="border-t border-seam/60 bg-void/40 px-4 py-4 [animation:detail-open_170ms_cubic-bezier(0.23,1,0.32,1)]"
+          className="border-t border-seam/60 py-4 pl-1 sm:pl-3 [animation:detail-open_170ms_cubic-bezier(0.23,1,0.32,1)]"
         >
-          <p className="scroll-thin max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-void/60 px-3 py-2 font-mono text-[11px] text-ivory/90">
+          <p className="scroll-thin max-h-40 overflow-auto whitespace-pre-wrap break-all py-1 font-mono text-[11px] text-ivory/90">
             {f.evidence}
           </p>
           <div className="mt-3 grid gap-4 md:grid-cols-2">
@@ -129,9 +131,8 @@ function Note({
 }) {
   const t = noteTone[tone]
   return (
-    <div className="relative pl-4">
-      <span aria-hidden className={cn('absolute left-0 top-0 h-full w-0.5 rounded-full', t.rail)} />
-      <div className={cn('text-[10px] uppercase tracking-[0.08em]', t.text)}>{label}</div>
+    <div>
+      <div className={cn('text-[12px] font-medium', t.text)}>{label}</div>
       <p className="mt-1 text-[13px] leading-[1.55] text-ivory">{children}</p>
     </div>
   )
@@ -235,7 +236,7 @@ function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding
           e.preventDefault()
           setOpen(true)
         }}
-        className="rounded p-1.5 text-ash transition-colors hover:text-ivory focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold"
+        className="flex size-10 items-center justify-center text-ash transition-colors hover:text-ivory focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold md:size-9"
       >
         <EllipsisVertical aria-hidden strokeWidth={1.5} className="size-4" />
       </button>
@@ -245,7 +246,7 @@ function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding
           role="menu"
           aria-label={`Actions for ${title}`}
           onKeyDown={onMenuKeyDown}
-          className="absolute right-2 top-full z-20 mt-1 w-56 rounded-md border border-seam bg-panel py-1 shadow-[0_12px_32px_rgba(0,0,0,0.6)]"
+          className="absolute right-0 top-full z-20 mt-1 w-56 max-w-[calc(100vw-3rem)] border border-seam bg-panel py-1 shadow-[0_12px_32px_rgba(0,0,0,0.6)]"
         >
           {items.map((item) => (
             <button
@@ -255,7 +256,7 @@ function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding
               aria-disabled={item.disabled || undefined}
               title={item.hint}
               onClick={() => choose(item)}
-              className="flex w-full flex-col items-start px-3 py-2 text-left text-[13px] text-ivory transition-colors hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold aria-disabled:cursor-not-allowed aria-disabled:text-ash-dim"
+              className="flex min-h-10 w-full flex-col items-start justify-center px-3 py-2 text-left text-[13px] text-ivory transition-colors hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold aria-disabled:cursor-not-allowed aria-disabled:text-ash-dim"
             >
               {item.label}
               {item.disabled && item.hint && <span className="text-[11px] text-ash-dim">{item.hint}</span>}
@@ -270,7 +271,7 @@ function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding
 /** A finding closed since the previous report: a check, struck through, no actions. */
 export function FixedRow({ finding: f }: { finding: Finding }) {
   return (
-    <div className="flex items-center gap-3 px-4 py-3">
+    <div className="flex items-center gap-3 py-3 pl-1 sm:pl-3">
       <CircleCheck aria-hidden strokeWidth={1.5} className="size-4 shrink-0 text-verdigris" />
       <span className="sr-only">Fixed: </span>
       <span className="min-w-0 flex-1">

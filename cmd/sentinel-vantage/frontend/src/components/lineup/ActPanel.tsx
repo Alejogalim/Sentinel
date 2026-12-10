@@ -200,17 +200,12 @@ export function ActPanel({
   }
 
   return (
-    <section aria-labelledby="lineup-act" className="space-y-3 border border-seam p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 id="lineup-act" className="text-[13px] font-semibold tracking-wide text-ivory">
-          Act
-        </h3>
-        <span className="text-[11px] text-ash">Nothing is sent from Sentinel.</span>
-      </div>
+    <div className="space-y-3">
+      <p className="text-[11px] text-ash">Nothing is sent from Sentinel.</p>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div>
-          <p className="text-[11px] uppercase tracking-widest text-ash">Who hosts it</p>
+          <p className="text-[12px] font-medium text-ash">Who hosts it</p>
           {!url ? (
             <p className="mt-1 text-[12px] leading-relaxed text-ash">
               This case has no address, so there is no host to look up. Compare a URL to find one.
@@ -268,7 +263,7 @@ export function ActPanel({
         </div>
 
         <div>
-          <p className="text-[11px] uppercase tracking-widest text-ash">Where to send</p>
+          <p className="text-[12px] font-medium text-ash">Where to send</p>
           {channelsProblem ? (
             <p className="mt-1 text-[12px] text-ash">{channelsProblem}</p>
           ) : channels === null ? (
@@ -381,7 +376,7 @@ export function ActPanel({
 
       {detail.notices.length > 0 && (
         <div className="border-t border-seam/60 pt-3">
-          <p className="text-[11px] uppercase tracking-widest text-ash">Drafts on this case</p>
+          <p className="text-[12px] font-medium text-ash">Drafts on this case</p>
           <ul className="mt-1 divide-y divide-seam/40">
             {detail.notices.map((n) => (
               <li key={n.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
@@ -415,6 +410,6 @@ export function ActPanel({
           }}
         />
       )}
-    </section>
+    </div>
   )
 }

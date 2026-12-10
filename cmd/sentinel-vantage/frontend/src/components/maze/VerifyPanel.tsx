@@ -1,6 +1,7 @@
 import type { MazeStatus, PerimeterOverview } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
+import { Step } from '../screen/Step'
 import { TechnicalDetails } from './ProblemNote'
 import { count, leakSentence, publishedLine } from './format'
 
@@ -14,7 +15,7 @@ function CheckRow({
   ok: boolean
 }) {
   return (
-    <li className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-2.5">
+    <li className="flex flex-wrap items-baseline justify-between gap-2 py-2.5">
       <code className="min-w-0 break-all font-mono text-[12px] text-ivory">{path}</code>
       <span
         className={cn(
@@ -35,11 +36,14 @@ export function VerifyPanel({
   overview,
   refreshing,
   onCheck,
+  done,
 }: {
   live: MazeStatus
   overview: PerimeterOverview | null
   refreshing: boolean
   onCheck: () => void
+  /** True once the checks have answered, so the flow has moved on to Result. */
+  done: boolean
 }) {
   const leaks = live.repo.leaks
   const servedAllOk = live.served.length > 0 && live.served.every((s) => s.ok)
@@ -53,24 +57,24 @@ export function VerifyPanel({
   const allOk = gatewayOk && servedAllOk && repoOk && Boolean(live.published)
 
   return (
-    <section aria-labelledby="maze-verify-title">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="maze-verify-title" className="text-[17px] font-medium tracking-[-0.01em] text-ivory">
-          Verify
-        </h2>
-        <Button variant="ghost" size="sm" onClick={onCheck} loading={refreshing}>
+    <Step
+      id="maze-step"
+      step={4}
+      title="Verify"
+      description="Three checks, run against the gateway and your repo — not a claim that a copy is impossible."
+      action={
+        <Button variant="secondary" size="sm" onClick={onCheck} loading={refreshing}>
           Check again
         </Button>
-      </div>
-      <p className="mt-2 max-w-[76ch] text-[12px] leading-relaxed text-ash">
-        Three checks, run against the gateway and your repo — not a claim that a copy is impossible.
-      </p>
+      }
+      done={done}
+    >
 
-      <div className="mt-4 border border-seam">
-        <div className="border-b border-seam px-4 py-2.5">
+      <div>
+        <div className="pb-2">
           <p className="text-[13px] font-medium text-ivory">The proxy in front</p>
         </div>
-        <div className="space-y-2 px-4 py-3 text-[12px] leading-relaxed text-ash">
+        <div className="space-y-2 text-[12px] leading-relaxed text-ash">
           <p className="flex items-start gap-2">
             <span
               aria-hidden
@@ -103,8 +107,8 @@ export function VerifyPanel({
         </div>
       </div>
 
-      <div className="mt-3 border border-seam">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-seam px-4 py-2.5">
+      <div className="mt-5 border-t border-seam/60 pt-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2">
           <p className="text-[13px] font-medium text-ivory">What a visitor can read</p>
           <span className={cn('text-[11px]', servedAllOk ? 'text-verdigris' : 'text-ash')}>
             {live.served.length === 0
@@ -115,7 +119,7 @@ export function VerifyPanel({
           </span>
         </div>
         {live.served.length === 0 ? (
-          <p className="px-4 py-3 text-[12px] leading-relaxed text-ash">
+          <p className="text-[12px] leading-relaxed text-ash">
             Nothing has been checked yet. Publish, put Perimeter in front, then check again.
           </p>
         ) : (
@@ -127,8 +131,8 @@ export function VerifyPanel({
         )}
       </div>
 
-      <div className="mt-3 border border-seam">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-seam px-4 py-2.5">
+      <div className="mt-5 border-t border-seam/60 pt-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2">
           <p className="text-[13px] font-medium text-ivory">Trap content in your repo</p>
           <span className={cn('text-[11px]', repoOk ? 'text-verdigris' : leaks.length > 0 ? 'text-ember' : 'text-gold')}>
             {!live.repo.checked
@@ -143,14 +147,14 @@ export function VerifyPanel({
           </span>
         </div>
         {!live.repo.checked ? (
-          <p className="px-4 py-3 text-[12px] leading-relaxed text-ash">
+          <p className="text-[12px] leading-relaxed text-ash">
             This app has no source folder inside a git repo, so there are no tracked files to read.
             Add one on the Apps screen if you want this check.
           </p>
         ) : leaks.length > 0 ? (
           <ul className="divide-y divide-seam/60">
             {leaks.map((leak, i) => (
-              <li key={`${leak.file}-${leak.line}-${i}`} className="px-4 py-2.5">
+              <li key={`${leak.file}-${leak.line}-${i}`} className="py-2.5">
                 <p className="break-all font-mono text-[11px] text-ivory">
                   {leak.file}
                   {leak.line ? `:${leak.line}` : ''}
@@ -160,12 +164,12 @@ export function VerifyPanel({
             ))}
           </ul>
         ) : partial ? (
-          <p className="px-4 py-3 text-[12px] leading-relaxed text-ash">
+          <p className="text-[12px] leading-relaxed text-ash">
             {live.repo.reason?.trim() ||
               'Only part of the repo could be read, so this does not prove there are no leaks.'}
           </p>
         ) : (
-          <p className="px-4 py-3 text-[12px] leading-relaxed text-ash">
+          <p className="text-[12px] leading-relaxed text-ash">
             {live.repo.sentinelIgnored
               ? 'No trap route or marker is in the files your repo tracks, and the folder that holds trap content is ignored.'
               : 'No trap route or marker is in the files your repo tracks. The folder that holds trap content is not ignored yet — add .sentinel/ to .gitignore so it cannot be committed by accident.'}
@@ -173,7 +177,7 @@ export function VerifyPanel({
         )}
       </div>
 
-      <p className="mt-3 flex items-center gap-2 text-[12px] leading-relaxed text-ash">
+      <p className="mt-5 flex items-center gap-2 border-t border-seam/60 pt-4 text-[12px] leading-relaxed text-ash">
         <span
           aria-hidden
           className={cn('size-1.5 shrink-0 rounded-full', allOk ? 'bg-verdigris' : 'bg-gold')}
@@ -193,6 +197,6 @@ export function VerifyPanel({
           serves.
         </p>
       </TechnicalDetails>
-    </section>
+    </Step>
   )
 }

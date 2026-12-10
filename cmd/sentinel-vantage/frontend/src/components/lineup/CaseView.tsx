@@ -1,3 +1,4 @@
+import { ArrowLeft } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   api,
@@ -5,7 +6,6 @@ import {
   type LineupCaseStatus,
   type LineupClaim,
   type LineupCoverage,
-  type LineupMarkHit,
   type LineupReport,
   type LineupSession,
   type LineupStep,
@@ -18,6 +18,8 @@ import { navigateTo } from '../perimeter/nav'
 import { ActPanel } from './ActPanel'
 import { CompareForm } from './CompareForm'
 import { StrengthBadge } from './StrengthBadge'
+import { Step } from '../screen/Step'
+import { GroupedTable, RowPrimary, type GroupedRow, type RowGroup } from '../screen/GroupedTable'
 import {
   STATUS_LABELS,
   SOURCE_LABELS,
@@ -253,7 +255,7 @@ export function CaseView({
   const title = detail.title || suspectLabel(detail.suspect)
 
   return (
-    <section className="space-y-5" aria-labelledby="lineup-case-title">
+    <section className="flex flex-col gap-6 md:gap-10" aria-labelledby="lineup-case-title">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <BackButton onBack={onBack} />
@@ -277,7 +279,7 @@ export function CaseView({
         </div>
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-[10px] uppercase tracking-widest text-ash">Status</span>
+            <span className="text-[12px] text-ash">Status</span>
             <Select<LineupCaseStatus>
               value={detail.status}
               onChange={(next) => void changeStatus(next)}
@@ -334,19 +336,18 @@ export function CaseView({
           Reading the comparison…
         </p>
       ) : !newest ? (
-        <div className="space-y-3">
-          <div>
-            <p className="text-[13px] text-ivory">
-              {reportProblem ? 'The comparison could not be read.' : 'No comparison yet.'}
-            </p>
-            <p className="mt-1 max-w-[64ch] text-[12px] leading-relaxed text-ash">
-              {reportProblem
-                ? 'Compare again below; the case keeps whatever was already filed.'
-                : detail.suspect.url || detail.suspect.root || detail.suspect.repo
-                  ? 'Run the comparison to see what their copy carries.'
-                  : 'This case came from a Perimeter session. Enter where their copy is, and Lineup will compare it.'}
-            </p>
-          </div>
+        <Step
+          id="lineup-case"
+          step={1}
+          title="Compare a suspect"
+          description={
+            reportProblem
+              ? 'The comparison could not be read. Compare again below; the case keeps whatever was already filed.'
+              : detail.suspect.url || detail.suspect.root || detail.suspect.repo
+                ? 'Run the comparison to see what their copy carries.'
+                : 'This case came from a Perimeter session. Enter where their copy is, and Lineup will compare it.'
+          }
+        >
           <CompareForm
             app={app}
             caseId={detail.id}
@@ -356,10 +357,15 @@ export function CaseView({
               setCompareOpen(false)
             }}
           />
-        </div>
+        </Step>
       ) : (
         <>
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <Step
+            id="lineup-case"
+            step={1}
+            title="Verdict"
+            description="What the comparison found, and what would make it stronger."
+          >
             <Verdict
               report={newest}
               onRun={(judge) => {
@@ -367,48 +373,66 @@ export function CaseView({
                 setCompareOpen(true)
               }}
             />
-            <Timeline report={newest} onOpenPerimeter={() => navigateTo('live', 'perimeter')} />
-          </div>
+            {compareOpen && (
+              <div ref={compareRef} className="mt-5 border-t border-seam/60 pt-5">
+                <p className="mb-3 text-[12px] font-medium text-ash">Compare again</p>
+                <CompareForm
+                  app={app}
+                  caseId={detail.id}
+                  initialSuspect={detail.suspect}
+                  defaultAi={compareJudge}
+                  onRan={async () => {
+                    await load(true)
+                    setCompareOpen(false)
+                    setCompareJudge(false)
+                  }}
+                />
+              </div>
+            )}
+          </Step>
 
-          {compareOpen && (
-            <div ref={compareRef}>
-              <CompareForm
-                app={app}
-                caseId={detail.id}
-                initialSuspect={detail.suspect}
-                defaultAi={compareJudge}
-                onRan={async () => {
-                  await load(true)
-                  setCompareOpen(false)
-                  setCompareJudge(false)
+          <Step
+            id="lineup-case"
+            step={2}
+            title="Proof"
+            description="The timeline, the marks in their copy, and the screens side by side."
+          >
+            <div className="flex flex-col gap-6">
+              <Timeline report={newest} onOpenPerimeter={() => navigateTo('live', 'perimeter')} />
+              <Marks report={newest} onOpenPerimeter={() => navigateTo('live', 'perimeter')} />
+              <Screens report={newest} />
+              <Judge
+                report={newest}
+                onRun={() => {
+                  setCompareJudge(true)
+                  setCompareOpen(true)
                 }}
               />
+              <Coverage coverage={newest.coverage} legacy={newest.legacy} />
             </div>
-          )}
+          </Step>
 
-          <Marks report={newest} onOpenPerimeter={() => navigateTo('live', 'perimeter')} />
-          <Screens report={newest} />
-          <Judge report={newest} onRun={() => {
-            setCompareJudge(true)
-            setCompareOpen(true)
-          }} />
-          <Coverage coverage={newest.coverage} legacy={newest.legacy} />
-
-          <ActPanel
-            appId={app.id}
-            detail={detail}
-            report={newest}
-            reload={() => load(true)}
-            onCompareAgain={() => {
-              setCompareJudge(false)
-              setCompareOpen(true)
-            }}
-            onAgentRunning={() => setAgentRunning(true)}
-          />
+          <Step
+            id="lineup-case"
+            step={3}
+            title="Act"
+            description="Find the host, pick a channel, and draft the notice, or hand the case to your agent."
+          >
+            <ActPanel
+              appId={app.id}
+              detail={detail}
+              report={newest}
+              reload={() => load(true)}
+              onCompareAgain={() => {
+                setCompareJudge(false)
+                setCompareOpen(true)
+              }}
+              onAgentRunning={() => setAgentRunning(true)}
+            />
+            <Notes detail={detail} agentRunning={agentRunning} onStop={() => setAgentRunning(false)} />
+          </Step>
         </>
       )}
-
-      <Notes detail={detail} agentRunning={agentRunning} onStop={() => setAgentRunning(false)} />
     </section>
   )
 }
@@ -416,7 +440,8 @@ export function CaseView({
 function BackButton({ onBack }: { onBack: () => void }) {
   return (
     <Button variant="ghost" size="sm" className="-ml-2" onClick={onBack}>
-      ← All cases
+      <ArrowLeft aria-hidden className="size-4" strokeWidth={1.5} />
+      All cases
     </Button>
   )
 }
@@ -446,14 +471,14 @@ function Verdict({ report, onRun }: { report: LineupReport; onRun: (judge: boole
   }
 
   return (
-    <section aria-labelledby="lineup-verdict" className="border border-seam p-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 id="lineup-verdict" className="text-[11px] uppercase tracking-widest text-ash">
+    <section aria-labelledby="lineup-verdict">
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 id="lineup-verdict" className="text-[12px] font-medium text-ash">
           What the evidence says
         </h3>
         <StrengthBadge strength={strength} />
       </div>
-      <p className="mt-2 text-[15px] leading-snug text-ivory">{sentence}</p>
+      <p className="mt-3 text-[15px] leading-snug text-ivory">{sentence}</p>
       {why.length > 1 && (
         <ul className="mt-2 max-w-[62ch] list-inside list-disc space-y-1 text-[12px] leading-relaxed text-ash">
           {why.slice(1).map((line) => (
@@ -462,8 +487,8 @@ function Verdict({ report, onRun }: { report: LineupReport; onRun: (judge: boole
         </ul>
       )}
       {next.length > 0 && (
-        <div className="mt-4">
-          <p className="text-[11px] uppercase tracking-widest text-ash">What would raise it</p>
+        <div className="mt-5 border-t border-seam/60 pt-4">
+          <p className="text-[12px] font-medium text-ash">What would raise it</p>
           <div className="mt-1.5 flex flex-wrap gap-2">
             {next.slice(0, 4).map((line) => (
               <Button key={line} variant="secondary" size="sm" onClick={() => act(line)}>
@@ -505,10 +530,8 @@ function Timeline({
   const gap = snapshot && first ? between(snapshot.created, first) : ''
 
   return (
-    <section aria-labelledby="lineup-timeline" className="border border-seam p-5">
-      <h3 id="lineup-timeline" className="text-[11px] uppercase tracking-widest text-ash">
-        Proof timeline
-      </h3>
+    <div>
+      <p className="text-[12px] font-medium text-ash">Proof timeline</p>
       <ol className="mt-2 space-y-2 text-[12px] leading-snug text-ash">
         <li>
           <span className="text-ivory">Your snapshot</span> ·{' '}
@@ -565,7 +588,7 @@ function Timeline({
           but not the date.
         </p>
       )}
-    </section>
+    </div>
   )
 }
 
@@ -639,13 +662,19 @@ function Marks({ report, onOpenPerimeter }: { report: LineupReport; onOpenPerime
   const sessions = report.tripwire.sessions ?? []
   const candidates = report.tripwire.candidates ?? []
   const searched = report.searched
+  const sessionGroups: RowGroup[] = [
+    { key: 'matched', label: 'Matched sessions', rows: sessions.map((s) => sessionRow(s, onOpenPerimeter)) },
+    {
+      key: 'possible',
+      label: `Possible sessions · ${candidates.length}`,
+      rows: candidates.map((s) => sessionRow(s, onOpenPerimeter)),
+    },
+  ].filter((group) => group.rows.length > 0)
 
   return (
-    <section aria-labelledby="lineup-marks" className="border border-seam p-5">
+    <div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 id="lineup-marks" className="text-[11px] uppercase tracking-widest text-ash">
-          Marks found · {hits.length}
-        </h3>
+        <p className="text-[12px] font-medium text-ash">Marks found · {hits.length}</p>
         {searched && !report.legacy && (
           <span className="text-[11px] text-ash">
             searched {searched.marks} {searched.marks === 1 ? 'mark' : 'marks'} ({searched.strong}{' '}
@@ -667,35 +696,56 @@ function Marks({ report, onOpenPerimeter }: { report: LineupReport; onOpenPerime
           )}
         </p>
       ) : (
-        <ul className="mt-2 divide-y divide-seam/50">
-          {hits.map((hit, i) => (
-            <MarkRow key={`${hit.where}-${hit.canary}-${i}`} hit={hit} />
-          ))}
-        </ul>
+        <GroupedTable
+          caption="Marks found in their copy"
+          columns={['Mark', 'Where', 'Strength']}
+          className="mt-2"
+          groups={[
+            {
+              key: 'hits',
+              label: 'In their copy',
+              rows: hits.map((hit, i) => ({
+                key: `${hit.where}-${hit.canary}-${i}`,
+                primary: <RowPrimary value={maskValue(hit.canary)} sub={hit.kind} />,
+                detail: (
+                  <>
+                    <span className="block truncate text-[11px] text-ash" title={hit.where}>
+                      {shortPath(hit.where, 64)}
+                    </span>
+                    {hit.excerpt && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-[11px] text-ash hover:text-ivory">
+                          Show the surrounding text
+                        </summary>
+                        <pre className="scroll-thin mt-1 max-h-40 overflow-auto whitespace-pre-wrap border border-seam/60 bg-void/60 p-2 font-mono text-[11px] leading-relaxed text-ash">
+                          {hit.excerpt}
+                        </pre>
+                        {hit.sha256 && (
+                          <p className="mt-1 font-mono text-[10px] text-ash">sha256 {hit.sha256}</p>
+                        )}
+                      </details>
+                    )}
+                  </>
+                ),
+                status: <Badge tone={hit.strong ? 'ember' : 'ash'}>{hit.strong ? 'strong' : 'weak'}</Badge>,
+              })),
+            },
+          ]}
+        />
       )}
 
-      {sessions.length > 0 && (
-        <div className="mt-3 border-t border-seam/60 pt-2">
-          <p className="text-[11px] uppercase tracking-widest text-ash">Matched sessions</p>
-          <ul className="mt-1 space-y-1">
-            {sessions.map((s) => (
-              <SessionRow key={s.session} session={s} onOpen={onOpenPerimeter} />
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {candidates.length > 0 && (
-        <div className="mt-3 border-t border-seam/60 pt-2">
-          <p className="text-[11px] uppercase tracking-widest text-ash">
-            Possible sessions · {candidates.length}
-          </p>
-          <p className="mt-1 text-[11px] text-ash">Ambiguous: a mark or record shape that suggests a session, not proof.</p>
-          <ul className="mt-1 space-y-1">
-            {candidates.map((s) => (
-              <SessionRow key={s.session} session={s} onOpen={onOpenPerimeter} />
-            ))}
-          </ul>
+      {sessionGroups.length > 0 && (
+        <div className="mt-3">
+          {candidates.length > 0 && (
+            <p className="mb-2 text-[11px] text-ash">
+              Ambiguous: a mark or record shape that suggests a session, not proof.
+            </p>
+          )}
+          <GroupedTable
+            caption="Sessions matched to your data"
+            columns={['Session', 'Client', 'Evidence']}
+            groups={sessionGroups}
+          />
         </div>
       )}
 
@@ -721,41 +771,19 @@ function Marks({ report, onOpenPerimeter }: { report: LineupReport; onOpenPerime
           </ul>
         </details>
       )}
-    </section>
+    </div>
   )
 }
 
-function MarkRow({ hit }: { hit: LineupMarkHit }) {
-  return (
-    <li className="py-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-[12px] text-ivory" title={hit.canary}>
-          {maskValue(hit.canary)}
-        </span>
-        {hit.kind && <Badge tone="ash">{hit.kind}</Badge>}
-        <Badge tone={hit.strong ? 'ember' : 'ash'}>{hit.strong ? 'strong' : 'weak'}</Badge>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-ash" title={hit.where}>
-          {shortPath(hit.where, 64)}
-        </span>
-      </div>
-      {hit.excerpt && (
-        <details className="mt-1">
-          <summary className="cursor-pointer text-[11px] text-ash hover:text-ivory">
-            Show the surrounding text
-          </summary>
-          <pre className="scroll-thin mt-1 max-h-40 overflow-auto whitespace-pre-wrap border border-seam/60 bg-void/60 p-2 font-mono text-[11px] leading-relaxed text-ash">
-            {hit.excerpt}
-          </pre>
-          {hit.sha256 && <p className="mt-1 font-mono text-[10px] text-ash">sha256 {hit.sha256}</p>}
-        </details>
-      )}
-    </li>
-  )
-}
-
-function SessionRow({ session, onOpen }: { session: LineupSession; onOpen: () => void }) {
-  return (
-    <li className="text-[12px] leading-snug text-ash">
+/** One matched or possible session: its client facts and the evidence that linked it. */
+function sessionRow(session: LineupSession, onOpen: () => void): GroupedRow {
+  const client = [
+    session.client?.uaLabel,
+    session.client?.records !== undefined ? `${session.client.records} records` : undefined,
+  ]
+  return {
+    key: session.session,
+    primary: (
       <button
         type="button"
         onClick={onOpen}
@@ -763,13 +791,10 @@ function SessionRow({ session, onOpen }: { session: LineupSession; onOpen: () =>
       >
         {session.session}
       </button>
-      {session.client?.uaLabel && ` · ${session.client.uaLabel}`}
-      {session.client?.records !== undefined && ` · ${session.client.records} records`}
-      {session.evidence?.length > 0 && (
-        <span className="block text-[11px] text-ash">{session.evidence.join(' · ')}</span>
-      )}
-    </li>
-  )
+    ),
+    detail: client.filter(Boolean).join(' · '),
+    status: (session.evidence?.length ?? 0) > 0 ? session.evidence.join(' · ') : undefined,
+  }
 }
 
 /** A screenshot with a real missing-file state instead of a broken image. */
@@ -805,25 +830,21 @@ function Screens({ report }: { report: LineupReport }) {
   const steps = report.steps ?? []
   if (steps.length === 0) {
     return (
-      <section aria-labelledby="lineup-screens" className="border border-seam p-5">
-        <h3 id="lineup-screens" className="text-[11px] uppercase tracking-widest text-ash">
-          Screens
-        </h3>
+      <div>
+        <p className="text-[12px] font-medium text-ash">Screens</p>
         <p className="mt-2 text-[12px] text-ash">
           Screens were not compared: this run had no address to capture.
         </p>
-      </section>
+      </div>
     )
   }
 
   const compared = steps.filter(comparable).length
   return (
-    <section aria-labelledby="lineup-screens" className="border border-seam p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 id="lineup-screens" className="text-[11px] uppercase tracking-widest text-ash">
-          Screens · {compared} of {steps.length} compared
-        </h3>
-      </div>
+    <div>
+      <p className="text-[12px] font-medium text-ash">
+        Screens · {compared} of {steps.length} compared
+      </p>
       <ul className="mt-2 divide-y divide-seam/50">
         {steps.map((step) => (
           <ScreenRow key={step.name} step={step} reportId={report.id} />
@@ -833,7 +854,7 @@ function Screens({ report }: { report: LineupReport }) {
         Screenshot distance: 0 identical · 32 unrelated. Details shows the number and the two
         screenshots.
       </p>
-    </section>
+    </div>
   )
 }
 
@@ -848,11 +869,11 @@ function ScreenRow({ step, reportId }: { step: LineupStep; reportId: number }) {
         </summary>
         <div className="mt-2 grid grid-cols-2 gap-2">
           <div>
-            <p className="mb-1 text-[10px] uppercase tracking-widest text-ash">Yours</p>
+            <p className="mb-1 text-[12px] text-ash">Yours</p>
             <Shot reportId={reportId} name={step.originalShot} label={step.name} />
           </div>
           <div>
-            <p className="mb-1 text-[10px] uppercase tracking-widest text-ash">Theirs</p>
+            <p className="mb-1 text-[12px] text-ash">Theirs</p>
             <Shot reportId={reportId} name={step.suspectShot} label={step.name} />
           </div>
         </div>
@@ -874,13 +895,15 @@ function Judge({ report, onRun }: { report: LineupReport; onRun: () => void }) {
   const stage = report.stage2
   const claims = stage?.claims ?? []
   return (
-    <section aria-labelledby="lineup-judge" className="border border-seam p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 id="lineup-judge" className="text-[11px] uppercase tracking-widest text-ash">
-          AI judge
-        </h3>
-        {stage && <span className="text-[11px] text-ash">{stage.model} · {stage.runs} runs</span>}
-      </div>
+    <details className="mt-5 border-t border-seam/60 pt-4">
+      <summary className="flex cursor-pointer flex-wrap items-baseline justify-between gap-2 text-[12px] font-medium text-ash hover:text-ivory">
+        AI judge
+        {stage && (
+          <span className="text-[11px] font-normal text-ash">
+            {stage.model} · {stage.runs} runs
+          </span>
+        )}
+      </summary>
       {!stage ? (
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <p className="text-[12px] text-ash">
@@ -911,7 +934,7 @@ function Judge({ report, onRun }: { report: LineupReport; onRun: () => void }) {
           two runs did not agree.
         </p>
       )}
-    </section>
+    </details>
   )
 }
 
@@ -950,10 +973,10 @@ function Coverage({ coverage, legacy }: { coverage?: LineupCoverage; legacy?: bo
   const anything = groups.some(([, list]) => list.length > 0)
 
   return (
-    <section aria-labelledby="lineup-coverage" className="border border-seam p-5">
-      <h3 id="lineup-coverage" className="text-[11px] uppercase tracking-widest text-ash">
+    <details className="mt-5 border-t border-seam/60 pt-4">
+      <summary className="cursor-pointer text-[12px] font-medium text-ash hover:text-ivory">
         Coverage
-      </h3>
+      </summary>
       {legacy && (
         <p className="mt-2 text-[12px] leading-relaxed text-ash">
           This comparison was stored by an older build. Its strength comes from the marks and
@@ -984,7 +1007,7 @@ function Coverage({ coverage, legacy }: { coverage?: LineupCoverage; legacy?: bo
           )}
         </div>
       )}
-    </section>
+    </details>
   )
 }
 
@@ -999,9 +1022,9 @@ function Notes({
   onStop: () => void
 }) {
   return (
-    <section aria-labelledby="lineup-notes" className="border border-seam p-5">
+    <div className="mt-5 border-t border-seam/60 pt-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 id="lineup-notes" className="text-[11px] uppercase tracking-widest text-ash">
+        <h3 className="text-[12px] font-medium text-ash">
           Notes
         </h3>
         {agentRunning && (
@@ -1025,7 +1048,7 @@ function Notes({
         <ol className="mt-2 space-y-2">
           {detail.notes.map((n) => (
             <li key={n.id} className="text-[12px] leading-relaxed">
-              <span className="text-[11px] uppercase tracking-wide text-ash">
+              <span className="text-[12px] text-ash">
                 {n.author === 'agent' ? 'your agent' : n.author} · {dateTime(n.at)}
               </span>
               <p className="text-ash">{n.text}</p>
@@ -1033,6 +1056,6 @@ function Notes({
           ))}
         </ol>
       )}
-    </section>
+    </div>
   )
 }

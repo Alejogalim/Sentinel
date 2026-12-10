@@ -150,7 +150,7 @@ export function NoticeDialog({
           </div>
         )}
 
-        <label className="mt-4 block text-[11px] uppercase tracking-widest text-ash" htmlFor="notice-subject">
+        <label className="mt-4 block text-[12px] font-medium text-ash" htmlFor="notice-subject">
           Subject
         </label>
         <input
@@ -160,7 +160,7 @@ export function NoticeDialog({
           className="mt-1 h-9 w-full border border-seam bg-transparent px-3 text-[13px] text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
         />
 
-        <label className="mt-3 block text-[11px] uppercase tracking-widest text-ash" htmlFor="notice-body">
+        <label className="mt-3 block text-[12px] font-medium text-ash" htmlFor="notice-body">
           Body
         </label>
         <textarea

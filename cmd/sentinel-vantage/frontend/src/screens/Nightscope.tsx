@@ -10,10 +10,16 @@ import {
 } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
+import { useAppSelection } from '../lib/appSelection'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
+import { Callout } from '../components/screen/Callout'
+import { EmptyState } from '../components/screen/EmptyState'
+import { inputClass, labelClass } from '../components/screen/fields'
+import { GroupedTable, RowPrimary, type RowGroup } from '../components/screen/GroupedTable'
 import { cn } from '../lib/utils'
+import { Screen } from '../components/screen/Panel'
+import { Step } from '../components/screen/Step'
 import { prefillLineup } from '../components/lineup/prefill'
 
 type Problem = { message: string; hint: string; unavailable: boolean }
@@ -30,7 +36,7 @@ const SOURCE_LABELS: Record<string, string> = {
  * The core answers {"error": "..."}, which lib/api turns into a CoreError. A
  * core built before the Nightscope routes is a normal state while the Go side
  * lands, so 404 becomes a sentence instead of an error page. Hits and runs come
- * from the store, so they load with Nucleus down; only "Run now" needs it.
+ * from the store, so they load with Nucleus down; only "Check now" needs it.
  */
 function readProblem(e: unknown): Problem {
   if (e instanceof CoreError) {
@@ -90,87 +96,33 @@ function relative(iso?: string) {
   return `${Math.round(hours / 24)} d ago`
 }
 
-/**
- * One hit. A canary hit is the only thing on this screen that gets the ember
- * accent: it is a mark off this app, which is evidence rather than a guess.
- */
-function HitRow({
-  hit,
-  onOpen,
-  opening,
+/** The settings as rows: a label and its hint on the left, the control on the right. */
+function SettingRow({
+  label,
+  htmlFor,
+  hint,
+  children,
 }: {
-  hit: NightscopeHit
-  onOpen: (hit: NightscopeHit) => void
-  opening: boolean
+  label: string
+  htmlFor: string
+  hint?: string
+  children: React.ReactNode
 }) {
-  const isCanary = hit.kind === 'canary'
-  const similarity =
-    typeof hit.score === 'number' && Number.isFinite(hit.score) && hit.score > 0
-      ? `${Math.round(hit.score * 100)}% similar`
-      : ''
-  const source = SOURCE_LABELS[hit.source] ?? hit.source
   return (
-    <li
-      className={cn(
-        'rounded-md border px-4 py-3',
-        isCanary ? 'border-ember/40 bg-basalt' : 'border-seam bg-basalt/60',
-      )}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={isCanary ? 'ember' : 'ash'}>{isCanary ? 'canary hit' : 'lookalike'}</Badge>
-            <span className="text-[11px] uppercase tracking-widest text-ash">
-              {source}
-            </span>
-            {similarity && <span className="text-[11px] text-ash">{similarity}</span>}
-          </div>
-          <div className="mt-1.5 truncate text-sm font-medium text-ivory">
-            {hit.title || hit.repo || hit.url}
-          </div>
-          <div className="mt-0.5 text-xs text-ash">
-            {hit.path && <span className="font-mono">{hit.path}</span>}
-            {hit.path && hit.canary && ' · '}
-            {hit.canary && (
-              <span className={isCanary ? 'font-mono text-ember' : 'font-mono'}>{hit.canary}</span>
-            )}
-          </div>
-          {hit.snippet && (
-            <p className="mt-2 max-w-2xl font-mono text-[11px] leading-snug text-ash/80">
-              {hit.snippet}
-            </p>
-          )}
-          <div className="mt-1.5 text-[11px] text-ash/70">
-            first seen {stamp(hit.firstSeen)}
-            {hit.lastSeen !== hit.firstSeen && ` · last seen ${relative(hit.lastSeen)}`}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <a
-            href={hit.url}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="rounded-md border border-seam px-2.5 py-1 text-xs text-ash hover:text-ivory"
-          >
-            Open
-          </a>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => onOpen(hit)}
-            disabled={opening}
-            aria-label={`Compare ${hit.title || hit.url} in Lineup`}
-          >
-            {opening ? 'Preparing…' : 'Compare in Lineup'}
-          </Button>
-        </div>
+    <div className="grid gap-2 py-4 first:pt-0 lg:grid-cols-[minmax(0,220px)_minmax(0,1fr)] lg:gap-6">
+      <div>
+        <label htmlFor={htmlFor} className={labelClass}>
+          {label}
+        </label>
+        {hint && <p className="mt-1 text-[12px] leading-[1.55] text-ash-dim">{hint}</p>}
       </div>
-    </li>
+      <div className="min-w-0">{children}</div>
+    </div>
   )
 }
 
-/** The settings panel: webhook, ignore list, enabled sources, interval. */
-function SettingsPanel({
+/** The settings: webhook, ignore list, own listings, interval, and their saves. */
+function SettingsRows({
   settings,
   onSaved,
 }: {
@@ -241,99 +193,72 @@ function SettingsPanel({
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Alerts and scope</CardTitle>
-        {settings?.hasWebhook && <Badge tone="gold">{settings.webhookHost}</Badge>}
-      </CardHeader>
-      <CardBody className="space-y-4">
-        <div>
-          <label
-            htmlFor="nightscope-webhook"
-            className="mb-1.5 block text-[10px] uppercase tracking-widest text-ash"
-          >
-            Webhook URL
-          </label>
-          <input
-            id="nightscope-webhook"
-            type="password"
-            value={webhook}
-            onChange={(e) => setWebhook(e.target.value)}
-            placeholder={
-              settings?.hasWebhook
-                ? `${settings.webhookHost} — stored; type a new URL to replace it`
-                : 'https://discord.com/api/webhooks/… or a Slack webhook'
-            }
-            spellCheck={false}
-            autoComplete="off"
-            className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
-          />
-          <p className="mt-1.5 text-[11px] text-ash/70">
-            Discord and Slack incoming webhooks both work; the shape is chosen from the host. The
-            URL is a credential: the core never sends it back, only the host it points at.
-          </p>
+    <div className="divide-y divide-seam/60">
+      <SettingRow
+        label="Webhook URL"
+        htmlFor="nightscope-webhook"
+        hint="Discord and Slack incoming webhooks both work; the shape is chosen from the host. The URL is a credential: the core never sends it back, only the host it points at."
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          {settings?.hasWebhook && <Badge tone="gold">{settings.webhookHost}</Badge>}
         </div>
+        <input
+          id="nightscope-webhook"
+          type="password"
+          value={webhook}
+          onChange={(e) => setWebhook(e.target.value)}
+          placeholder={
+            settings?.hasWebhook
+              ? `${settings.webhookHost} — stored; type a new URL to replace it`
+              : 'https://discord.com/api/webhooks/… or a Slack webhook'
+          }
+          spellCheck={false}
+          autoComplete="off"
+          className={cn(inputClass, 'mt-2')}
+        />
+      </SettingRow>
 
-        <div>
-          <label
-            htmlFor="nightscope-ignore"
-            className="mb-1.5 block text-[10px] uppercase tracking-widest text-ash"
-          >
-            Ignored repos
-          </label>
+      <SettingRow
+        label="Ignored repos"
+        htmlFor="nightscope-ignore"
+        hint="Repos a hit is never reported from. Keep this one here: the radar must not alert on our own source."
+      >
+        <input
+          id="nightscope-ignore"
+          value={ignore}
+          onChange={(e) => setIgnore(e.target.value)}
+          placeholder="owner/repo, owner/other"
+          spellCheck={false}
+          className={inputClass}
+        />
+      </SettingRow>
+
+      <SettingRow
+        label="Your own store listings"
+        htmlFor="nightscope-own"
+        hint="Listings the lookalike search must skip: your own app-store id or seller name, so the radar does not report you to yourself."
+      >
+        <input
+          id="nightscope-own"
+          value={own}
+          onChange={(e) => setOwn(e.target.value)}
+          placeholder="track id or exact seller name, comma-separated"
+          spellCheck={false}
+          className={inputClass}
+        />
+      </SettingRow>
+
+      <SettingRow label="Sweep every (hours)" htmlFor="nightscope-interval">
+        <div className="flex flex-wrap items-center gap-2">
           <input
-            id="nightscope-ignore"
-            value={ignore}
-            onChange={(e) => setIgnore(e.target.value)}
-            placeholder="owner/repo, owner/other"
-            spellCheck={false}
-            className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
+            id="nightscope-interval"
+            type="number"
+            min={1}
+            value={interval}
+            onChange={(e) => setInterval(e.target.value)}
+            className={cn(inputClass, 'sm:w-28')}
           />
-          <p className="mt-1.5 text-[11px] text-ash/70">
-            Repos a hit is never reported from. Keep this one here: the radar must not alert on our
-            own source.
-          </p>
-        </div>
-
-        <div>
-          <label
-            htmlFor="nightscope-own"
-            className="mb-1.5 block text-[10px] uppercase tracking-widest text-ash"
-          >
-            Your own store listings
-          </label>
-          <input
-            id="nightscope-own"
-            value={own}
-            onChange={(e) => setOwn(e.target.value)}
-            placeholder="track id or exact seller name, comma-separated"
-            spellCheck={false}
-            className="h-9 w-full rounded-md border border-seam bg-void px-3 text-sm text-ivory placeholder:text-ash/60"
-          />
-          <p className="mt-1.5 text-[11px] text-ash/70">
-            Listings the lookalike search must skip: your own app-store id or seller name, so the
-            radar does not report you to yourself.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label
-              htmlFor="nightscope-interval"
-              className="mb-1.5 block text-[10px] uppercase tracking-widest text-ash"
-            >
-              Sweep every (hours)
-            </label>
-            <input
-              id="nightscope-interval"
-              type="number"
-              min={1}
-              value={interval}
-              onChange={(e) => setInterval(e.target.value)}
-              className="h-9 w-24 rounded-md border border-seam bg-void px-3 text-sm text-ivory"
-            />
-          </div>
-          <Button variant="primary" onClick={() => void save()} disabled={busy !== null}>
+          <Button variant="secondary" onClick={() => void save()} disabled={busy !== null}>
             {busy === 'save' ? 'Saving…' : 'Save'}
           </Button>
           <Button variant="secondary" onClick={() => void test()} disabled={busy !== null}>
@@ -341,12 +266,37 @@ function SettingsPanel({
           </Button>
         </div>
         {note && (
-          <p role="status" className={cn('text-xs', note.ok ? 'text-verdigris' : 'text-ember')}>
+          <p role="status" className={cn('mt-2 text-[13px]', note.ok ? 'text-verdigris' : 'text-ember')}>
             {note.text}
           </p>
         )}
-      </CardBody>
-    </Card>
+      </SettingRow>
+    </div>
+  )
+}
+
+/** One hit's where and why: the path or the matched mark, the similarity, and when it was seen. */
+function hitDetail(hit: NightscopeHit) {
+  const similarity =
+    typeof hit.score === 'number' && Number.isFinite(hit.score) && hit.score > 0
+      ? `${Math.round(hit.score * 100)}% similar`
+      : ''
+  return (
+    <>
+      <span className="block">
+        {[similarity, hit.path].filter(Boolean).join(' · ') || (hit.kind === 'canary' ? 'carries a mark' : 'similar name')}
+      </span>
+      {hit.canary && (
+        <span className={cn('mt-1 block font-mono text-[11px]', hit.kind === 'canary' ? 'text-ember' : 'text-ash')}>
+          {hit.canary}
+        </span>
+      )}
+      {hit.snippet && <span className="mt-1 block max-w-2xl font-mono text-[11px] leading-snug text-ash">{hit.snippet}</span>}
+      <span className="mt-1 block text-[11px] text-ash-dim">
+        first seen {stamp(hit.firstSeen)}
+        {hit.lastSeen !== hit.firstSeen && ` · last seen ${relative(hit.lastSeen)}`}
+      </span>
+    </>
   )
 }
 
@@ -360,13 +310,10 @@ export function Nightscope({
   /** Switches the shell to Lineup, which consumes the prefill set below. */
   onOpenLineup: () => void
 }) {
-  const [selected, setSelected] = useState<number | null>(apps[0]?.id ?? null)
+  const { selectedId: selected } = useAppSelection()
   const [hits, setHits] = useState<NightscopeHit[]>([])
   const [runs, setRuns] = useState<NightscopeRun[]>([])
   const [remote, setRemote] = useState<NightscopeStatus | null>(null)
-  // Status is optional (it needs Nucleus). Saying so is better than silently
-  // hiding the schedule and source chips.
-  const [remoteNote, setRemoteNote] = useState<string | null>(null)
   const [settings, setSettings] = useState<NightscopeSettings | null>(null)
   const [loading, setLoading] = useState(false)
   const [running, setRunning] = useState(false)
@@ -377,10 +324,6 @@ export function Nightscope({
 
   const selectedRef = useRef<number | null>(selected)
   const seq = useRef(0)
-
-  useEffect(() => {
-    if (selected === null && apps.length > 0) setSelected(apps[0].id)
-  }, [apps, selected])
 
   useEffect(() => {
     selectedRef.current = selected
@@ -411,27 +354,18 @@ export function Nightscope({
     }
   }, [])
 
-  // Status, settings and the app's hits load when the screen is reachable. The
-  // status relay needs Nucleus, so it is an optional panel rather than a
-  // blocker: the hits below come from the store either way.
+  // Status and settings load when the screen is reachable. The status relay
+  // needs Nucleus, so it is an optional read rather than a blocker: the hits
+  // below come from the store either way.
   useEffect(() => {
     if (status !== 'online') return
     let live = true
     void (async () => {
       try {
         const s = await api.nightscopeStatus()
-        if (live) {
-          setRemote(s)
-          setRemoteNote(null)
-        }
-      } catch (e) {
-        if (!live) return
-        setRemote(null)
-        setRemoteNote(
-          e instanceof Error && /502|503|unavailable/i.test(e.message)
-            ? 'Nucleus is not answering; showing the hits already stored.'
-            : 'The status panel is unavailable; hits below are still from the store.',
-        )
+        if (live) setRemote(s)
+      } catch {
+        if (live) setRemote(null)
       }
     })()
     void (async () => {
@@ -513,204 +447,174 @@ export function Nightscope({
 
   const app = apps.find((a) => a.id === selected)
   const lastRun = runs[0]
-  const canaryHits = hits.filter((h) => h.kind === 'canary')
-  const lookalikes = hits.filter((h) => h.kind !== 'canary')
   const sources = remote?.sources ?? lastRun?.sources ?? []
   const disabled = status !== 'online' || problem?.unavailable === true
 
+  // Canary hits first within each source, so the mark-bearing copies lead.
+  const groups: RowGroup[] = []
+  const bySource = new Map<string, NightscopeHit[]>()
+  for (const h of [...hits].sort((a, b) => Number(b.kind === 'canary') - Number(a.kind === 'canary'))) {
+    const list = bySource.get(h.source)
+    if (list) list.push(h)
+    else bySource.set(h.source, [h])
+  }
+  for (const [source, list] of bySource) {
+    groups.push({
+      key: source,
+      label: SOURCE_LABELS[source] ?? source,
+      rows: list.map((h) => ({
+        key: String(h.id),
+        primary: (
+          <RowPrimary mono={false} value={h.title || h.repo || h.url} sub={h.repo && h.title ? h.repo : undefined} />
+        ),
+        detail: hitDetail(h),
+        status: (
+          <>
+            <Badge tone={h.kind === 'canary' ? 'ember' : 'ash'}>{h.kind === 'canary' ? 'canary hit' : 'lookalike'}</Badge>
+            <a
+              href={h.url}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="inline-flex h-10 items-center justify-center border border-seam px-3 text-[12px] text-ash transition-colors hover:border-gold/50 hover:text-ivory md:h-8"
+            >
+              Open
+            </a>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void openInLineup(h)}
+              disabled={openingId !== null}
+              aria-label={`Compare ${h.title || h.url} in Lineup`}
+            >
+              {openingId === h.id ? 'Preparing…' : 'Compare in Lineup'}
+            </Button>
+          </>
+        ),
+      })),
+    })
+  }
+
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold">Nightscope</h1>
-          <p className="mt-1 text-sm text-ash">
-            A scheduled radar for Tripwire marks and lookalikes. It sweeps public sources, tells you
-            the moment a mark shows up, and hands the hit to Lineup.
-          </p>
-        </div>
-        <div className="flex flex-col items-end gap-1.5">
-          <Button
-            variant="primary"
-            onClick={() => void runNow()}
-            disabled={disabled || selected === null || running}
-          >
-            {running ? 'Sweeping…' : 'Run now'}
-          </Button>
-          <p className="text-right text-[11px] text-ash">
-            {running
-              ? 'Searching… this can take a few minutes.'
-              : lastRun
-                ? `last sweep ${relative(lastRun.started)}`
-                : 'no sweep yet'}
-          </p>
-        </div>
-      </div>
-
       <p role="status" className="sr-only">
         {announcement}
       </p>
 
-      {status !== 'online' && (
-        <div className="mb-5 rounded-md border border-seam bg-basalt px-4 py-3 text-sm text-ash">
-          <span className="font-medium text-ivory">Vantage core is not running.</span> Nightscope
-          reads the store through the core on{' '}
-          <code className="font-mono text-ivory">:7710</code>; start it with{' '}
-          <code className="font-mono text-ivory">make dev</code>.
-        </div>
-      )}
+      {apps.length === 0 ? (
+        <EmptyState title="Nothing to watch yet">
+          Add an app on the Apps screen first. Nightscope searches for that app's Tripwire marks and for
+          listings that resemble its name.
+        </EmptyState>
+      ) : (
+        <Screen>
+          <Step
+            id="nightscope-step"
+            step={1}
+            title="What to watch"
+            description="The radar sweeps public sources for this app's marks and lookalike names, then alerts your webhook."
+            done={lastRun !== undefined}
+            action={
+              <div className="flex flex-col items-start gap-1.5 lg:items-end">
+                <Button variant="primary" onClick={() => void runNow()} disabled={disabled || selected === null || running}>
+                  {running ? 'Sweeping…' : 'Check now'}
+                </Button>
+                <p className="text-[12px] text-ash">
+                  {running
+                    ? 'Searching… this can take a few minutes.'
+                    : lastRun
+                      ? `last sweep ${relative(lastRun.started)}`
+                      : 'no sweep yet'}
+                </p>
+              </div>
+            }
+          >
+            <div className="space-y-5">
+              {status !== 'online' && (
+                <Callout>
+                  <span className="font-medium text-ivory">Vantage core is not running.</span> Nightscope
+                  reads the store through the core on <code className="font-mono text-ivory">:7710</code>;
+                  start it with <code className="font-mono text-ivory">make dev</code>.
+                </Callout>
+              )}
 
-      {problem && (
-        <div role="alert" className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3">
-          <p className="text-sm text-ember">{problem.message}</p>
-          <p className="mt-1 text-xs text-ash">{problem.hint}</p>
-        </div>
-      )}
+              {problem && (
+                <Callout tone="ember" role="alert">
+                  <p>{problem.message}</p>
+                  <p className="mt-1 text-[12px] text-ash">{problem.hint}</p>
+                </Callout>
+              )}
 
-      {apps.length === 0 && (
-        <Card className="py-10 text-center">
-          <CardTitle className="text-base">Nothing to watch yet</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-md">
-            Add an app on the Apps screen first. Nightscope searches for that app's Tripwire marks
-            and for listings that resemble its name.
-          </CardBody>
-        </Card>
-      )}
+              {lastResult && (
+                <Callout>
+                  Run {lastResult.runId} finished {lastResult.status}:{' '}
+                  <span className="text-ivory">{lastResult.newHits} new</span> of {lastResult.totalHits} watched.
+                  {lastResult.notified && <span className="text-verdigris"> Alert delivered.</span>}
+                  {lastResult.notifyError && (
+                    <span className="text-ember"> Alert failed: {lastResult.notifyError}.</span>
+                  )}
+                  {!lastResult.notified && lastResult.newHits > 0 && !lastResult.notifyError && (
+                    <span className="text-ash"> No webhook configured, so nothing was sent.</span>
+                  )}
+                </Callout>
+              )}
 
-      {apps.length > 0 && (
-        <div className="mb-5">
-          <div className="mb-1.5 text-[10px] uppercase tracking-widest text-ash">App</div>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="App to watch">
-            {apps.map((a) => (
-              <button
-                key={a.id}
-                type="button"
-                aria-pressed={a.id === selected}
-                onClick={() => setSelected(a.id)}
-                className={cn(
-                  'rounded-md border px-3 py-1.5 text-xs',
-                  a.id === selected
-                    ? 'border-gold/50 bg-raised font-medium text-ivory'
-                    : 'border-seam text-ash hover:text-ivory',
+              {sources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2" aria-label="Sources">
+                  {sources.map((x) => (
+                    <span
+                      key={x.name}
+                      title={x.enabled ? undefined : x.reason}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 border px-2.5 py-1 text-[11px]',
+                        x.enabled ? 'border-gold/40 text-gold' : 'border-seam text-ash',
+                      )}
+                    >
+                      <span aria-hidden className={cn('size-1.5 rounded-full', x.enabled ? 'bg-gold' : 'bg-ash/40')} />
+                      {SOURCE_LABELS[x.name] ?? x.name}
+                      {!x.enabled && x.reason && <span className="text-ash-dim">— {x.reason}</span>}
+                      {x.enabled && x.error && <span className="text-ember">— {x.error}</span>}
+                    </span>
+                  ))}
+                  {remote && <span className="text-[12px] text-ash-dim">scheduled every {remote.intervalHours} h</span>}
+                </div>
+              )}
+
+              <SettingsRows settings={settings} onSaved={setSettings} />
+            </div>
+          </Step>
+
+          <Step
+            id="nightscope-step"
+            step={2}
+            title="Possible copies"
+            description="Hits from public sources, grouped by where they were found. A canary hit carries one of this app's marks; a lookalike only shares its name."
+            done={hits.length > 0}
+          >
+            {loading && <p className="text-[13px] text-ash">Loading hits…</p>}
+
+            {!loading && hits.length === 0 && (
+              <p className="text-[13px] leading-[1.55] text-ash">
+                {app ? (
+                  <>
+                    Nothing found for {app.name} yet. Check now, or wait for the next scheduled sweep. A canary
+                    only shows up once something public carries it.
+                  </>
+                ) : (
+                  'Pick an app to see what the radar has found.'
                 )}
-              >
-                {a.name}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+              </p>
+            )}
 
-      {sources.length > 0 && (
-        <div className="mb-5 flex flex-wrap items-center gap-2" aria-label="Sources">
-          {sources.map((s) => (
-            <span
-              key={s.name}
-              title={s.enabled ? undefined : s.reason}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px]',
-                s.enabled ? 'border-gold/40 text-gold' : 'border-seam text-ash',
-              )}
-            >
-              <span
-                aria-hidden
-                className={cn('size-1.5 rounded-full', s.enabled ? 'bg-gold' : 'bg-ash/40')}
+            {groups.length > 0 && (
+              <GroupedTable
+                caption="Possible copies, grouped by source"
+                columns={['Hit', 'Where and why', 'Status']}
+                groups={groups}
               />
-              {SOURCE_LABELS[s.name] ?? s.name}
-              {!s.enabled && s.reason && (
-                <span className="text-ash/70">— {s.reason}</span>
-              )}
-              {s.enabled && s.error && <span className="text-ember">— {s.error}</span>}
-            </span>
-          ))}
-          {remote && (
-            <span className="text-[11px] text-ash/70">
-              scheduled every {remote.intervalHours} h
-            </span>
-          )}
-        </div>
+            )}
+          </Step>
+        </Screen>
       )}
-
-      {lastResult && (
-        <div className="mb-5 rounded-md border border-seam bg-basalt px-4 py-3 text-sm text-ash">
-          Run {lastResult.runId} finished {lastResult.status}:{' '}
-          <span className="text-ivory">{lastResult.newHits} new</span> of{' '}
-          {lastResult.totalHits} watched.
-          {lastResult.notified && <span className="text-verdigris"> Alert delivered.</span>}
-          {lastResult.notifyError && (
-            <span className="text-ember"> Alert failed: {lastResult.notifyError}.</span>
-          )}
-          {!lastResult.notified && lastResult.newHits > 0 && !lastResult.notifyError && (
-            <span className="text-ash"> No webhook configured, so nothing was sent.</span>
-          )}
-        </div>
-      )}
-
-      <div className="mb-6 space-y-3">
-        <CardHeader className="mb-0">
-          <CardTitle>
-            Hits
-            {hits.length > 0 && <span className="ml-2 text-ash">{hits.length}</span>}
-          </CardTitle>
-          {lastRun && (
-            <span className="text-[11px] text-ash">last sweep {stamp(lastRun.started)}</span>
-          )}
-        </CardHeader>
-
-        {loading && <p className="text-sm text-ash">Loading hits…</p>}
-
-        {!loading && hits.length === 0 && (
-          <Card>
-            <CardBody>
-              {app ? (
-                <>
-                  Nothing found for {app.name} yet. Run a sweep now, or wait for the next scheduled
-                  one. A canary only shows up once something public carries it.
-                </>
-              ) : (
-                'Pick an app to see what the radar has found.'
-              )}
-            </CardBody>
-          </Card>
-        )}
-
-        {canaryHits.length > 0 && (
-          <>
-            <div className="text-[10px] uppercase tracking-widest text-ember">
-              Canary hits — a mark off this app
-            </div>
-            <ul className="space-y-2">
-              {canaryHits.map((h) => (
-                <HitRow
-                  key={h.id}
-                  hit={h}
-                  onOpen={openInLineup}
-                  opening={openingId === h.id}
-                />
-              ))}
-            </ul>
-          </>
-        )}
-
-        {lookalikes.length > 0 && (
-          <>
-            <div className="pt-2 text-[10px] uppercase tracking-widest text-ash">
-              Lookalikes — similar names, no mark
-            </div>
-            <ul className="space-y-2">
-              {lookalikes.map((h) => (
-                <HitRow
-                  key={h.id}
-                  hit={h}
-                  onOpen={openInLineup}
-                  opening={openingId === h.id}
-                />
-              ))}
-            </ul>
-          </>
-        )}
-      </div>
-
-      <SettingsPanel settings={settings} onSaved={setSettings} />
     </>
   )
 }

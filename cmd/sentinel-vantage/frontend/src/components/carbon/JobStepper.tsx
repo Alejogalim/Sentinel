@@ -4,6 +4,7 @@ import type { CarbonJob } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { jobProblem } from './format'
 import { Button } from '../ui/button'
+import { StatusChip } from '../screen/StatusChip'
 
 /** Plain labels for the steps the core reports. */
 const LABELS: Record<string, string> = {
@@ -112,44 +113,41 @@ export function JobStepper({
   const problem = failed ? jobProblem(job.error ?? '') : null
 
   return (
-    <section aria-labelledby="carbon-job-title" className="mx-auto max-w-[560px] py-8 min-[720px]:py-12">
-      <div
-        className={cn(
-          'flex items-center gap-2 text-[13px]',
-          failed ? 'text-ember' : running ? 'text-gold' : 'text-verdigris',
-        )}
-      >
-        <span
-          aria-hidden
-          className={cn(
-            'size-1.5 rounded-full',
-            failed
-              ? 'bg-ember'
-              : running
-                ? 'animate-pulse bg-gold motion-reduce:animate-none'
-                : 'bg-verdigris',
-          )}
-        />
-        {failed
-          ? 'Stopped'
-          : running
-            ? job.kind === 'verify'
-              ? 'Checking'
-              : job.kind === 'scan'
-                ? 'Scanning'
-                : 'Measuring'
-            : 'Done'}
+    <div className="flex flex-col">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h3 id="carbon-job-title" className="text-[15px] font-semibold text-ivory">
+          {TITLES[job.kind]}
+        </h3>
+        <StatusChip tone={failed ? 'ember' : running ? 'gold' : 'verdigris'}>
+          <span
+            aria-hidden
+            className={cn(
+              'size-1.5 rounded-full',
+              failed
+                ? 'bg-ember'
+                : running
+                  ? 'animate-pulse bg-gold motion-reduce:animate-none'
+                  : 'bg-verdigris',
+            )}
+          />
+          {failed
+            ? 'Stopped'
+            : running
+              ? job.kind === 'verify'
+                ? 'Checking'
+                : job.kind === 'scan'
+                  ? 'Scanning'
+                  : 'Measuring'
+              : 'Done'}
+        </StatusChip>
       </div>
-      <h2 id="carbon-job-title" className="mt-3 text-[22px] font-medium tracking-[-0.01em] text-ivory">
-        {TITLES[job.kind]}
-      </h2>
-      <p className="mt-2 max-w-[52ch] text-[13px] leading-relaxed text-ash">{EXPLANATIONS[job.kind]}</p>
+      <p className="mt-1 max-w-[52ch] text-[13px] leading-[1.55] text-ash">{EXPLANATIONS[job.kind]}</p>
 
       <p role="status" aria-live="polite" className="sr-only">
         {failed ? 'The run stopped.' : running ? currentLabel : 'The run finished.'}
       </p>
 
-      <ol aria-label="Steps" className="mt-8">
+      <ol aria-label="Steps" className="mt-5">
         {order.map((step, i) => {
           const label = LABELS[step] ?? step
           const detail = reported.get(step)
@@ -162,7 +160,7 @@ export function JobStepper({
             <li
               key={step}
               aria-current={isCurrent ? 'step' : undefined}
-              className="relative flex gap-4 pb-7 last:pb-0"
+              className="relative flex gap-4 pb-6 last:pb-0"
             >
               {i < order.length - 1 && (
                 <span
@@ -203,7 +201,7 @@ export function JobStepper({
       </ol>
 
       {failed && problem && (
-        <div role="alert" className="mt-6 border border-ember/40 px-4 py-3">
+        <div role="alert" className="mt-5">
           <p className="text-sm text-ivory">{problem.message}</p>
           {problem.detail && (
             <details className="group mt-1.5">
@@ -225,6 +223,6 @@ export function JobStepper({
           </Button>
         </div>
       )}
-    </section>
+    </div>
   )
 }

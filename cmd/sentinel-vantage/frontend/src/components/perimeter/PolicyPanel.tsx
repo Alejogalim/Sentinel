@@ -1,5 +1,4 @@
 import { useCallback, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
 import {
   api,
   type PerimeterConfig,
@@ -11,6 +10,8 @@ import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
 import { Select } from '../ui/select'
 import { problemOf } from './format'
+import { inputClass } from '../screen/fields'
+import { Step } from '../screen/Step'
 
 type Draft = {
   thresholds: string[]
@@ -26,8 +27,6 @@ const LADDER: { key: keyof PerimeterLadder; label: string; hint: string }[] = [
   { key: 'tarpit', label: 'Tarpit', hint: 'Slow a level-3 session down' },
 ]
 
-const inputClass =
-  'h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
 
 function draftOf(config: Partial<PerimeterConfig>): Draft {
   return {
@@ -77,7 +76,7 @@ function patchOf(config: Partial<PerimeterConfig>, draft: Draft): PerimeterConfi
  * The gateway's own policy, collapsed because most people never touch it. A save
  * says whether it reached the server's config file or only this process.
  */
-export function PolicyPanel({ appId }: { appId: number }) {
+export function PolicyPanel({ appId, step }: { appId: number; step: number }) {
   const [open, setOpen] = useState(false)
   const [config, setConfig] = useState<PerimeterConfig | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -155,30 +154,22 @@ export function PolicyPanel({ appId }: { appId: number }) {
     }
   }
 
-  return (
-    <section aria-labelledby="policy-title" className="border border-seam/60">
-      <h2 id="policy-title" className="m-0">
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls="policy-body"
-          onClick={toggleOpen}
-          className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40"
-        >
-          <ChevronDown
-            aria-hidden
-            strokeWidth={1.5}
-            className={cn('size-4 shrink-0 text-ash transition-transform', open && 'rotate-180')}
-          />
-          <span className="text-[13px] font-semibold text-ivory">Policy</span>
-          <span className="text-[11px] text-ash-dim">
-            routes · budgets · ladder · sensitivity
-          </span>
-        </button>
-      </h2>
+  const action = (
+    <Button type="button" variant="secondary" size="sm" aria-expanded={open} aria-controls="policy-body" onClick={toggleOpen}>
+      {open ? 'Hide policy' : 'Edit policy'}
+    </Button>
+  )
 
-      <div id="policy-body" hidden={!open}>
-        <div className="border-t border-seam/60 px-4 py-4">
+  return (
+    <Step
+      id="perimeter-step"
+      step={step}
+      title="Policy"
+      description="Routes, budgets, the decoy ladder and sensitivity. Most people never change these."
+      action={action}
+    >
+      {open && (
+        <div id="policy-body">
           {loading && !config && (
             <p role="status" className="text-[12px] text-ash">
               Reading the gateway's config…
@@ -205,7 +196,7 @@ export function PolicyPanel({ appId }: { appId: number }) {
                   A prefix decides how requests under it are judged. Longest prefix wins; anything
                   unmatched is a browser page.
                 </p>
-                <ul className="mt-2 divide-y divide-seam/40 border border-seam/50">
+                <ul className="mt-2 divide-y divide-seam/40">
                   {draft.routes.map((r) => (
                     <li key={r.prefix} className="flex items-center gap-3 px-3 py-1.5 text-[12px]">
                       <span className="min-w-0 flex-1 break-all font-mono text-ivory">{r.prefix}</span>
@@ -303,7 +294,7 @@ export function PolicyPanel({ appId }: { appId: number }) {
 
               <div>
                 <h3 className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">Ladder</h3>
-                <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                <div className="mt-2 divide-y divide-seam/40">
                   {LADDER.map(({ key, label, hint }) => {
                     const on = draft.ladder[key]
                     return (
@@ -313,7 +304,7 @@ export function PolicyPanel({ appId }: { appId: number }) {
                         role="switch"
                         aria-checked={on}
                         onClick={() => setDraft({ ...draft, ladder: { ...draft.ladder, [key]: !on } })}
-                        className="flex items-center justify-between gap-3 rounded-md border border-seam/60 px-3 py-2 text-left transition-colors hover:border-seam"
+                        className="flex w-full items-center justify-between gap-3 py-2.5 text-left transition-colors hover:bg-ivory/[0.03]"
                       >
                         <span className="min-w-0">
                           <span className="block text-[12px] text-ivory">{label}</span>
@@ -400,7 +391,7 @@ export function PolicyPanel({ appId }: { appId: number }) {
             </div>
           )}
         </div>
-      </div>
-    </section>
+      )}
+    </Step>
   )
 }

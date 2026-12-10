@@ -40,7 +40,7 @@ export function AiTriageToggle({
   }
 
   return (
-    <div className="flex max-w-[24rem] flex-col items-end gap-1">
+    <div className="flex max-w-[24rem] flex-col gap-1">
       <button
         type="button"
         role="switch"
@@ -52,8 +52,8 @@ export function AiTriageToggle({
           onChange(!enabled)
         }}
         className={cn(
-          'inline-flex h-9 items-center gap-2 rounded-md border px-3 text-xs transition-colors',
-          on ? 'border-gold/60 bg-raised text-ivory' : 'border-seam text-ash',
+          'inline-flex h-10 items-center gap-2 border px-3 text-xs transition-colors md:h-10',
+          on ? 'border-gold/60 text-ivory' : 'border-seam text-ash',
           blocked ? 'cursor-not-allowed opacity-60' : 'hover:border-gold/40 hover:text-ivory',
         )}
       >
@@ -69,7 +69,7 @@ export function AiTriageToggle({
       <p
         id={noteId}
         aria-live="polite"
-        className="text-right text-[11px] leading-snug text-ash"
+        className="text-[11px] leading-snug text-ash"
       >
         {note()}
       </p>

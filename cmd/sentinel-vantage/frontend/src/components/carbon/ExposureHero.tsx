@@ -24,14 +24,14 @@ function Meter({ row }: { row: ComponentRow }) {
         aria-valuemax={100}
         aria-valuenow={Math.round(width)}
         aria-valuetext={row.n}
-        className="mt-2.5 h-1 w-full overflow-hidden bg-ivory/10"
+        className="mt-2 h-1 w-full overflow-hidden bg-ivory/10"
       >
         <div
           className="h-full bg-gold/80 transition-[width] duration-700 ease-out"
           style={{ width: `${width}%` }}
         />
       </div>
-      <p className="mt-2 text-[11px] leading-relaxed text-ash">{row.n}</p>
+      <p className="mt-1.5 text-[11px] leading-relaxed text-ash">{row.n}</p>
     </div>
   )
 }
@@ -55,17 +55,11 @@ export function ExposureHero({
   const leaks = measurement?.leaks ?? []
 
   return (
-    <section aria-labelledby="carbon-exposure-title" className="border border-seam">
-      <h2 id="carbon-exposure-title" className="sr-only">
-        Exposure
-      </h2>
-
+    <div className="flex flex-col gap-6">
       {!measured ? (
-        <div className="p-6 min-[720px]:p-8">
+        <div>
           <p className="text-[13px] text-ash">Exposure</p>
-          <p className="mt-2 text-[20px] font-medium text-ivory">
-            Sentinel could not measure this build.
-          </p>
+          <p className="mt-2 text-[20px] font-medium text-ivory">Sentinel could not measure this build.</p>
           <p className="mt-2 max-w-[60ch] text-[13px] leading-relaxed text-ash">
             {measurement
               ? measurement.built.reason ||
@@ -87,7 +81,7 @@ export function ExposureHero({
                 ? `Measured at commit ${measurement.commit}.`
                 : 'Measured from the folder as it is now.'}
           </p>
-          <div className="grid grid-cols-1 gap-7 p-6 min-[720px]:p-8 [@media(min-width:1280px)_and_(min-height:800px)]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] [@media(min-width:1280px)_and_(min-height:800px)]:gap-10">
+          <div className="grid grid-cols-1 gap-7 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-10">
             <div aria-hidden>
               <p className="text-[13px] text-ash">A copier can read</p>
               <div className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2">
@@ -105,10 +99,10 @@ export function ExposureHero({
                   {bandLabel(measurement.band)} exposure
                 </span>
               </div>
-              <p className="mt-5 max-w-[34ch] text-[15px] leading-relaxed text-ivory">
+              <p className="mt-4 max-w-[34ch] text-[15px] leading-relaxed text-ivory">
                 of your sensitive code, straight from what {appName} ships.
               </p>
-              <p className="mt-3 text-[11px] leading-relaxed text-ash">
+              <p className="mt-2 text-[11px] leading-relaxed text-ash">
                 {measurement.dirty
                   ? 'Measured from your working tree, including uncommitted changes.'
                   : measurement.commit
@@ -117,19 +111,19 @@ export function ExposureHero({
               </p>
             </div>
 
-            <div className="space-y-5 border-t border-seam pt-6 min-[720px]:pt-7 [@media(min-width:1280px)_and_(min-height:800px)]:border-l [@media(min-width:1280px)_and_(min-height:800px)]:border-t-0 [@media(min-width:1280px)_and_(min-height:800px)]:pl-10 [@media(min-width:1280px)_and_(min-height:800px)]:pt-0">
+            <div className="space-y-5">
               <div role="group" aria-label="What a copier can read" className="space-y-5">
                 {rows.map((row) => (
                   <Meter key={row.key} row={row} />
                 ))}
               </div>
               {leaks.length > 0 && (
-                <ul aria-label="Blueprints that ship" className="flex flex-wrap gap-2 pt-1">
+                <ul aria-label="Blueprints that ship" className="flex flex-wrap gap-2">
                   {leaks.map((leak, i) => (
                     <li key={`${leak.kind}-${leak.file}-${i}`}>
                       <span
                         title={`${leak.file}${leak.detail ? ` — ${leak.detail}` : ''}`}
-                        className="inline-flex items-center gap-1.5 border border-amber/40 px-2 py-1 text-[11px] text-amber"
+                        className="inline-flex min-h-8 items-center gap-1.5 border border-amber/40 px-2 py-1 text-[11px] text-amber"
                       >
                         <span aria-hidden className="size-1 rounded-full bg-amber" />
                         {leakSentence(leak)}
@@ -143,11 +137,7 @@ export function ExposureHero({
         </>
       )}
 
-      {summary && (
-        <p className="border-t border-seam px-6 py-5 text-[13px] leading-relaxed text-ivory min-[720px]:px-8">
-          <span className="block max-w-[78ch]">{summary}</span>
-        </p>
-      )}
-    </section>
+      {summary && <p className="max-w-[78ch] text-[13px] leading-relaxed text-ivory">{summary}</p>}
+    </div>
   )
 }

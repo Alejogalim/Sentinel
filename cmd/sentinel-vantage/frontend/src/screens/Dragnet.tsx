@@ -15,7 +15,11 @@ import { RotationPanel } from '../components/dragnet/RotationPanel'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { ProtectionsPanel } from '../components/fortify/ProtectionsPanel'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { Callout, calloutClass } from '../components/screen/Callout'
+import { EmptyState } from '../components/screen/EmptyState'
+import { Screen } from '../components/screen/Panel'
+import { Step } from '../components/screen/Step'
+import { cn } from '../lib/utils'
 import { useAgentChoice } from '../lib/useAgentChoice'
 import { useDragnetScan } from '../lib/useDragnetScan'
 import { copyText } from '../lib/clipboard'
@@ -315,169 +319,197 @@ export function Dragnet({
 
   const notes = splitNotes(report?.notes ?? [])
 
+  const nextStep = (
+    <NextStep
+      state={uiState}
+      hasFolder={hasFolder}
+      counts={counts}
+      autofixable={autofixable}
+      agents={agents}
+      choice={choice}
+      error={actionError}
+      onScan={() => void startScan()}
+      onFixAuto={openAutoFix}
+      onFixWithAgent={(c) => void launchAgent(c)}
+      onChangeChoice={setChoice}
+      onCheckNow={() => void checkNow()}
+    />
+  )
+
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <p className="text-[13px] leading-[1.55] text-ash">
-          What your app hands to anyone who opens it: secrets, logic, source maps, prompts.
-        </p>
-        <div className="flex items-start gap-2">
-          <AiTriageToggle availability={ai} enabled={aiOn} onChange={setAiOn} busy={scanning} />
-          {uiState !== 'never' && (
-            <Button
-              variant="secondary"
-              onClick={() => void startScan()}
-              disabled={status !== 'online' || selected === null || scanning}
-            >
-              {scanning ? 'Scanning…' : 'Scan again'}
-              <kbd aria-hidden className="ml-2 rounded border border-current/40 px-1 font-mono text-[10px] leading-4 opacity-70">
-                S
-              </kbd>
-            </Button>
-          )}
-        </div>
-      </div>
-
       <p role="status" className="sr-only">
         {announcement}
       </p>
 
       {apps.length === 0 && (
-        <Card className="py-12 text-center">
-          <CardTitle className="text-[15px]">Nothing to scan yet</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-[46ch] text-[13px]">
-            Add an app first — a live URL for a quick exposure check, or a source folder for the full pass.
-          </CardBody>
-          <Button variant="primary" className="mt-5" onClick={onOpenApps}>
-            Add an app
-          </Button>
-        </Card>
+        <EmptyState
+          title="Nothing to scan yet"
+          action={
+            <Button variant="primary" onClick={onOpenApps}>
+              Add an app
+            </Button>
+          }
+        >
+          Add an app first — a live URL for a quick exposure check, or a source folder for the full pass.
+        </EmptyState>
       )}
 
       {apps.length > 0 && (
-        <div className="space-y-5">
-          {error && (
-            <div role="alert" className="rounded-md border border-ember/40 bg-basalt px-4 py-3 text-sm text-ember">
-              <p className="font-medium">The scan did not run.</p>
-              <p className="mt-1 break-words">{error}</p>
-              <p className="mt-1 text-xs text-ash">
-                Nothing was uploaded. Check that the core is running, that the app still exists, then scan again.
-              </p>
+        <Screen>
+          {(error || rulesOnly || dismissNote) && (
+            <div className="space-y-3">
+              {error && (
+                <Callout tone="ember" role="alert">
+                  <p className="font-medium">The scan did not run.</p>
+                  <p className="mt-1 break-words">{error}</p>
+                  <p className="mt-1 text-[12px] text-ash">
+                    Nothing was uploaded. Check that the core is running, that the app still exists, then scan again.
+                  </p>
+                </Callout>
+              )}
+
+              {rulesOnly && (
+                <Callout className="flex flex-wrap items-center justify-between gap-3">
+                  <p>The rules-only scan finds every leak Dragnet can see without a model. Nothing leaves this machine.</p>
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void runScan()} disabled={scanning}>
+                    Scan without AI
+                  </Button>
+                </Callout>
+              )}
+
+              {dismissNote && (
+                <p
+                  ref={dismissNoteRef}
+                  tabIndex={-1}
+                  role="status"
+                  className={cn(calloutClass('verdigris'), 'outline-none')}
+                >
+                  {dismissNote}
+                </p>
+              )}
             </div>
           )}
 
-          {rulesOnly && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-seam bg-basalt px-4 py-3">
-              <p className="text-sm text-ash">
-                The rules-only scan finds every leak Dragnet can see without a model. Nothing leaves this machine.
-              </p>
-              <Button type="button" variant="secondary" size="sm" onClick={() => void runScan()} disabled={scanning}>
-                Scan without AI
-              </Button>
-            </div>
-          )}
+          <Step
+            id="dragnet-step"
+            step={1}
+            title="Exposure"
+            description="What your app hands to anyone who opens it: secrets, logic, source maps, prompts."
+            action={
+              <>
+                <AiTriageToggle availability={ai} enabled={aiOn} onChange={setAiOn} busy={scanning} />
+                {uiState !== 'never' && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => void startScan()}
+                    disabled={status !== 'online' || selected === null || scanning}
+                  >
+                    {scanning ? 'Scanning…' : 'Scan again'}
+                    <kbd aria-hidden className="ml-2 rounded border border-current/40 px-1 font-mono text-[10px] leading-4 opacity-70">
+                      S
+                    </kbd>
+                  </Button>
+                )}
+              </>
+            }
+          >
+            <div className="flex flex-col gap-5">
+              <ScoreHero report={report} history={history} scanning={scanning} agentWorking={uiState === 'working'} />
 
-          {dismissNote && (
-            <p
-              ref={dismissNoteRef}
-              tabIndex={-1}
-              role="status"
-              className="rounded-md border border-verdigris/40 bg-void px-4 py-3 text-sm text-verdigris outline-none"
+              {uiState === 'never' && nextStep}
+
+              {report && (notes.triage || notes.other.length > 0) && (
+                <div className="space-y-1 text-[12px] text-ash">
+                  {notes.triage && <p>AI triage: {notes.triage}</p>}
+                  {notes.other.map((n) => (
+                    <p key={n}>{n}</p>
+                  ))}
+                </div>
+              )}
+              {report && report.kind === 'url' && report.findings.length > 0 && (
+                <p className="text-[12px] text-ash">
+                  URL scans read the live page, so there is no file to patch. Copy a fix to take it to your code.
+                </p>
+              )}
+              {report && exposureOf(report) === null && report.findings.length > 0 && (
+                <p className="text-[12px] text-ash">
+                  Partly read: some assets could not be fetched, so the number is not shown.
+                </p>
+              )}
+              {!report && !scanning && (
+                <p className="text-[13px] text-ash">
+                  Run a scan. URL scans read only the page and its scripts; folder scans read your source and respect{' '}
+                  <code className="font-mono text-ivory">.gitignore</code>.
+                </p>
+              )}
+              {report && exposureOf(report) === null && report.findings.length === 0 && (
+                <EmptyState
+                  title="Not measured"
+                  action={
+                    <Button
+                      variant="secondary"
+                      onClick={() => void startScan()}
+                      disabled={status !== 'online' || selected === null || scanning}
+                    >
+                      Scan again
+                    </Button>
+                  }
+                >
+                  Sentinel could not read anything in this app, so there is no exposure to show. Scan again once the app
+                  or its folder is reachable.
+                </EmptyState>
+              )}
+            </div>
+          </Step>
+
+          {report && (
+            <Step
+              id="dragnet-step"
+              step={2}
+              title="Fix what it found"
+              description="Start with the most severe. Nothing is written without your confirmation."
             >
-              {dismissNote}
-            </p>
-          )}
+              <div className="flex flex-col gap-6">
+                {uiState !== 'never' && uiState !== 'scanning' && nextStep}
 
-          <ScoreHero
-            report={report}
-            history={history}
-            scanning={scanning}
-            agentWorking={uiState === 'working'}
-          />
+                {selected !== null && (
+                  <RotationPanel
+                    key={`rotation-${selected}`}
+                    appId={selected}
+                    enabled={status === 'online'}
+                    reportStamp={report.scannedAt ?? null}
+                    onToast={pushToast}
+                  />
+                )}
 
-          {selected !== null && (
-            <RotationPanel
-              key={`rotation-${selected}`}
-              appId={selected}
-              enabled={status === 'online'}
-              reportStamp={report?.scannedAt ?? null}
-              onToast={pushToast}
-            />
-          )}
+                {(exposureOf(report) !== null || report.findings.length > 0) && (
+                  <FindingList
+                    findings={shown}
+                    structural={structural}
+                    structuralTotal={structural.length}
+                    coverage={report.coverage}
+                    fixed={fixed}
+                    hasFolder={hasFolder}
+                    query={query}
+                    onQuery={setQuery}
+                    onFixWithAgent={(f) => open(setAgentFor, f)}
+                    onFixAuto={(f) => open(setFixFor, f)}
+                    onCopyFix={(f) => void copyFix(f)}
+                    onDismiss={(f) => open(setDismissFor, f)}
+                  />
+                )}
 
-          <NextStep
-            state={uiState}
-            hasFolder={hasFolder}
-            counts={counts}
-            autofixable={autofixable}
-            agents={agents}
-            choice={choice}
-            error={actionError}
-            onScan={() => void startScan()}
-            onFixAuto={openAutoFix}
-            onFixWithAgent={(c) => void launchAgent(c)}
-            onChangeChoice={setChoice}
-            onCheckNow={() => void checkNow()}
-          />
-
-          {report && (notes.triage || notes.other.length > 0) && (
-            <div className="space-y-1 text-[12px] text-ash">
-              {notes.triage && <p>AI triage: {notes.triage}</p>}
-              {notes.other.map((n) => (
-                <p key={n}>{n}</p>
-              ))}
-            </div>
-          )}
-
-          {report && report.kind === 'url' && report.findings.length > 0 && (
-            <p className="text-[12px] text-ash">
-              URL scans read the live page, so there is no file to patch. Copy a fix to take it to your code.
-            </p>
-          )}
-
-          {report && exposureOf(report) === null && report.findings.length === 0 && (
-            <Card className="py-10 text-center">
-              <CardTitle className="text-[15px]">Not measured</CardTitle>
-              <CardBody className="mx-auto mt-2 max-w-[46ch] text-[13px]">
-                Sentinel could not read anything in this app, so there is no exposure to show. Scan again once the
-                app or its folder is reachable.
-              </CardBody>
-              <Button
-                variant="secondary"
-                className="mt-5"
-                onClick={() => void startScan()}
-                disabled={status !== 'online' || selected === null || scanning}
-              >
-                Scan again
-              </Button>
-            </Card>
-          )}
-
-          {report && exposureOf(report) === null && report.findings.length > 0 && (
-            <p className="text-[12px] text-ash">
-              Partly read: some assets could not be fetched, so the number is not shown.
-            </p>
-          )}
-
-          {report && (exposureOf(report) !== null || report.findings.length > 0) && (
-            <FindingList
-              findings={shown}
-              structural={structural}
-              structuralTotal={structural.length}
-              coverage={report.coverage}
-              fixed={fixed}
-              hasFolder={hasFolder}
-              query={query}
-              onQuery={setQuery}
-              onFixWithAgent={(f) => open(setAgentFor, f)}
-              onFixAuto={(f) => open(setFixFor, f)}
-              onCopyFix={(f) => void copyFix(f)}
-              onDismiss={(f) => open(setDismissFor, f)}
-            />
-          )}
-
-          {report && selected !== null && (
-            <DismissedList key={`dismissed-${selected}`} appId={selected} refreshKey={dismissVersion} onCount={setDismissedCount} />
+                {selected !== null && (
+                  <DismissedList
+                    key={`dismissed-${selected}`}
+                    appId={selected}
+                    refreshKey={dismissVersion}
+                    onCount={setDismissedCount}
+                  />
+                )}
+              </div>
+            </Step>
           )}
 
           {selected !== null && (
@@ -489,14 +521,7 @@ export function Dragnet({
               onToast={pushToast}
             />
           )}
-
-          {!report && !scanning && (
-            <p className="text-sm text-ash">
-              Run a scan. URL scans read only the page and its scripts; folder scans read your source and respect{' '}
-              <code className="font-mono text-ivory">.gitignore</code>.
-            </p>
-          )}
-        </div>
+        </Screen>
       )}
 
       {selected !== null && (

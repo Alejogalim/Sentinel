@@ -14,7 +14,11 @@ import { EvidencePanel } from '../components/EvidencePanel'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { Callout } from '../components/screen/Callout'
+import { EmptyState } from '../components/screen/EmptyState'
+import { Screen } from '../components/screen/Panel'
+import { Step } from '../components/screen/Step'
+import { GroupedTable, RowPrimary, type GroupedRow, type RowGroup } from '../components/screen/GroupedTable'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { copyText } from '../lib/clipboard'
 import { cn } from '../lib/utils'
@@ -270,253 +274,251 @@ export function Witness({ apps, status }: { apps: AppView[]; status: CoreStatus 
           : null
   const pendingHalves = bundles.some((b) => missingHalves(b).length > 0)
 
+  // A snapshot is verified when both halves are recorded and a verify has not said otherwise.
+  const isFailed = (b: WitnessView) => {
+    const r = results[b.id]
+    return r ? !(r.ok && r.digest && r.tsa && r.rekor) : false
+  }
+
+  // Snapshots with the same fingerprint share a group; the list is newest first, so the groups are too.
+  // A snapshot with no digest stands alone rather than joining an unrelated group.
+  const byDigest = new Map<string, WitnessView[]>()
+  for (const b of bundles) {
+    const key = b.digest || `none-${b.id}`
+    const same = byDigest.get(key)
+    if (same) same.push(b)
+    else byDigest.set(key, [b])
+  }
+  const groups: RowGroup[] = Array.from(byDigest, ([key, list]) => ({
+    key,
+    label: list[0].digest ? (
+      <>
+        Fingerprint <code className="font-mono text-[12px] text-gold">{shortDigest(list[0].digest)}</code>
+      </>
+    ) : (
+      'No fingerprint recorded'
+    ),
+    rows: list.map(renderRow),
+  }))
+
+  function renderRow(b: WitnessView): GroupedRow {
+    const missing = missingHalves(b)
+    const result = results[b.id]
+    const error = verifyErrors[b.id]
+    const failed = isFailed(b)
+    const verified = missing.length === 0 && !failed
+    return {
+      key: String(b.id),
+      primary: (
+        <RowPrimary
+          mono={false}
+          value={<time dateTime={b.created}>{stamp(b.created)}</time>}
+          sub={`${b.subjectName || app?.name || 'Snapshot'} · ${b.kind === 'url' ? 'live URL' : 'source folder'} · ${b.fileCount} ${b.fileCount === 1 ? 'file' : 'files'}`}
+        />
+      ),
+      detail: (
+        <>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {b.digest ? (
+              <>
+                <code className="min-w-0 truncate font-mono text-[11px] text-ivory" title={b.digest}>
+                  {shortDigest(b.digest)}
+                </code>
+                <CopyDigest digest={b.digest} what={`snapshot from ${stamp(b.created)}`} />
+              </>
+            ) : (
+              <span className="text-[11px] text-ash">No digest recorded in this entry.</span>
+            )}
+          </div>
+          <p
+            className={cn(
+              'mt-1.5 text-[12px] leading-snug',
+              verified ? 'text-verdigris' : failed ? 'text-ember' : 'text-ash',
+            )}
+          >
+            {failed
+              ? 'Verification did not pass — see below'
+              : verified
+                ? 'Verified · FreeTSA + Rekor recorded'
+                : `${missing.join(' and ')} pending`}
+            {witnessUse[b.id] > 0 && (
+              <span className="text-ash">
+                {' · '}Used as proof in {witnessUse[b.id]} Lineup {witnessUse[b.id] === 1 ? 'case' : 'cases'}.
+              </span>
+            )}
+          </p>
+          {error && (
+            <Callout tone="ember" role="alert" className="mt-3">
+              <p>{error.message}</p>
+              <p className="mt-1 text-[12px] text-ash">{error.hint}</p>
+            </Callout>
+          )}
+          {result && <VerifyPanel result={result} when={b.created} digest={b.digest} />}
+        </>
+      ),
+      status: (
+        <>
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <Badge tone={b.tsa ? 'verdigris' : 'ash'}>FreeTSA {b.tsa ? 'signed' : 'pending'}</Badge>
+            <Badge tone={b.rekor ? 'verdigris' : 'ash'}>Rekor {b.rekor ? 'logged' : 'pending'}</Badge>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void verify(b)}
+              disabled={status !== 'online' || verifying !== null}
+            >
+              {verifying === b.id ? 'Verifying…' : 'Verify'}
+              <span className="sr-only"> snapshot from {stamp(b.created)}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={(e) => {
+                bundleTrigger.current = e.currentTarget
+                setDetailFor(b)
+              }}
+              disabled={status !== 'online'}
+            >
+              Details
+              <span className="sr-only"> of the snapshot from {stamp(b.created)}</span>
+            </Button>
+          </div>
+        </>
+      ),
+    }
+  }
+
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div className="max-w-xl">
-          <p className="text-[13px] leading-[1.55] text-ash">
-            A timestamped record of what your app was and when — enough to prove you had it first,
-            without uploading your code.
-          </p>
-        </div>
-        <div className="flex flex-col items-end gap-1.5">
-          <Button
-            type="button"
-            variant="primary"
-            onClick={() => void takeSnapshot()}
-            disabled={status !== 'online' || selected === null || snapshotting || unavailable}
-            aria-describedby={blockedReason ? 'witness-snapshot-why' : undefined}
-          >
-            {snapshotting ? 'Taking snapshot…' : 'Take snapshot'}
-          </Button>
-          {blockedReason && (
-            <p id="witness-snapshot-why" className="max-w-[240px] text-right text-[11px] text-ash">
-              {blockedReason}
-            </p>
-          )}
-        </div>
-      </div>
-
       <p role="status" className="sr-only">
         {announcement}
       </p>
 
-      {status !== 'online' && (
-        <div className="mb-5 rounded-md border border-seam bg-basalt px-4 py-3 text-sm text-ash">
-          <span className="font-medium text-ivory">Vantage core is not running.</span> Snapshots are
-          hashed and stored by the core on <code className="font-mono text-ivory">:7710</code>; start
-          it with <code className="font-mono text-ivory">make dev</code> and this screen fills in.
-        </div>
-      )}
+      {apps.length === 0 ? (
+        <EmptyState title="Nothing to witness yet">
+          Add an app on the Apps screen first. A snapshot belongs to one app — a live URL or a source folder —
+          and every snapshot you take is kept here in order.
+        </EmptyState>
+      ) : (
+        <Screen>
+          <Step
+            id="witness"
+            step={1}
+            title="Take a snapshot"
+            description="Hashes every file of the app as it is now into one fingerprint. FreeTSA, an outside timestamp authority, and Rekor, a public transparency log, record it. Only the hashes leave this machine, never your code."
+            action={
+              <div className="flex flex-col gap-1.5 lg:items-end">
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => void takeSnapshot()}
+                  disabled={status !== 'online' || selected === null || snapshotting || unavailable}
+                  aria-describedby={blockedReason ? 'witness-snapshot-why' : undefined}
+                >
+                  {snapshotting ? 'Taking snapshot…' : 'Take snapshot'}
+                </Button>
+                {blockedReason && (
+                  <p id="witness-snapshot-why" className="max-w-[260px] text-[12px] leading-snug text-ash lg:text-right">
+                    {blockedReason}
+                  </p>
+                )}
+              </div>
+            }
+          >
+            {status !== 'online' || snapshotProblem || listProblem ? (
+              <div className="space-y-3">
+                {status !== 'online' && (
+                  <Callout>
+                    <span className="font-medium text-ivory">Vantage core is not running.</span> Snapshots are hashed and
+                    stored by the core on <code className="font-mono text-ivory">:7710</code>; start it with{' '}
+                    <code className="font-mono text-ivory">make dev</code> and this screen fills in.
+                  </Callout>
+                )}
+                {snapshotProblem && (
+                  <Callout tone="ember" role="alert">
+                    <p>{snapshotProblem.message}</p>
+                    <p className="mt-1 text-[12px] text-ash">{snapshotProblem.hint}</p>
+                  </Callout>
+                )}
+                {listProblem && !listProblem.unavailable && (
+                  <Callout tone="ember" role="alert">
+                    <p>{listProblem.message}</p>
+                    <p className="mt-1 text-[12px] text-ash">{listProblem.hint}</p>
+                  </Callout>
+                )}
+                {listProblem?.unavailable && (
+                  <Callout>
+                    <span className="font-medium text-ivory">{listProblem.message}</span> {listProblem.hint}
+                  </Callout>
+                )}
+              </div>
+            ) : null}
+          </Step>
 
-      {apps.length === 0 && (
-        <Card className="py-10 text-center">
-          <CardTitle className="text-base">Nothing to witness yet</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-md">
-            Add an app on the Apps screen first. A snapshot belongs to one app — a live URL or a
-            source folder — and every snapshot you take is kept here in order.
-          </CardBody>
-        </Card>
-      )}
+          <Step
+            id="witness"
+            step={2}
+            title="Your snapshots"
+            description="Snapshots with the same fingerprint are grouped together, newest first. A snapshot is verified only when FreeTSA and Rekor both check out."
+            action={
+              bundles.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => selected !== null && void loadList(selected)}
+                  disabled={status !== 'online' || selected === null || listLoading}
+                >
+                  {listLoading ? 'Refreshing…' : 'Refresh'}
+                </Button>
+              ) : undefined
+            }
+          >
+            {selected !== null && listLoading && bundles.length === 0 && !listProblem && (
+              <p role="status" className="text-[13px] text-ash">
+                Reading snapshots…
+              </p>
+            )}
 
-      {snapshotProblem && (
-        <div role="alert" className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3">
-          <p className="text-sm text-ember">{snapshotProblem.message}</p>
-          <p className="mt-1 text-xs text-ash">{snapshotProblem.hint}</p>
-        </div>
-      )}
+            {selected !== null && !listLoading && !listProblem && bundles.length === 0 && (
+              <div className="max-w-[68ch] space-y-2 text-[13px] leading-[1.55] text-ash">
+                <p className="font-medium text-ivory">No snapshots yet</p>
+                <p>
+                  A snapshot reads the app as it is right now, hashes every file, and folds those hashes into one
+                  digest — a fingerprint for that exact version. FreeTSA, an outside timestamp authority, stamps the
+                  fingerprint with a time. Rekor, a public transparency log, writes it down. Anyone can then check that
+                  this version existed when you say it did.
+                </p>
+                <p>
+                  Nothing leaves this machine except the hashes and the fingerprint — never your code. Verifying later
+                  re-reads the app and names the files that changed since.
+                </p>
+              </div>
+            )}
 
-      {listProblem && !listProblem.unavailable && (
-        <div role="alert" className="mb-5 rounded-md border border-ember/40 bg-basalt px-4 py-3">
-          <p className="text-sm text-ember">{listProblem.message}</p>
-          <p className="mt-1 text-xs text-ash">{listProblem.hint}</p>
-        </div>
-      )}
+            {bundles.length > 0 && (
+              <>
+                <GroupedTable
+                  caption="Snapshots of this app, grouped by fingerprint"
+                  columns={['Taken', 'Proof', 'Actions']}
+                  groups={groups}
+                />
+                {pendingHalves && (
+                  <p className="mt-4 text-[12px] leading-snug text-ash">
+                    A half that was still pending when the snapshot was taken can land a moment later. Refresh to pick
+                    it up; a snapshot is only called verified when both FreeTSA and Rekor check out.
+                  </p>
+                )}
+              </>
+            )}
+          </Step>
 
-      {listProblem?.unavailable && (
-        <div className="mb-5 rounded-md border border-seam bg-basalt px-4 py-3 text-sm text-ash">
-          <span className="font-medium text-ivory">{listProblem.message}</span> {listProblem.hint}
-        </div>
-      )}
-
-      {selected !== null && listLoading && bundles.length === 0 && !listProblem && (
-        <p role="status" className="text-sm text-ash">
-          Reading snapshots…
-        </p>
-      )}
-
-      {selected !== null && !listLoading && !listProblem && bundles.length === 0 && (
-        <Card>
-          <CardTitle>No snapshots yet</CardTitle>
-          <CardBody className="mt-2 max-w-2xl space-y-2">
-            <p>
-              A snapshot reads the app as it is right now, hashes every file, and folds those hashes
-              into one digest — a fingerprint for that exact version. FreeTSA, an outside timestamp
-              authority, stamps the fingerprint with a time. Rekor, a public transparency log, writes
-              it down. Anyone can then check that this version existed when you say it did.
-            </p>
-            <p>
-              Nothing leaves this machine except the hashes and the fingerprint — never your code.
-              Verifying later re-reads the app and names the files that changed since.
-            </p>
-          </CardBody>
-        </Card>
-      )}
-
-      {bundles.length > 0 && (
-        <section aria-labelledby="witness-timeline" className="mb-2">
-          <div className="mb-2 flex items-baseline justify-between gap-3">
-            <h2
-              id="witness-timeline"
-              className="text-[11px] uppercase tracking-widest text-ash"
-            >
-              Snapshots · {bundles.length}
-            </h2>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => selected !== null && void loadList(selected)}
-              disabled={status !== 'online' || selected === null || listLoading}
-            >
-              {listLoading ? 'Refreshing…' : 'Refresh'}
-            </Button>
-          </div>
-          <p className="mb-3 text-[11px] leading-snug text-ash">
-            FreeTSA is an outside timestamp authority; Rekor is a public transparency log. A snapshot
-            is only verified when both halves check out.
-          </p>
-
-          <ol className="space-y-3">
-            {bundles.map((b) => {
-              const missing = missingHalves(b)
-              const result = results[b.id]
-              const error = verifyErrors[b.id]
-              const failed = result
-                ? !(result.ok && result.digest && result.tsa && result.rekor)
-                : false
-              // Recorded halves only earn "Verified" until a verify says otherwise.
-              const verified = missing.length === 0 && !failed
-              return (
-                <li key={b.id}>
-                  <Card>
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <h3 className="font-mono text-[13px] font-normal text-ivory">
-                          <time dateTime={b.created}>{stamp(b.created)}</time>
-                        </h3>
-                        <p className="mt-0.5 text-xs text-ash">
-                          {b.subjectName || app?.name || 'Snapshot'}
-                          <span aria-hidden> · </span>
-                          {b.kind === 'url' ? 'live URL' : 'source folder'}
-                          <span aria-hidden> · </span>
-                          {b.fileCount} {b.fileCount === 1 ? 'file' : 'files'}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge tone={b.tsa ? 'verdigris' : 'ash'}>
-                          FreeTSA {b.tsa ? 'signed' : 'pending'}
-                        </Badge>
-                        <Badge tone={b.rekor ? 'verdigris' : 'ash'}>
-                          Rekor {b.rekor ? 'logged' : 'pending'}
-                        </Badge>
-                      </div>
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-seam bg-void/60 px-3 py-2">
-                      <span className="text-[10px] uppercase tracking-widest text-ash">
-                        Digest (fingerprint)
-                      </span>
-                      {b.digest ? (
-                        <>
-                          <code
-                            className="min-w-0 flex-1 truncate font-mono text-[11px] text-ivory"
-                            title={b.digest}
-                          >
-                            {shortDigest(b.digest)}
-                          </code>
-                          <CopyDigest digest={b.digest} what={`snapshot from ${stamp(b.created)}`} />
-                        </>
-                      ) : (
-                        <span className="text-[11px] text-ash">No digest recorded in this entry.</span>
-                      )}
-                    </div>
-
-                    {witnessUse[b.id] > 0 && (
-                      <p className="mt-2 text-[11px] text-ash">
-                        Used as proof in {witnessUse[b.id]} Lineup{' '}
-                        {witnessUse[b.id] === 1 ? 'case' : 'cases'}.
-                      </p>
-                    )}
-
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                      <p
-                        className={cn(
-                          'text-xs',
-                          verified ? 'text-verdigris' : failed ? 'text-ember' : 'text-ash',
-                        )}
-                      >
-                        {failed
-                          ? 'Verification did not pass — see below'
-                          : verified
-                            ? 'Verified · FreeTSA + Rekor recorded'
-                            : `${missing.join(' and ')} pending`}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => void verify(b)}
-                          disabled={status !== 'online' || verifying !== null}
-                        >
-                          {verifying === b.id ? 'Verifying…' : 'Verify'}
-                          <span className="sr-only"> snapshot from {stamp(b.created)}</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={(e) => {
-                            bundleTrigger.current = e.currentTarget
-                            setDetailFor(b)
-                          }}
-                          disabled={status !== 'online'}
-                        >
-                          Details
-                          <span className="sr-only"> of the snapshot from {stamp(b.created)}</span>
-                        </Button>
-                      </div>
-                    </div>
-
-                    {error && (
-                      <div role="alert" className="mt-3 rounded-md border border-ember/40 bg-void px-4 py-3">
-                        <p className="text-xs text-ember">{error.message}</p>
-                        <p className="mt-1 text-[11px] text-ash">{error.hint}</p>
-                      </div>
-                    )}
-
-                    {result && <VerifyPanel result={result} when={b.created} digest={b.digest} />}
-                  </Card>
-                </li>
-              )
-            })}
-          </ol>
-
-          {pendingHalves && (
-            <p className="mt-3 text-[11px] leading-snug text-ash">
-              A half that was still pending when the snapshot was taken can land a moment later.
-              Refresh to pick it up; a snapshot is only called verified when both FreeTSA and Rekor
-              check out.
-            </p>
-          )}
-        </section>
-      )}
-
-      {selected !== null && selectedApp && (
-        <div className="mt-6">
-          <EvidencePanel app={selectedApp} status={status} onToast={pushToast} />
-        </div>
+          {selected !== null && selectedApp && <EvidencePanel app={selectedApp} status={status} onToast={pushToast} />}
+        </Screen>
       )}
 
       <Toaster toasts={toasts} onDismiss={dismissToast} />
@@ -559,7 +561,7 @@ function VerifyPanel({
   const complete = result.ok && result.digest && result.tsa && result.rekor
   if (complete) {
     return (
-      <div role="status" className="mt-3 rounded-md border border-verdigris/40 bg-void px-4 py-3">
+      <div role="status" className="mt-3 border border-verdigris/40 px-4 py-3">
         <p className="text-sm text-verdigris">
           Verified · {stamp(when)} · FreeTSA + Rekor
         </p>
@@ -577,7 +579,7 @@ function VerifyPanel({
   ]
 
   return (
-    <div role="alert" className="mt-3 rounded-md border border-ember/40 bg-void px-4 py-3">
+    <div role="alert" className="mt-3 border border-ember/40 px-4 py-3">
       <p className="text-sm font-medium text-ember">
         {result.digest ? 'Snapshot matches, but the proof is incomplete' : 'Verification failed'}
       </p>

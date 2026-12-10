@@ -11,9 +11,12 @@ import type { AppView } from '../../lib/useApps'
 import { providerLabel } from '../../lib/useAIStatus'
 import { hasNativePicker, pickFolder } from '../../lib/pickFolder'
 import { Button } from '../ui/button'
-import { StrengthBadge } from './StrengthBadge'
+import { Callout } from '../screen/Callout'
+import { Step } from '../screen/Step'
+import { GroupedTable, type RowGroup } from '../screen/GroupedTable'
+import { Segmented } from '../screen/Segmented'
 import { navigateTo } from '../perimeter/nav'
-import { STATUS_LABELS, providerName, readProblem, readSuspect, suspectLabel, type LineupProblem } from './format'
+import { STATUS_LABELS, providerName, readProblem, readSuspect, strengthWord, suspectLabel, type LineupProblem } from './format'
 
 /** Whether the form's re-read target is the case's own target. */
 function sameTarget(a: LineupSuspect, b: LineupSuspect): boolean {
@@ -148,16 +151,11 @@ export function CompareForm({
   const appNames = (marks?.apps ?? []).map((a) => a.name)
 
   return (
-    <section aria-labelledby="lineup-compare" className="border border-seam p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="lineup-compare" className="text-[13px] font-semibold tracking-wide text-ivory">
-          Compare a suspect
-        </h2>
-        <span className="text-[11px] text-ash">It stays on this machine; nothing is uploaded.</span>
-      </div>
+    <div className="panel-in">
+      <p className="text-[12px] text-ash">It stays on this machine; nothing is uploaded.</p>
 
       <div className="mt-3">
-        <label htmlFor="lineup-suspect" className="text-[11px] uppercase tracking-widest text-ash">
+        <label htmlFor="lineup-suspect" className="text-[12px] font-medium text-ash">
           Where is their copy?
         </label>
         <div className="mt-1.5 flex flex-wrap items-stretch gap-2">
@@ -170,7 +168,7 @@ export function CompareForm({
             disabled={running}
             placeholder="https://their-copy.com, https://github.com/owner/repo, or /path/to/folder"
             aria-describedby="lineup-suspect-read"
-            className="h-10 min-w-0 flex-1 border border-seam bg-transparent px-3 font-mono text-[12px] text-ivory placeholder:font-sans placeholder:text-[12px] placeholder:text-ash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+            className="h-10 min-w-0 basis-full border border-seam bg-transparent px-3 font-mono text-[12px] text-ivory transition-colors placeholder:font-sans placeholder:text-[12px] placeholder:text-ash-dim hover:border-ash-dim/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold sm:basis-0 sm:flex-1"
           />
           <Button
             type="button"
@@ -209,7 +207,7 @@ export function CompareForm({
         </p>
       </div>
 
-      <div className="mt-3 border-t border-seam/60 pt-3">
+      <div className="mt-5 border-t border-seam/60 pt-5">
         {marksProblem ? (
           <p role="alert" className="text-[12px] text-ember">
             {marksProblem.message}
@@ -246,8 +244,8 @@ export function CompareForm({
         )}
       </div>
 
-      <div className="mt-3">
-        <label className="flex cursor-pointer items-start gap-2.5 text-[12px] text-ivory">
+      <div className="mt-5 border-t border-seam/60 pt-5">
+        <label className="flex min-h-10 cursor-pointer items-start gap-2.5 text-[13px] text-ivory md:min-h-0">
           <input
             type="checkbox"
             checked={aiOn}
@@ -268,7 +266,7 @@ export function CompareForm({
         <div
           role="status"
           aria-live="polite"
-          className="mt-4 border-l-2 border-gold/60 bg-basalt/60 px-3 py-2"
+          className="mt-5 border border-gold/30 px-4 py-3"
         >
           <div className="flex items-center justify-between gap-3 text-[12px] text-ivory">
             <span>Comparing</span>
@@ -288,7 +286,7 @@ export function CompareForm({
           {problem.hint && <p className="mt-1 text-[11px] leading-snug text-ash">{problem.hint}</p>}
         </div>
       )}
-    </section>
+    </div>
   )
 }
 
@@ -357,42 +355,64 @@ export function CasesList({
     [cases, filter],
   )
 
+  const groups = useMemo(() => {
+    const byStrength = new Map<string, RowGroup>()
+    for (const c of shown) {
+      const key = c.strength ?? 'none'
+      const group = byStrength.get(key) ?? { key, label: strengthWord(c.strength).label, rows: [] }
+      group.rows.push({
+        key: String(c.id),
+        primary: (
+          <button
+            type="button"
+            onClick={() => onOpen(c.id)}
+            className="block w-full min-w-0 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-gold"
+          >
+            <span className="block truncate text-[13px] text-ivory" title={c.title || suspectLabel(c.suspect)}>
+              {c.title || suspectLabel(c.suspect)}
+            </span>
+            <span className="mt-0.5 block truncate text-[12px] text-ash">
+              {[c.host ? providerName(c.host) : '', c.lastReport?.why].filter(Boolean).join(' · ') || 'No comparison yet'}
+            </span>
+          </button>
+        ),
+        detail: c.lastReport?.created ? `checked ${relative(c.lastReport.created)}` : 'not checked',
+        status: STATUS_LABELS[c.status] ?? c.status,
+      })
+      byStrength.set(key, group)
+    }
+    return [...byStrength.values()]
+  }, [shown, onOpen])
+
   return (
-    <section aria-labelledby="lineup-cases" className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="lineup-cases" className="text-[13px] font-semibold tracking-wide text-ivory">
-          Cases
-        </h2>
-        <div className="flex items-center gap-2">
-          <div role="group" aria-label="Filter cases" className="flex border border-seam">
-            {(['open', 'all'] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={filter === value}
-                onClick={() => onFilter(value)}
-                className={
-                  filter === value
-                    ? 'bg-raised px-3 py-1 text-[11px] text-ivory'
-                    : 'px-3 py-1 text-[11px] text-ash hover:text-ivory'
-                }
-              >
-                {value === 'open' ? 'Open' : 'All'}
-              </button>
-            ))}
-          </div>
-          <Button variant="ghost" size="sm" onClick={onRefresh} disabled={loading}>
+    <Step
+      id="lineup-desk"
+      step={2}
+      title="Your cases"
+      description="Cases are saved comparisons; open one to see its verdict and act."
+      action={
+        <>
+          <Segmented
+            label="Filter cases"
+            value={filter}
+            options={[
+              { value: 'open', label: 'Open' },
+              { value: 'all', label: 'All' },
+            ]}
+            onChange={onFilter}
+          />
+          <Button variant="secondary" size="sm" onClick={onRefresh} disabled={loading}>
             {loading ? 'Refreshing…' : 'Refresh'}
           </Button>
-        </div>
-      </div>
-
+        </>
+      }
+    >
       {nightscope && nightscope.count > 0 && (
-        <p className="text-[12px] text-ash">
+        <p className="mb-4 text-[13px] text-ash">
           {nightscope.count} new possible {nightscope.count === 1 ? 'copy' : 'copies'} from Nightscope.{' '}
           <button
             type="button"
-            className="underline decoration-seam underline-offset-2 hover:text-ivory"
+            className="min-h-10 underline decoration-seam underline-offset-2 hover:text-ivory md:min-h-0"
             onClick={nightscope.onReview}
           >
             Review
@@ -401,62 +421,32 @@ export function CasesList({
       )}
 
       {problem ? (
-        <div role="alert" className="border border-ember/40 px-3 py-2">
-          <p className="text-[12px] text-ember">{problem.message}</p>
-          {problem.hint && <p className="mt-1 text-[11px] text-ash">{problem.hint}</p>}
-          <Button variant="secondary" size="sm" className="mt-2" onClick={onRefresh}>
+        <Callout tone="ember" role="alert">
+          <p>{problem.message}</p>
+          {problem.hint && <p className="mt-1 text-[12px] text-ash">{problem.hint}</p>}
+          <Button variant="secondary" size="sm" className="mt-3" onClick={onRefresh}>
             Try again
           </Button>
-        </div>
+        </Callout>
       ) : loading && cases.length === 0 ? (
-        <p className="text-[12px] text-ash">Reading your cases…</p>
+        <p className="text-[13px] text-ash">Reading your cases…</p>
       ) : shown.length === 0 ? (
-        <div className="border border-seam p-5">
+        <div>
           <p className="text-[13px] text-ivory">
             {cases.length === 0 ? 'No cases yet.' : 'No open cases.'}
           </p>
-          <p className="mt-1 max-w-[62ch] text-[12px] leading-relaxed text-ash">
+          <p className="mt-1 max-w-[62ch] text-[13px] leading-relaxed text-ash">
             {cases.length === 0
               ? 'A case starts when you compare a suspect above, when Nightscope finds a possible copy, or from a Perimeter session that took your data.'
               : 'Switch to All to see the cases you resolved, sent or dismissed.'}
           </p>
         </div>
       ) : (
-        <ul className="divide-y divide-seam/60 border border-seam">
-          {shown.map((c) => (
-            <li key={c.id}>
-              <button
-                type="button"
-                onClick={() => onOpen(c.id)}
-                className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-left hover:bg-raised/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-gold"
-              >
-                <span className="w-24 shrink-0">
-                  <StrengthBadge strength={c.strength} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] text-ivory" title={c.title || suspectLabel(c.suspect)}>
-                    {c.title || suspectLabel(c.suspect)}
-                  </span>
-                  <span className="mt-0.5 block truncate text-[11px] text-ash">
-                    {[c.host ? providerName(c.host) : '', c.lastReport?.why].filter(Boolean).join(' · ') || 'No comparison yet'}
-                  </span>
-                </span>
-                <span className="shrink-0 text-[11px] text-ash">{STATUS_LABELS[c.status] ?? c.status}</span>
-                <span className="w-28 shrink-0 text-right text-[11px] text-ash">
-                  {c.lastReport?.created ? `checked ${relative(c.lastReport.created)}` : 'not checked'}
-                </span>
-                <span className="shrink-0 text-[11px] text-gold">View</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <GroupedTable caption="Cases, grouped by strength" columns={['Case', 'Checked', 'Status']} groups={groups} />
       )}
-    </section>
+    </Step>
   )
 }
-
-
-
 
 /** "2 h ago" for a real timestamp; '' when it cannot be read. */
 function relative(iso: string): string {

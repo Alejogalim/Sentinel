@@ -8,6 +8,10 @@ import { useAppSelection } from '../lib/appSelection'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
 import { Button } from '../components/ui/button'
+import { Callout } from '../components/screen/Callout'
+import { EmptyState } from '../components/screen/EmptyState'
+import { Screen } from '../components/screen/Panel'
+import { Step } from '../components/screen/Step'
 import { CasesList, CompareForm } from '../components/lineup/CompareForm'
 import { CaseView } from '../components/lineup/CaseView'
 import { clearLineupPrefill, peekLineupPrefill } from '../components/lineup/prefill'
@@ -93,104 +97,97 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
     }
   }, [selectedId, status, loadCases])
 
+  const blurb = 'Found a copy? Lineup gathers the proof and drafts the notice for whoever hosts it.'
+
   if (status !== 'online') {
     return (
-      <section className="space-y-4" aria-label="Lineup">
-        <p className="max-w-[68ch] text-[13px] leading-[1.55] text-ash">
-          Found a copy? Lineup gathers the proof and drafts the notice for whoever hosts it.
+      <EmptyState title="The Vantage core is not running">
+        <p>{blurb}</p>
+        <p className="mt-2">
+          Lineup reads comparisons and cases from the local core on :7710. Start Sentinel and this screen fills in.
         </p>
-        <div className="border border-seam p-6 text-center">
-          <p className="text-[14px] text-ivory">The Vantage core is not running</p>
-          <p className="mx-auto mt-1 max-w-[52ch] text-[12px] leading-relaxed text-ash">
-            Lineup reads comparisons and cases from the local core on :7710. Start Sentinel and this
-            screen fills in.
-          </p>
-        </div>
-      </section>
+      </EmptyState>
     )
   }
 
   if (!app) {
     return (
-      <section className="space-y-4" aria-label="Lineup">
-        <p className="max-w-[68ch] text-[13px] leading-[1.55] text-ash">
-          Found a copy? Lineup gathers the proof and drafts the notice for whoever hosts it.
-        </p>
-        <div className="border border-seam p-6 text-center">
-          <p className="text-[14px] text-ivory">
-            {apps.length === 0 ? 'No app to compare yet' : 'No app selected'}
-          </p>
-          <p className="mx-auto mt-1 max-w-[52ch] text-[12px] leading-relaxed text-ash">
-            {apps.length === 0
-              ? 'Add the app you want to protect, then compare a copy against it.'
-              : 'Pick an app in the bar above; Lineup compares that app.'}
-          </p>
-          {apps.length === 0 && (
-            <Button variant="secondary" size="sm" className="mt-4" onClick={() => navigateTo('apps')}>
+      <EmptyState
+        title={apps.length === 0 ? 'No app to compare yet' : 'No app selected'}
+        action={
+          apps.length === 0 ? (
+            <Button variant="secondary" onClick={() => navigateTo('apps')}>
               Open Apps
             </Button>
-          )}
-        </div>
-      </section>
+          ) : undefined
+        }
+      >
+        <p>{blurb}</p>
+        <p className="mt-2">
+          {apps.length === 0
+            ? 'Add the app you want to protect, then compare a copy against it.'
+            : 'Pick an app in the bar above; Lineup compares that app.'}
+        </p>
+      </EmptyState>
     )
   }
 
   if (caseId !== null) {
     return (
-      <CaseView
-        app={app}
-        caseId={caseId}
-        status={status}
-        autoRun={autoRun}
-        onBack={() => {
-          setAutoRun(false)
-          setCaseId(null)
-          void loadCases(app.id)
-        }}
-        onDeleted={() => {
-          setAutoRun(false)
-          setCaseId(null)
-          void loadCases(app.id)
-        }}
-      />
+      <Screen label="Lineup">
+        <CaseView
+          app={app}
+          caseId={caseId}
+          status={status}
+          autoRun={autoRun}
+          onBack={() => {
+            setAutoRun(false)
+            setCaseId(null)
+            void loadCases(app.id)
+          }}
+          onDeleted={() => {
+            setAutoRun(false)
+            setCaseId(null)
+            void loadCases(app.id)
+          }}
+        />
+      </Screen>
     )
   }
 
   return (
-    <section className="space-y-5" aria-label="Lineup">
-      <p className="max-w-[68ch] text-[13px] leading-[1.55] text-ash">
-        Found a copy? Lineup gathers the proof and drafts the notice for whoever hosts it.
-      </p>
+    <Screen label="Lineup">
+      <Step id="lineup-compare" step={1} title="Compare a suspect" description={blurb}>
+        {prefill?.origin && (
+          <Callout>
+            From {prefill.origin.source === 'perimeter' ? 'a Perimeter session' : prefill.origin.source}
+            {prefill.origin.sourceRef ? (
+              <>
+                : <span className="font-mono text-ivory">{prefill.origin.sourceRef}</span>
+              </>
+            ) : null}
+            . Enter where their copy is; the case keeps this link.
+          </Callout>
+        )}
 
-      {prefill?.origin && (
-        <p className="text-[12px] text-ash">
-          From {prefill.origin.source === 'perimeter' ? 'a Perimeter session' : prefill.origin.source}
-          {prefill.origin.sourceRef ? (
-            <>
-              : <span className="font-mono text-ivory">{prefill.origin.sourceRef}</span>
-            </>
-          ) : null}
-          . Enter where their copy is; the case keeps this link.
-        </p>
-      )}
-
-      <CompareForm
-        app={app}
-        initialSuspect={prefill?.suspect}
-        origin={prefill?.origin}
-        onRan={(_report, ranCase) => {
-          // The hand-off has been used: the case now carries its origin.
-          setPrefill(null)
-          if (ranCase !== null) {
-            setCaseId(ranCase)
-            void loadCases(app.id)
-            return
-          }
-          void loadCases(app.id).then((list) => {
-            if (list.length > 0) setCaseId(list[0].id)
-          })
-        }}
-      />
+        <CompareForm
+          app={app}
+          initialSuspect={prefill?.suspect}
+          origin={prefill?.origin}
+          onRan={(_report, ranCase) => {
+            // The hand-off has been used: the case now carries its origin.
+            setPrefill(null)
+            if (ranCase !== null) {
+              setCaseId(ranCase)
+              void loadCases(app.id)
+              return
+            }
+            void loadCases(app.id).then((list) => {
+              if (list.length > 0) setCaseId(list[0].id)
+            })
+          }}
+        />
+      </Step>
 
       <CasesList
         cases={cases}
@@ -209,6 +206,6 @@ export function Lineup({ apps, status }: { apps: AppView[]; status: CoreStatus }
             : null
         }
       />
-    </section>
+    </Screen>
   )
 }

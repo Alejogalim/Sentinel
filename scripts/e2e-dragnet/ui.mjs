@@ -63,7 +63,8 @@ const seeText = (re, ms = 15000) =>
 const shot = (name) => page.screenshot({ path: `${ART}/ui-${name}.png` }).catch(() => {})
 const blurActive = () => page.evaluate(() => document.activeElement && document.activeElement.blur())
 const heroExposure = async () => {
-  const big = await page.getByRole('region', { name: 'Exposure' }).getByText(/^\d{1,3}$/).first().innerText({ timeout: 3000 }).catch(() => '')
+  // The step marker ("1") is aria-hidden decoration; the exposure is the visible number.
+  const big = await page.getByRole('region', { name: 'Exposure' }).locator('span:not([aria-hidden="true"])').filter({ hasText: /^\d{1,3}$/ }).first().innerText({ timeout: 3000 }).catch(() => '')
   return big ? Number(big) : null
 }
 const reportOf = async (name) => {
@@ -952,7 +953,7 @@ await step('13. Perimeter: product sentence, no-server state, Fortify link', asy
 })
 
 // ---------------------------------------------------------------- 14. Maze: check, plan, apply
-await step('14. Maze: no gateway, plan with terms, publish in the footer', async () => {
+await step('14. Maze: no gateway, plan with terms, publish in the Apply step', async () => {
   await goScreen('Maze')
   check(
     'Maze says Perimeter must be put in front instead of inventing a served bundle',
@@ -1045,7 +1046,8 @@ await step('16. Lineup: form, decode-only case, proof, draft notice', async () =
   )
 
   await page.getByRole('button', { name: 'Compare', exact: true }).click()
-  const proved = await until(() => visible(page.getByText('Proof', { exact: true })), 120000, 500)
+  // The summary strip also has a "Proof" cell, so the verdict badge is found inside the case's verdict section.
+  const proved = await until(() => visible(page.locator('section[aria-labelledby="lineup-verdict"]').getByText('Proof', { exact: true })), 120000, 500)
   check('the planted mark makes the case Proof', !!proved)
   if (!proved) return
   check('the case names the suspect folder', await seeText(/lineup-suspect/))

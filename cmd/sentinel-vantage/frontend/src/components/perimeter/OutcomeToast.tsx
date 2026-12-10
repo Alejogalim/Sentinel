@@ -29,7 +29,7 @@ export function OutcomeToast({
       aria-live="polite"
       className="fixed bottom-6 right-6 z-50 w-[min(380px,calc(100vw-3rem))]"
     >
-      <div className="flex items-start gap-2 rounded-md border border-seam border-l-2 border-l-ember bg-raised px-3 py-2.5 shadow-lg">
+      <div className="flex items-start gap-2 border border-ember/40 bg-raised px-3 py-2.5 shadow-lg">
         <button
           type="button"
           onClick={onOpen}

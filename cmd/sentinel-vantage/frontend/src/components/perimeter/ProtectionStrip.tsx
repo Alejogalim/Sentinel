@@ -1,10 +1,12 @@
 import { type PerimeterOverview } from '../../lib/api'
+import { cn } from '../../lib/utils'
+import { Badge } from '../ui/badge'
 import { ago, dateTime, num } from './format'
 
 /**
- * The one line that says what is protecting the app right now, followed by the
- * last fifteen minutes. Every number comes from the gateway's /status; a gateway
- * that is not connected is the top line, with the reason, instead of zeroes.
+ * Body of Perimeter's first step: what is protecting the app right now. Small
+ * facts are chips or one muted line, never stat blocks. A gateway that is not
+ * connected is the headline, with the reason, instead of zeroes.
  */
 export function ProtectionStrip({
   overview,
@@ -15,7 +17,7 @@ export function ProtectionStrip({
 }) {
   if (loading && !overview) {
     return (
-      <p role="status" className="border-t border-seam/60 pt-3 text-[12px] text-ash">
+      <p role="status" className="text-[13px] text-ash">
         Reading the gateway…
       </p>
     )
@@ -25,30 +27,31 @@ export function ProtectionStrip({
 
   const { status, target, connected } = overview
   const up = Boolean(connected && status?.upstreamUp)
-  const dot = !connected ? 'bg-ember' : up ? 'bg-verdigris' : 'bg-ember'
   const unreachable = target?.lastError ? ` (${target.lastError})` : ''
 
   if (!connected || !status) {
     return (
-      <section aria-label="Protection" className="border-t border-seam/60 pt-3">
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ivory">
-          <span aria-hidden className={`size-2 shrink-0 rounded-full ${dot}`} />
-          <span className="font-medium">Not connected</span>
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[15px] text-ivory">
+          <Badge tone="amber">Not connected</Badge>
+          <span className="font-medium">Nothing is in front of this app</span>
+        </div>
+        <p className="text-[13px] text-ash">
           {target ? (
-            <span className="text-ash">
+            <>
               {target.kind === 'local' ? 'local gateway' : target.adminUrl || 'no address yet'}
               {unreachable}
-            </span>
+            </>
           ) : (
-            <span className="text-ash">no gateway is set up for this app yet</span>
+            'no gateway is set up for this app yet'
           )}
         </p>
-        <p className="mt-1 text-[12px] text-ash">
+        <p className="text-[12px] text-ash-dim">
           {target?.lastOkAt
             ? `Last answered ${ago(target.lastOkAt)} ago.`
             : 'Perimeter runs next to the app on its server. Set it up below.'}
         </p>
-      </section>
+      </div>
     )
   }
 
@@ -62,49 +65,43 @@ export function ProtectionStrip({
   const l = status.last15m
 
   return (
-    <section aria-label="Protection" className="border-t border-seam/60 pt-3">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ivory">
-        <span aria-hidden className={`size-2 shrink-0 rounded-full ${dot}`} />
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[15px] text-ivory">
+        <Badge tone={up ? 'verdigris' : 'amber'}>{up ? 'Connected' : 'App not answering'}</Badge>
         <span>
           Protecting <span className="font-medium">{status.app || 'this app'}</span>
         </span>
-        <span
-          className={`min-w-0 break-all font-mono text-[12px] ${
-            status.publicUrl ? 'text-ash' : 'text-ember'
-          }`}
-        >
+        <Badge tone={bundle.verified ? 'verdigris' : 'ash'}>Bundle {bundleWord}</Badge>
+        <span className="text-[12px] text-ash-dim">Since {since}</span>
+      </div>
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[12px]">
+        <span className={cn('min-w-0 break-all', status.publicUrl ? 'text-ash' : 'text-amber')}>
           {status.publicUrl || 'set public URL'}
         </span>
         <span aria-hidden className="text-ash-dim">
           →
         </span>
-        <span className="min-w-0 break-all font-mono text-[12px] text-ash">{status.upstream}</span>
-        <span className="text-ash-dim">·</span>
-        <span className={bundle.verified ? 'text-verdigris' : 'text-ash'}>bundle {bundleWord}</span>
-        <span className="text-ash-dim">·</span>
-        <span className="text-ash">since {since}</span>
+        <span className="min-w-0 break-all text-ash">{status.upstream}</span>
+      </p>
+      <p className="text-[12px] text-ash">
+        <span className="font-mono text-ivory">{num(l.requests)}</span> requests ·{' '}
+        <span className="font-mono text-ivory">{num(l.clients)}</span> clients ·{' '}
+        <span className="font-mono text-ivory">{num(l.records)}</span> records ·{' '}
+        <span className="font-mono text-ivory">{num(l.stopped)}</span> stopped ·{' '}
+        <span className="font-mono text-ivory">{num(l.marks)}</span> marks, last 15 min
       </p>
       {!status.upstreamUp && (
-        <p className="mt-1 text-[12px] text-ember">
+        <p className="text-[12px] text-amber">
           The app behind the gateway is not answering. Visitors see the error; the gateway keeps
           watching.
         </p>
       )}
-      <p className="mt-1 text-[12px] text-ash">
-        Last 15 min: <span className="font-mono text-ivory">{num(l.clients)}</span> clients ·{' '}
-        <span className="font-mono text-ivory">{num(l.requests)}</span> requests ·{' '}
-        <span className="font-mono text-ivory">{num(l.records)}</span> records served ·{' '}
-        <span className={l.stopped > 0 ? 'font-mono text-ember' : 'font-mono text-ivory'}>
-          {num(l.stopped)}
-        </span>{' '}
-        stopped · <span className="font-mono text-ivory">{num(l.marks)}</span> marks
-        {l.attacks > 0 && (
-          <>
-            {' '}
-            · <span className="font-mono text-ember">{num(l.attacks)}</span> attacks
-          </>
-        )}
-      </p>
-    </section>
+      {l.attacks > 0 && (
+        <p className="text-[12px] text-ember">
+          <span className="font-mono">{num(l.attacks)}</span>{' '}
+          {l.attacks === 1 ? 'attack' : 'attacks'} refused in the last 15 minutes.
+        </p>
+      )}
+    </div>
   )
 }

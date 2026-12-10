@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { motion } from 'motion/react'
+import { ArrowDown, ArrowUp } from 'lucide-react'
 import type { Finding, ScanPoint, ScanReport } from '../../lib/api'
 import { SEVERITIES, plainTitle } from '../../lib/findings'
 import { exposureBand, exposureOf } from '../../lib/score'
 import { useCountUp } from '../../lib/useCountUp'
 import { cn } from '../../lib/utils'
-import { Card } from '../ui/card'
+import { Badge } from '../ui/badge'
 import { Sparkline } from './Sparkline'
 
 const pipTone: Record<(typeof SEVERITIES)[number], string> = {
@@ -15,18 +15,9 @@ const pipTone: Record<(typeof SEVERITIES)[number], string> = {
   low: 'bg-ash-dim',
 }
 
-/** A quiet sweep of light across a placeholder; the static block is the reduced-motion result. */
-function Shimmer({ className }: { className?: string }) {
-  return (
-    <span aria-hidden className={cn('relative block overflow-hidden rounded-sm bg-raised', className)}>
-      <motion.span
-        className="absolute inset-y-0 left-0 w-1/2 bg-[linear-gradient(90deg,transparent,rgba(239,232,216,0.10),transparent)]"
-        initial={{ x: '-100%' }}
-        animate={{ x: '200%' }}
-        transition={{ duration: 1.4, ease: 'linear', repeat: Infinity }}
-      />
-    </span>
-  )
+/** A placeholder while the number is being read; static under reduced motion. */
+function Pending({ className }: { className?: string }) {
+  return <span aria-hidden className={cn('block animate-pulse rounded-sm bg-raised motion-reduce:animate-none', className)} />
 }
 
 /**
@@ -46,9 +37,10 @@ function splitFindings(findings: Finding[]) {
 }
 
 /**
- * The Dragnet headline: exposure (0-100, lower is better), how it moved since
- * the last scan, its trend across scans, and what to do next. One horizontal
- * card; it stacks under 720 px.
+ * The exposure reading of the Dragnet screen: the number (0-100, lower is
+ * better), how it moved since the last scan, its trend across scans, and the
+ * plain status. It is the body of the first step; the step carries the scan
+ * controls.
  */
 export function ScoreHero(p: {
   report: ScanReport | null
@@ -132,141 +124,131 @@ export function ScoreHero(p: {
   }, [exposure])
 
   return (
-    <Card role="region" aria-label="Exposure" className="p-5 min-[720px]:p-6">
-      <div className="flex flex-col gap-6 min-[720px]:flex-row min-[720px]:items-center min-[720px]:gap-8">
-        <div className="min-w-0 min-[720px]:w-[280px] min-[720px]:shrink-0">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="text-[10px] uppercase tracking-widest text-ash">Exposure</span>
-            {delta !== 0 && (
-              <span
-                className={cn(
-                  'rounded-full border px-2 py-0.5 font-mono text-[11px] [animation:fade-in_200ms_ease-out]',
-                  delta < 0 ? 'border-verdigris/40 text-verdigris' : 'border-ember/50 text-ember',
-                )}
-              >
-                {delta < 0 ? '↓' : '↑'} {Math.abs(delta)} since last scan
-              </span>
-            )}
-          </div>
-
-          <div className="mt-3 flex items-end gap-3">
-            {scanning ? (
-              <Shimmer className="h-[60px] w-[88px]" />
-            ) : (
-              <span
-                className={cn('font-display text-6xl leading-none tabular-nums', band?.tone ?? 'text-ash-dim')}
-              >
-                {exposure === null ? '—' : shown}
-              </span>
-            )}
-            {band && (
-              <span className={cn('pb-1 text-[11px] uppercase tracking-widest', band.tone)}>{band.label}</span>
-            )}
-            {report && !scanning && exposure === null && (
-              <span className="pb-1 text-[11px] uppercase tracking-widest text-ash">Not measured</span>
-            )}
-          </div>
-
-          <div aria-hidden className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-raised">
-            {scanning ? (
-              <Shimmer className="h-full w-full" />
-            ) : (
-              <div
-                className={cn('h-full rounded-full', band?.bar)}
-                style={{ width: `${exposure === null ? 0 : animated}%` }}
-              />
-            )}
-          </div>
-          <div className="mt-1.5 flex justify-between font-mono text-[10px] text-ash-dim">
-            <span>0</span>
-            <span>lower is better</span>
-            <span>100</span>
-          </div>
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <p className="text-[15px] text-ivory">{status}</p>
-            {accepted > 0 && report && exposure !== null && (
-              <span className="text-[12px] text-ash">
-                accepted: {accepted}
-                {report.exposureOpen !== null && report.exposureOpen !== exposure
-                  ? ` (open exposure ${report.exposureOpen})`
-                  : ''}
-              </span>
-            )}
-            {agentWorking && (
-              <span className="inline-flex items-center gap-2 text-[12px] text-gold">
-                <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-gold" />
-                Agent working
-              </span>
-            )}
-          </div>
-
-          {pips.length > 0 && (
-            <ul aria-label="Open findings by severity" className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
-              {pips.map(({ s, n }) => (
-                <li key={s} className="flex items-center gap-2 text-[12px] text-ash">
-                  <span aria-hidden className={cn('size-2 rounded-full', pipTone[s])} />
-                  <span className="font-mono text-ivory">{n}</span>
-                  {s}
-                </li>
-              ))}
-            </ul>
+    <div className="grid gap-6 md:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] md:gap-x-12 lg:grid-cols-[15rem_minmax(0,1fr)_12rem]">
+      <div className="min-w-0">
+        <div className="flex items-end gap-3">
+          {scanning ? (
+            <Pending className="h-[60px] w-[88px]" />
+          ) : (
+            <span className={cn('font-display text-6xl leading-none tabular-nums', band?.tone ?? 'text-ash-dim')}>
+              {exposure === null ? '—' : shown}
+            </span>
           )}
-
-          {worst && exposure !== null && (
-            <p className="mt-3 text-[13px] text-ivory">
-              Fix {open.length} closable {open.length === 1 ? 'item' : 'items'}: {plainTitle[worst.category]}.
-            </p>
-          )}
-
-          {report && notRead > 0 && (
-            <p className="mt-3 text-[11px] text-ash-dim">
-              Not read: {notRead} {notRead === 1 ? 'file' : 'files'} ({skipped.map((s) => s.what).join(', ')})
-            </p>
-          )}
-
-          {structural > 0 && (
-            <p className="mt-3 text-[11px] text-ash-dim">
-              Structural, not scored: {structural}{' '}
-              {structural === 1 ? 'route or surface' : 'routes and surfaces'} anyone who loads the app gets.
-              Sentinel can make them less useful, not invisible.
-            </p>
-          )}
-
-          {scannedLabel && (
-            <p className="mt-3 text-[11px] text-ash-dim">
-              Scanned <time dateTime={scannedAt}>{scannedLabel}</time>
-            </p>
+          {band && <span className={cn('pb-1 text-[11px] uppercase tracking-widest', band.tone)}>{band.label}</span>}
+          {report && !scanning && exposure === null && (
+            <span className="pb-1 text-[11px] uppercase tracking-widest text-ash">Not measured</span>
           )}
         </div>
+        {delta !== 0 && (
+          <Badge tone={delta < 0 ? 'verdigris' : 'ember'} className="mt-3">
+            {delta < 0 ? (
+              <ArrowDown aria-hidden className="mr-1 inline size-3 align-[-1px]" strokeWidth={2} />
+            ) : (
+              <ArrowUp aria-hidden className="mr-1 inline size-3 align-[-1px]" strokeWidth={2} />
+            )}
+            {Math.abs(delta)} since last scan
+          </Badge>
+        )}
 
-        {series.length >= 2 && modern >= 2 && (
-          <div className="min-[720px]:w-[200px] min-[720px]:shrink-0">
-            <Sparkline
-              values={series.map((x) => x.value)}
-              modelBreak={firstNew > 0 ? firstNew : undefined}
-              width={200}
-              height={48}
-              className="h-auto w-full text-gold"
+        <div aria-hidden className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-raised">
+          {scanning ? (
+            <Pending className="h-full w-full" />
+          ) : (
+            <div
+              className={cn('h-full rounded-full', band?.bar)}
+              style={{ width: `${exposure === null ? 0 : animated}%` }}
             />
-            <p className="mt-2 text-[10px] uppercase tracking-widest text-ash-dim">
-              Last {series.length} scans
-              {firstNew > 0 && (
-                <span title="Muted points were scored by the earlier, count-based model.">
-                  {' '}
-                  · scoring changed
-                </span>
-              )}
-            </p>
-          </div>
+          )}
+        </div>
+        <div className="mt-1.5 flex justify-between font-mono text-[10px] text-ash-dim">
+          <span>0</span>
+          <span>lower is better</span>
+          <span>100</span>
+        </div>
+      </div>
+
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <p className="text-[15px] text-ivory">{status}</p>
+          {accepted > 0 && report && exposure !== null && (
+            <span className="text-[12px] text-ash">
+              accepted: {accepted}
+              {report.exposureOpen !== null && report.exposureOpen !== exposure
+                ? ` (open exposure ${report.exposureOpen})`
+                : ''}
+            </span>
+          )}
+          {agentWorking && (
+            <span className="inline-flex items-center gap-2 text-[12px] text-gold">
+              <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-gold motion-reduce:animate-none" />
+              Agent working
+            </span>
+          )}
+        </div>
+
+        {pips.length > 0 && (
+          <ul aria-label="Open findings by severity" className="mt-3 flex flex-wrap gap-x-4 gap-y-2">
+            {pips.map(({ s, n }) => (
+              <li key={s} className="flex items-center gap-2 text-[12px] text-ash">
+                <span aria-hidden className={cn('size-2 rounded-full', pipTone[s])} />
+                <span className="font-mono text-ivory">{n}</span>
+                {s}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {worst && exposure !== null && (
+          <p className="mt-3 text-[13px] text-ivory">
+            Fix {open.length} closable {open.length === 1 ? 'item' : 'items'}: {plainTitle[worst.category]}.
+          </p>
+        )}
+
+        {report && notRead > 0 && (
+          <p className="mt-3 text-[12px] text-ash">
+            Not read: {notRead} {notRead === 1 ? 'file' : 'files'} ({skipped.map((s) => s.what).join(', ')})
+          </p>
+        )}
+
+        {structural > 0 && (
+          <p className="mt-3 text-[12px] text-ash">
+            Structural, not scored: {structural}{' '}
+            {structural === 1 ? 'route or surface' : 'routes and surfaces'} anyone who loads the app gets. Sentinel
+            can make them less useful, not invisible.
+          </p>
+        )}
+
+        {scannedLabel && (
+          <p className="mt-3 text-[12px] text-ash-dim">
+            Scanned <time dateTime={scannedAt}>{scannedLabel}</time>
+          </p>
         )}
       </div>
+
+      {series.length >= 2 && modern >= 2 && (
+        <div className="min-w-0 md:col-span-2 lg:col-span-1">
+          <Sparkline
+            values={series.map((x) => x.value)}
+            modelBreak={firstNew > 0 ? firstNew : undefined}
+            width={200}
+            height={48}
+            className="h-auto w-full max-w-[200px] text-gold"
+          />
+          <p className="mt-2 text-[11px] text-ash-dim">
+            Last {series.length} scans
+            {firstNew > 0 && (
+              <span title="Muted points were scored by the earlier, count-based model.">
+                {' '}
+                · scoring changed
+              </span>
+            )}
+          </p>
+        </div>
+      )}
 
       <p aria-live="polite" className="sr-only">
         {announcement}
       </p>
-    </Card>
+    </div>
   )
 }

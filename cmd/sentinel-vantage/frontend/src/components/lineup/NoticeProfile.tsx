@@ -98,7 +98,7 @@ export function NoticeProfileSection({ core }: { core: 'online' | 'connecting' |
               <div key={field.key} className={field.multiline ? 'sm:col-span-2' : undefined}>
                 <label
                   htmlFor={`notice-profile-${field.key}`}
-                  className="text-[11px] uppercase tracking-widest text-ash"
+                  className="text-[12px] font-medium text-ash"
                 >
                   {field.label}
                 </label>

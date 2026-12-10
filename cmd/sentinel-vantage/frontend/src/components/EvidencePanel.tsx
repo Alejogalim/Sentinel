@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Download, FileCheck2, ShieldCheck } from 'lucide-react'
+import { Download } from 'lucide-react'
 import { api, type EvidenceCreated, type EvidenceSummary, type EvidenceVerify } from '../lib/api'
 import { cn } from '../lib/utils'
 import { Button } from './ui/button'
-import { Card, CardBody, CardTitle } from './ui/card'
-
-const inputClass =
-  'h-9 w-full rounded-md border border-ash/40 bg-void px-3 text-[13px] text-ivory placeholder:text-ash disabled:opacity-60'
+import { inputClass } from './screen/fields'
+import { Step } from './screen/Step'
+import { GroupedTable, RowPrimary } from './screen/GroupedTable'
 
 type Kind = 'folder' | 'url' | 'text'
 
@@ -27,7 +26,7 @@ function Mark({ ok, label }: { ok: boolean; label: string }) {
   return (
     <span
       className={cn(
-        'rounded border px-1.5 py-0.5 text-[11px]',
+        'border px-1.5 py-0.5 text-[11px]',
         ok ? 'border-verdigris/40 text-verdigris' : 'border-ember/40 text-ember',
       )}
     >
@@ -154,25 +153,34 @@ export function EvidencePanel({
   }
 
   return (
-    <Card>
-      <CardTitle className="flex items-center gap-2">
-        <ShieldCheck className="size-4" strokeWidth={1.5} aria-hidden />
-        Evidence pack
-      </CardTitle>
-      <CardBody className="mt-2 max-w-3xl space-y-3">
-        <p>
-          A pack answers a different question from a snapshot: not <em>did this version exist</em>,
-          but <em>who received the marked bytes</em>. It joins Tripwire&rsquo;s watermarks, the
-          Perimeter session that was served them, and the witness bundle that proves the marks came
-          first — then signs the lot. Anyone can check it with{' '}
+    <Step
+      id="witness"
+      step={3}
+      title="Build an evidence pack"
+      description="A pack names who received a marked copy: it joins the watermarks, the session that was served them and the snapshot that proves the marks came first, then signs the lot."
+      action={
+        <div className="flex flex-col gap-1.5 lg:items-end">
+          <Button variant="primary" onClick={() => void build()} disabled={busy || status !== 'online'} loading={busy}>
+            Build evidence pack
+          </Button>
+          <span className="max-w-[260px] text-[12px] leading-snug text-ash lg:text-right">
+            {kind === 'folder'
+              ? 'The decoder reads the folder; nothing is uploaded.'
+              : kind === 'url'
+                ? 'The decoder reads the page; nothing is uploaded.'
+                : 'Only the pasted text is examined.'}
+          </span>
+        </div>
+      }
+    >
+      <div className="max-w-3xl space-y-4 text-[13px] leading-[1.55] text-ash">
+        <p className="text-[12px]">
+          An address is a network, not a person. The pack proves which client received what, and when; naming
+          the person behind it needs a subpoena or a takedown. Anyone can check a pack with{' '}
           <code className="font-mono text-ivory">sentinel-vantage witness pack file.zip</code>.
         </p>
-        <p className="text-[12px]">
-          An address is a network, not a person. The pack proves which client received what, and
-          when; naming the person behind it needs a subpoena or a takedown.
-        </p>
 
-        <div role="radiogroup" aria-label="What to examine" className="flex gap-1 rounded-md border border-seam p-1">
+        <div role="radiogroup" aria-label="What to examine" className="flex flex-wrap gap-1">
           {(['folder', 'url', 'text'] as Kind[]).map((k) => (
             <button
               key={k}
@@ -181,8 +189,8 @@ export function EvidencePanel({
               aria-checked={kind === k}
               onClick={() => setKind(k)}
               className={cn(
-                'flex-1 px-3 py-2 text-[13px]',
-                kind === k ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
+                'h-10 flex-1 border px-3 text-[13px] transition-colors md:h-9',
+                kind === k ? 'border-gold/60 text-ivory' : 'border-seam text-ash hover:border-gold/40 hover:text-ivory',
               )}
             >
               {k === 'folder' ? 'A copy on disk' : k === 'url' ? 'A live copy' : 'Pasted sample'}
@@ -208,19 +216,6 @@ export function EvidencePanel({
           />
         )}
 
-        <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary" onClick={() => void build()} disabled={busy || status !== 'online'} loading={busy}>
-            Build evidence pack
-          </Button>
-          <span className="text-[12px]">
-            {kind === 'folder'
-              ? 'The decoder reads the folder; nothing is uploaded.'
-              : kind === 'url'
-                ? 'The decoder reads the page; nothing is uploaded.'
-                : 'Only the pasted text is examined.'}
-          </span>
-        </div>
-
         {problem && (
           <p role="alert" className="text-[13px] text-ember">
             {problem}
@@ -228,11 +223,8 @@ export function EvidencePanel({
         )}
 
         {created && (
-          <div className="rounded-md border border-seam bg-basalt px-4 py-3">
-            <p className="flex flex-wrap items-center gap-2 text-sm text-ivory">
-              <FileCheck2 className="size-4" strokeWidth={1.5} aria-hidden />
-              {created.id}
-            </p>
+          <div className="border-t border-seam/60 pt-4">
+            <p className="flex flex-wrap items-center gap-2 text-sm text-ivory">{created.id}</p>
             <p className="mt-1 text-[12px]">
               {created.manifest.sessions.length} session(s) named · {created.manifest.decoded.hits.length}{' '}
               canary hit(s) · {created.manifest.chain.ok ? 'ledger chain verifies' : 'ledger chain broken'}
@@ -254,42 +246,53 @@ export function EvidencePanel({
           </div>
         )}
 
-        <div className="mt-2">
-          <p className="text-[12px] font-medium text-ivory">Packs for this app</p>
+        <div className="border-t border-seam/60 pt-4">
+          <p className="text-[13px] font-medium text-ivory">Packs for this app</p>
           {loading && <p role="status" className="mt-1 text-[12px]">Reading packs…</p>}
           {!loading && packs.length === 0 && (
             <p className="mt-1 text-[12px]">No packs yet. Build one to document a copy.</p>
           )}
-          <ul className="mt-2 divide-y divide-seam/60">
-            {packs.map((p) => {
-              const res = results[p.id]
-              return (
-                <li key={p.id} className="flex flex-wrap items-center gap-3 py-2">
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] text-ivory">{when(p.created)}</span>
-                    <span className="block text-[11px]">
-                      {p.sessions} session(s) · {p.hits} hit(s) · {p.signed ? 'signed' : 'unsigned'} ·{' '}
-                      {p.chainOk ? 'chain ok' : 'chain broken'}
-                    </span>
-                  </span>
-                  <Button variant="ghost" size="sm" onClick={() => void download(p.id)}>
-                    Zip
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => void verify(p.id)}
-                    loading={verifying === p.id}
-                  >
-                    Verify
-                  </Button>
-                  {res && <Mark ok={res.ok} label="pack" />}
-                </li>
-              )
-            })}
-          </ul>
+          {packs.length > 0 && (
+            <GroupedTable
+              caption="Evidence packs for this app"
+              columns={['Built', 'Contents', 'Actions']}
+              groups={[
+                {
+                  key: 'packs',
+                  label: 'Packs for this app',
+                  rows: packs.map((p) => ({
+                    key: p.id,
+                    primary: (
+                      <RowPrimary
+                        mono={false}
+                        value={when(p.created)}
+                        sub={`${p.sessions} session(s) · ${p.hits} hit(s)`}
+                      />
+                    ),
+                    detail: `${p.signed ? 'signed' : 'unsigned'} · ${p.chainOk ? 'chain ok' : 'chain broken'}`,
+                    status: (
+                      <>
+                        <Button variant="ghost" size="sm" onClick={() => void download(p.id)}>
+                          Zip
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => void verify(p.id)}
+                          loading={verifying === p.id}
+                        >
+                          Verify
+                        </Button>
+                        {results[p.id] && <Mark ok={results[p.id].ok} label="pack" />}
+                      </>
+                    ),
+                  })),
+                },
+              ]}
+            />
+          )}
         </div>
-      </CardBody>
-    </Card>
+      </div>
+    </Step>
   )
 }
