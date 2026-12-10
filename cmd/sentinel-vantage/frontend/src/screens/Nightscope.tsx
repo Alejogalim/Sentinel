@@ -11,7 +11,6 @@ import {
   type NightscopeStatus,
 } from '../lib/api'
 import { useAppSelection } from '../lib/appSelection'
-import { cn } from '../lib/utils'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
 import { sourceCards, type RunLike, type SourceName } from '../lib/nightscopeSources'
@@ -21,7 +20,7 @@ import { Card, CardBody, CardTitle } from '../components/ui/card'
 import { SourceCard } from '../components/nightscope/SourceCard'
 import { SourceSetupDialog } from '../components/nightscope/SourceSetupDialog'
 import { AlertsCard, ScheduleCard } from '../components/nightscope/SettingsPanels'
-import { CanaryCard, LookalikeCard } from '../components/nightscope/HitCards'
+import { CopiesFound, SimilarApps } from '../components/nightscope/CopiesFound'
 import { prefillLineup } from '../components/lineup/prefill'
 
 type ProblemAction = {
@@ -300,10 +299,17 @@ export function Nightscope({
       if (appId !== selectedRef.current) return
       setLastResult(res)
       await Promise.all([loadFor(appId, true), loadSettingsAndStatus(true)])
+      // A sweep that searched nothing must not sound like a clean result: name
+      // the coverage in the same sentence as the outcome.
+      const markRuns = res.sources.filter((s) => s.name !== 'itunes')
+      const searched = markRuns.filter((s) => s.enabled).length
+      const coverage = `${searched} of ${markRuns.length} mark sources searched.`
       setAnnouncement(
         res.newHits > 0
-          ? `Sweep finished: ${res.newHits} new hit(s) for ${name}.`
-          : `Sweep finished: nothing new for ${name}.`,
+          ? `Sweep finished: ${res.newHits} new hit(s) for ${name}. ${coverage}`
+          : searched === 0
+            ? `Sweep finished: no mark source was on, so only similar names were checked for ${name}.`
+            : `Sweep finished: nothing new for ${name}. ${coverage}`,
       )
     } catch (e) {
       if (appId !== selectedRef.current) return
@@ -409,12 +415,13 @@ export function Nightscope({
     remote,
     lastRun,
     hits,
-    hasFolder: app?.hasFolder ?? false,
     marks,
     schedulerOnline,
-    appName: app?.name ?? 'this app',
   })
   const readyCount = cards.filter((c) => c.state === 'watching').length
+  // Copy coverage counts mark sources only; the App Store cannot prove a copy.
+  const markCards = cards.filter((c) => c.kind === 'mark')
+  const markSearched = markCards.filter((c) => c.lastSearched).length
   const dueLabel = nextSweepLabel(remote, settings, selectedId, lastRun)
   const canaryHits = hits.filter((h) => h.kind === 'canary')
   const lookalikes = hits
@@ -434,9 +441,9 @@ export function Nightscope({
         <div className="max-w-3xl">
           <p className="text-[13px] leading-[1.55] text-ash">
             The radar for copies of{' '}
-            <span className="font-medium text-ivory">{app?.name ?? 'your app'}</span>. It checks
-            public sources every {settings?.intervalHours ?? 6} hours for your Tripwire marks and
-            for names that look like yours.
+            <span className="font-medium text-ivory">{app?.name ?? 'your app'}</span>. Every{' '}
+            {settings?.intervalHours ?? 6} hours it checks the public sources you turn on: your
+            Tripwire marks in code and pages, and names that look like yours.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-ash">
             <button
@@ -451,7 +458,7 @@ export function Nightscope({
             </button>
             <span aria-hidden className="text-seam">|</span>
             <span>
-              <span className="text-ivory">{readyCount} of {cards.length} sources ready</span>
+              <span className="text-ivory">{readyCount} of {cards.length} sources watching</span>
             </span>
             <span aria-hidden className="text-seam">|</span>
             <span className="inline-flex items-center gap-1">
@@ -618,7 +625,6 @@ export function Nightscope({
                     lastSource={Boolean(settings && settings.sources.length === 1 && card.enabled)}
                     onToggle={() => void toggleSource(card.name)}
                     onSetup={() => setSetup(card.setup)}
-                    onAddFolder={() => onGoTo('apps')}
                     onOpenTripwire={() => onGoTo('tripwire')}
                     onStartTrial={() => void startTrial()}
                     onOpenOverclock={() => onGoTo('overclock')}
@@ -649,7 +655,7 @@ export function Nightscope({
                 <h2 className="text-sm font-semibold tracking-wide text-ivory">Last sweep</h2>
                 <p className="mt-1 text-[12px] leading-snug text-ash">
                   {lastRun
-                    ? `${relative(lastRun.started)} · ${lastRun.newHits} new · ${lastRun.totalHits} known${duration(lastRun) ? ` · ${duration(lastRun)}` : ''}`
+                    ? `${relative(lastRun.started)} · ${lastRun.newHits} new · ${lastRun.totalHits} known${duration(lastRun) ? ` · ${duration(lastRun)}` : ''} · ${markSearched} of ${markCards.length} mark sources searched`
                     : 'Nightscope has not swept yet. Run now, or wait for the schedule.'}
                 </p>
               </div>
@@ -657,10 +663,10 @@ export function Nightscope({
                 {lastRun ? (
                   <Badge
                     tone={
-                      lastRun.status === 'ok'
-                        ? 'verdigris'
-                        : lastRun.status === 'error' || lastRun.status === 'partial'
-                          ? 'amber'
+                      lastRun.status === 'error' || lastRun.status === 'partial'
+                        ? 'amber'
+                        : lastRun.status === 'ok' && markSearched > 0
+                          ? 'verdigris'
                           : 'ash'
                     }
                   >
@@ -685,13 +691,11 @@ export function Nightscope({
                     <li key={card.name} className="flex items-center justify-between gap-3 border-b border-seam/40 py-1 last:border-0">
                       <span className="text-ash">{card.label}</span>
                       <span className="text-right text-ivory">
-                        {card.lastHits === undefined
-                          ? card.state === 'off'
-                            ? 'off'
-                            : card.state === 'needs-key'
-                              ? 'needs a key'
-                              : 'not run'
-                          : `${card.lastHits} hit${card.lastHits === 1 ? '' : 's'}`}
+                        {card.lastSearched === undefined
+                          ? 'not run'
+                          : card.lastSearched
+                            ? `${card.lastHits ?? 0} hit${card.lastHits === 1 ? '' : 's'}`
+                            : 'not searched'}
                         {card.error && <span className="ml-1 text-amber">· failed</span>}
                       </span>
                     </li>
@@ -742,104 +746,46 @@ export function Nightscope({
               </div>
             </div>
 
-            {loading && <p className="text-sm text-ash">Reading the radar…</p>}
+            <CopiesFound
+              cards={cards}
+              hits={canaryHits}
+              marks={marks}
+              lastRun={lastRun}
+              running={running !== null}
+              loading={loading}
+              entitled={settings === null ? true : settings.entitled}
+              trialAvailable={Boolean(settings?.trialAvailable)}
+              nextSweep={dueLabel}
+              opening={openingId}
+              onOpenHit={openInLineup}
+              onRun={() => void runNow()}
+              onRefresh={() => void refreshAll()}
+              onSetup={setSetup}
+              onOpenTripwire={() => onGoTo('tripwire')}
+              onToggle={(name) => void toggleSource(name)}
+              onStartTrial={() => void startTrial()}
+              onOpenOverclock={() => onGoTo('overclock')}
+              onShowLastSweep={() =>
+                document
+                  .getElementById('nightscope-last-sweep')
+                  ?.scrollIntoView({ behavior: 'smooth' })
+              }
+              onOpenSources={() =>
+                document
+                  .getElementById('nightscope-sources')
+                  ?.scrollIntoView({ behavior: 'smooth' })
+              }
+            />
 
-            {!loading && hits.length === 0 && (
-              <Card className="py-10 text-center">
-                <CardTitle className="text-[15px]">
-                  {lastRun
-                    ? `Nothing found for ${app?.name ?? 'this app'} yet`
-                    : `${app?.name ?? 'This app'} has not been checked yet`}
-                </CardTitle>
-                <CardBody className="mx-auto mt-2 max-w-[52ch] text-[13px]">
-                  {lastRun
-                    ? 'The last sweep found no copies and no similar names. Nightscope checks the sources above again on schedule.'
-                    : 'Run a sweep now, or wait for the next scheduled check. A copy only shows up once something public carries a mark.'}
-                </CardBody>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="mt-4"
-                  onClick={() => void runNow()}
-                  disabled={disabled}
-                >
-                  Run now
-                </Button>
-              </Card>
-            )}
-
-            {!loading && hits.length > 0 && (
-              <>
-                <section aria-labelledby="nightscope-copies" className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3
-                        id="nightscope-copies"
-                        className={cn(
-                          'text-[12px] font-semibold uppercase tracking-[0.08em]',
-                          canaryHits.length > 0 ? 'text-ember' : 'text-ash',
-                        )}
-                      >
-                        Copies found
-                      </h3>
-                      <p className="mt-1 text-[12px] leading-relaxed text-ash">
-                        A copy containing a hidden mark from your app.
-                      </p>
-                    </div>
-                    <Badge tone={canaryHits.length > 0 ? 'ember' : 'ash'}>
-                      {canaryHits.length}
-                    </Badge>
-                  </div>
-                  {canaryHits.length > 0 ? (
-                    <ul className="space-y-3">
-                      {canaryHits.map((h) => (
-                        <CanaryCard
-                          key={h.id}
-                          hit={h}
-                          opening={openingId === h.id}
-                          onOpen={openInLineup}
-                        />
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-[13px] text-ash">
-                      No copy has carried one of your marks yet.
-                    </p>
-                  )}
-                </section>
-
-                <section aria-labelledby="nightscope-similar" className="space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3
-                        id="nightscope-similar"
-                        className="text-[12px] font-semibold uppercase tracking-[0.08em] text-ivory"
-                      >
-                        Similar apps
-                      </h3>
-                      <p className="mt-1 text-[12px] leading-relaxed text-ash">
-                        Listings with a name close to yours. No mark was found in these.
-                      </p>
-                    </div>
-                    <Badge tone="ash">{lookalikes.length}</Badge>
-                  </div>
-                  {lookalikes.length > 0 ? (
-                    <ul className="grid gap-4 md:grid-cols-2">
-                      {lookalikes.map((h) => (
-                        <LookalikeCard
-                          key={h.id}
-                          hit={h}
-                          appName={app?.name ?? 'your app'}
-                          opening={openingId === h.id}
-                          onOpen={openInLineup}
-                        />
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-[13px] text-ash">No similar app names found.</p>
-                  )}
-                </section>
-              </>
+            {cards.some((c) => c.name === 'itunes') && (
+              <SimilarApps
+                card={cards.find((c) => c.name === 'itunes')!}
+                hits={lookalikes}
+                appName={app?.name ?? 'your app'}
+                opening={openingId}
+                onOpenHit={openInLineup}
+                onToggle={(name) => void toggleSource(name)}
+              />
             )}
           </section>
 

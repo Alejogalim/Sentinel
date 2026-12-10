@@ -12,13 +12,15 @@ export type SourceSetup = 'github' | 'brave' | null
 export type SourceState =
   | 'watching'
   | 'needs-key'
-  | 'needs-folder'
   | 'needs-marks'
   | 'locked'
   | 'paused'
   | 'off'
   | 'error'
   | 'unknown'
+
+/** What a hit from this source proves: a copied mark, or only a similar name. */
+export type SourceKind = 'mark' | 'lookalike'
 
 export type SourceSpec = {
   name: SourceName
@@ -30,8 +32,11 @@ export type SourceSpec = {
   /** The card's one-line setup note when everything is ready. */
   note: string
   setup: SourceSetup
-  needsFolder: boolean
-  needsMarks: boolean
+  /**
+   * `mark` sources search for a Tripwire mark and can prove a copy. `lookalike`
+   * sources only compare names, so they never count toward copy coverage.
+   */
+  kind: SourceKind
 }
 
 /** A run's stored status. RunResult has the same fields, so either one fits. */
@@ -49,8 +54,7 @@ export const SOURCE_SPECS: SourceSpec[] = [
     finds: 'A mark in someone else’s code is evidence they copied you.',
     note: 'Searches every indexed public repository.',
     setup: 'github',
-    needsFolder: true,
-    needsMarks: true,
+    kind: 'mark',
   },
   {
     name: 'github-repos',
@@ -60,8 +64,7 @@ export const SOURCE_SPECS: SourceSpec[] = [
     finds: 'Catches copies the code index has not covered yet.',
     note: 'Scans up to 10 repositories per sweep.',
     setup: 'github',
-    needsFolder: true,
-    needsMarks: true,
+    kind: 'mark',
   },
   {
     name: 'itunes',
@@ -70,8 +73,7 @@ export const SOURCE_SPECS: SourceSpec[] = [
     finds: 'A lookalike is a lead, not proof; open it in Lineup to compare.',
     note: 'No account needed. Data from Apple’s iTunes Search API.',
     setup: null,
-    needsFolder: false,
-    needsMarks: false,
+    kind: 'lookalike',
   },
   {
     name: 'web',
@@ -80,10 +82,26 @@ export const SOURCE_SPECS: SourceSpec[] = [
     finds: 'A mark on a public page is evidence it travelled.',
     note: 'Optional. Brave Search API, about $5 of monthly credit.',
     setup: 'brave',
-    needsFolder: true,
-    needsMarks: true,
+    kind: 'mark',
   },
 ]
+
+/** The sources that can prove a copy; App Store is deliberately not one. */
+export const MARK_SOURCES: SourceName[] = SOURCE_SPECS.filter((s) => s.kind === 'mark').map(
+  (s) => s.name,
+)
+
+/** One word for a source state, shared by the cards and the coverage rows. */
+export const SOURCE_STATE_LABEL: Record<SourceState, string> = {
+  watching: 'Watching',
+  'needs-key': 'Needs a key',
+  'needs-marks': 'Needs marks',
+  locked: 'Trial or licence',
+  paused: 'Paused',
+  off: 'Off',
+  error: 'Search failed',
+  unknown: 'Checking',
+}
 
 /** A source's card state plus the numbers the card shows. */
 export type SourceCardData = SourceSpec & {
@@ -93,6 +111,8 @@ export type SourceCardData = SourceSpec & {
   reason: string
   /** Hits this source found in the last sweep. Undefined when it did not run. */
   lastHits?: number
+  /** Whether the last sweep actually searched this source. Undefined when there was no sweep. */
+  lastSearched?: boolean
   /** Everything the store has found from this source, for this app. */
   totalHits: number
   error?: string
@@ -112,19 +132,15 @@ export function sourceCards({
   remote,
   lastRun,
   hits,
-  hasFolder,
   marks,
   schedulerOnline,
-  appName,
 }: {
   settings: NightscopeSettings | null
   remote: NightscopeStatus | null
   lastRun: RunLike | null
   hits: NightscopeHit[]
-  hasFolder: boolean
   marks: number | null
   schedulerOnline: boolean
-  appName: string
 }): SourceCardData[] {
   const live = (name: SourceName): NightscopeSourceStatus | undefined =>
     remote?.sources.find((s) => s.name === name)
@@ -151,10 +167,7 @@ export function sourceCards({
     } else if (spec.setup === 'brave' && !settings.hasBraveKey) {
       state = 'needs-key'
       reason = 'Add a Brave Search key to search the web.'
-    } else if (spec.needsFolder && !hasFolder) {
-      state = 'needs-folder'
-      reason = `Add a source folder to ${appName} so Tripwire can plant marks.`
-    } else if (spec.needsMarks && marks === 0) {
+    } else if (spec.kind === 'mark' && marks === 0) {
       state = 'needs-marks'
       reason = 'Plant Tripwire marks first; they are what Nightscope searches for.'
     } else if (!settings.entitled) {
@@ -178,7 +191,10 @@ export function sourceCards({
       enabled,
       state,
       reason,
-      lastHits: runStatus?.hits,
+      // A source Nucleus marked disabled was never asked, so "0 hits" would
+      // read as "searched, found none". Keep the two apart.
+      lastHits: runStatus?.enabled ? runStatus.hits : undefined,
+      lastSearched: runStatus ? Boolean(runStatus.enabled) : undefined,
       totalHits,
       error: liveStatus?.error || runStatus?.error,
       schedulerOnline,

@@ -4,6 +4,7 @@ import { Button } from '../ui/button'
 import { Card } from '../ui/card'
 import { cn } from '../../lib/utils'
 import type { SourceCardData, SourceState } from '../../lib/nightscopeSources'
+import { SOURCE_STATE_LABEL } from '../../lib/nightscopeSources'
 
 const ICONS: Record<string, LucideIcon> = {
   github: Code2,
@@ -13,15 +14,14 @@ const ICONS: Record<string, LucideIcon> = {
 }
 
 const BADGES: Record<SourceState, { label: string; tone: 'gold' | 'ash' | 'amber' }> = {
-  watching: { label: 'Watching', tone: 'gold' },
-  'needs-key': { label: 'Needs a key', tone: 'amber' },
-  'needs-folder': { label: 'Needs a folder', tone: 'amber' },
-  'needs-marks': { label: 'Needs marks', tone: 'amber' },
-  locked: { label: 'Trial or licence', tone: 'amber' },
-  paused: { label: 'Paused', tone: 'ash' },
-  off: { label: 'Off', tone: 'ash' },
-  error: { label: 'Search failed', tone: 'amber' },
-  unknown: { label: 'Checking', tone: 'ash' },
+  watching: { label: SOURCE_STATE_LABEL.watching, tone: 'gold' },
+  'needs-key': { label: SOURCE_STATE_LABEL['needs-key'], tone: 'amber' },
+  'needs-marks': { label: SOURCE_STATE_LABEL['needs-marks'], tone: 'amber' },
+  locked: { label: SOURCE_STATE_LABEL.locked, tone: 'amber' },
+  paused: { label: SOURCE_STATE_LABEL.paused, tone: 'ash' },
+  off: { label: SOURCE_STATE_LABEL.off, tone: 'ash' },
+  error: { label: SOURCE_STATE_LABEL.error, tone: 'amber' },
+  unknown: { label: SOURCE_STATE_LABEL.unknown, tone: 'ash' },
 }
 
 /** One place Nightscope looks, with its own setup, result and on/off switch. */
@@ -31,7 +31,6 @@ export function SourceCard({
   lastSource,
   onToggle,
   onSetup,
-  onAddFolder,
   onOpenTripwire,
   onStartTrial,
   onOpenOverclock,
@@ -45,7 +44,6 @@ export function SourceCard({
   lastSource: boolean
   onToggle: () => void
   onSetup: () => void
-  onAddFolder: () => void
   onOpenTripwire: () => void
   onStartTrial: () => void
   onOpenOverclock: () => void
@@ -64,10 +62,8 @@ export function SourceCard({
           label: data.setup === 'github' ? 'Add GitHub token' : 'Add Brave key',
           run: onSetup,
         }
-      : data.state === 'needs-folder'
-        ? { label: 'Add a source folder', run: onAddFolder }
-        : data.state === 'needs-marks'
-          ? { label: 'Open Tripwire', run: onOpenTripwire }
+      : data.state === 'needs-marks'
+        ? { label: 'Open Tripwire', run: onOpenTripwire }
           : data.state === 'locked'
             ? {
                 label: trialAvailable ? 'Start free trial' : 'Open Overclock',
@@ -121,9 +117,11 @@ export function SourceCard({
 
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ash-dim">
         <span>
-          {data.lastHits === undefined
-            ? 'not swept yet'
-            : `${data.lastHits} hit${data.lastHits === 1 ? '' : 's'} last sweep`}
+          {data.lastSearched === undefined
+            ? 'not searched yet'
+            : data.lastSearched
+              ? `${data.lastHits ?? 0} hit${data.lastHits === 1 ? '' : 's'} last sweep`
+              : 'not searched last sweep'}
         </span>
         <span aria-hidden>·</span>
         <span>
