@@ -9,6 +9,9 @@
   --color-panel: #18150f;
   --color-raised: #1c1913;
   --color-seam: #3a3122;
+  /* Interactive control boundary: seam it too faint at 1.5:1, so the checkbox
+     and future radios step up in luminance on the same warm hue. */
+  --color-seam-lit: #75694e;
   --color-gold: #d4a93c;
   --color-gold-bright: #f2d27a;
   --color-gold-deep: #8c6a1e;

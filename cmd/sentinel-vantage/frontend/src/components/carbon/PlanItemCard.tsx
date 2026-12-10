@@ -2,6 +2,7 @@ import { useId } from 'react'
 import type { CarbonItem } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { Disclosure } from '../ui/collapse'
+import { Checkbox } from '../ui/checkbox'
 import { riskLabel, statusChip, strengthLabel } from './format'
 
 /**
@@ -38,12 +39,11 @@ export function PlanItemCard({
           <span aria-hidden className="font-mono text-[11px] leading-5 tabular-nums text-gold/70">
             {rank}
           </span>
-          <input
+          <Checkbox
             id={inputId}
-            type="checkbox"
             checked={checked}
             onChange={(e) => onToggle(item.id, e.target.checked)}
-            className="mt-2 size-4 shrink-0 cursor-pointer accent-gold"
+            className="mt-2"
             aria-describedby={`${inputId}-stops`}
           />
         </div>

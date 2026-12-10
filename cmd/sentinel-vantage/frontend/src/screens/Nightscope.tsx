@@ -674,20 +674,15 @@ export function Nightscope({
                 </p>
               </div>
               <span className="flex shrink-0 items-center gap-2">
-                {lastRun ? (
+                {!lastRun && <Badge tone="ash">never</Badge>}
+                {lastRun && lastRun.status !== 'ok' && (
                   <Badge
                     tone={
-                      lastRun.status === 'error' || lastRun.status === 'partial'
-                        ? 'amber'
-                        : lastRun.status === 'ok' && markSearched > 0
-                          ? 'verdigris'
-                          : 'ash'
+                      lastRun.status === 'error' || lastRun.status === 'partial' ? 'amber' : 'ash'
                     }
                   >
                     {lastRun.status}
                   </Badge>
-                ) : (
-                  <Badge tone="ash">never</Badge>
                 )}
                 <span className="flex items-center gap-1 text-[11px] text-ash">
                   Details

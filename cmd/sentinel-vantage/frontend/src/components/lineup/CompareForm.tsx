@@ -11,6 +11,7 @@ import type { AppView } from '../../lib/useApps'
 import { providerLabel } from '../../lib/useAIStatus'
 import { hasNativePicker, pickFolder } from '../../lib/pickFolder'
 import { Button } from '../ui/button'
+import { Checkbox } from '../ui/checkbox'
 import { Callout } from '../screen/Callout'
 import { Step } from '../screen/Step'
 import { GroupedTable, type RowGroup } from '../screen/GroupedTable'
@@ -246,12 +247,11 @@ export function CompareForm({
 
       <div className="mt-5 border-t border-seam/60 pt-5">
         <label className="flex min-h-10 cursor-pointer items-start gap-2.5 text-[13px] text-ivory md:min-h-0">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={aiOn}
             disabled={running || aiStatus.blocked}
             onChange={(e) => setAiOn(e.target.checked)}
-            className="mt-0.5 size-4 shrink-0 cursor-pointer accent-gold"
+            className="mt-0.5"
             aria-describedby="lineup-ai-note"
           />
           <span>Also ask the AI judge</span>

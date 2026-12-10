@@ -17,6 +17,7 @@ import { cn } from '../../lib/utils'
 import { AgentLaunch } from '../agent/AgentLaunch'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
+import { Checkbox } from '../ui/checkbox'
 import { ProtectionPreviewDialog } from './ProtectionPreviewDialog'
 import { navigateTo } from '../perimeter/nav'
 import { Callout } from '../screen/Callout'
@@ -380,10 +381,9 @@ export function ProtectionsPanel({
               return (
                 <li key={item.id} className="flex gap-3 py-4 last:pb-0">
                   {hasFolder && (
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       id={boxId}
-                      className="mt-2.5 size-4 shrink-0 accent-gold disabled:opacity-40 md:mt-1"
+                      className="mt-2.5 md:mt-1"
                       checked={selectedSet.has(item.id)}
                       disabled={!selectable || applying}
                       onChange={(e) => toggle(item.id, e.target.checked)}
@@ -449,9 +449,7 @@ export function ProtectionsPanel({
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-seam/60 pt-4">
               <div className="flex flex-col gap-1.5">
                 <label className="flex items-center gap-2 text-[12px] text-ash">
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-gold"
+                  <Checkbox
                     checked={branch}
                     disabled={applying}
                     onChange={(e) => setBranch(e.target.checked)}

@@ -119,3 +119,17 @@ were per-build-output duplicates, and the fix is dedupe at the walk, not hiding.
   AgentLaunch column includes the "Show the prompt" link, so `items-center`
   dropped the neighbouring button by about 10 px. Tripwire's step-3 row had the
   same fix. Measured: both buttons top at the same pixel, 40 px tall.
+
+### Dec 10 — selection checkboxes
+
+`accent-gold` on a native checkbox let WebKit paint its own grey rounded square
+and clamp the gold to olive with a white tick (1.9:1). `components/ui/checkbox.tsx`
+now paints the box on the real input: 16px, 2px radius, a 1px `--color-seam-lit`
+(#75694E, 3.52:1) boundary, and when checked a gold border, 12% gold wash and a
+gold tick (7.2:1). Hover brightens an unchecked border to ash-dim; focus keeps
+the gold ring; disabled is 40% opacity. Used in ProtectionsPanel (items and the
+branch option), Carbon's PlanItemCard and Lineup's "Also ask the AI judge".
+The other native checkboxes are unchanged for now.
+
+Also removed Nightscope's `ok` run badge: the Last sweep header only shows a
+badge for `never`, `error`, `partial` or another non-ok status.
