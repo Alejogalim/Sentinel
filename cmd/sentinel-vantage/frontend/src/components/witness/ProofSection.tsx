@@ -1,6 +1,7 @@
 import { ChevronRight, type LucideIcon } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { cn } from '../../lib/utils'
+import { Collapse } from '../ui/collapse'
 
 type Tone = 'default' | 'verdigris' | 'amber'
 
@@ -46,8 +47,9 @@ export function ProofCallout({
 
 /**
  * One secondary section of the proof. A closed perimeter, a 56px header and a
- * one-line summary make it an object you can scan, not a settings row. Native
- * details keeps keyboard and screen-reader behavior free.
+ * one-line summary make it an object you can scan, not a settings row. The
+ * header is a button with aria-expanded and the body glides on Collapse, so it
+ * animates both ways where native details could only open.
  */
 export function ProofSection({
   icon: Icon,
@@ -69,6 +71,8 @@ export function ProofSection({
   className?: string
   children: ReactNode
 }) {
+  const [open, setOpen] = useState(defaultOpen)
+  const contentId = useId()
   const countClass = {
     muted: 'text-ash',
     verdigris: 'text-verdigris',
@@ -76,11 +80,14 @@ export function ProofSection({
     gold: 'text-gold',
   }[countTone]
   return (
-    <details
-      open={defaultOpen}
-      className={cn('group border border-ash/25 bg-panel/40', className)}
-    >
-      <summary className="flex min-h-14 cursor-pointer list-none items-start gap-3 px-4 py-3 transition-colors hover:bg-raised/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold [&::-webkit-details-marker]:hidden">
+    <div className={cn('border border-ash/25 bg-panel/40', className)}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={contentId}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-14 w-full cursor-pointer items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+      >
         <Icon className="mt-0.5 size-4 shrink-0 text-ash" strokeWidth={1.5} aria-hidden />
         <span className="min-w-0 flex-1">
           <span className="block text-[13px] font-medium leading-snug text-ivory">{title}</span>
@@ -91,13 +98,18 @@ export function ProofSection({
         <span className="flex shrink-0 items-center gap-2 pt-0.5">
           {count && <span className={cn('font-mono text-[11px]', countClass)}>{count}</span>}
           <ChevronRight
-            className="size-4 text-ash transition-transform group-open:rotate-90"
+            className={cn(
+              'size-4 text-ash transition-transform duration-200',
+              open && 'rotate-90',
+            )}
             strokeWidth={1.5}
             aria-hidden
           />
         </span>
-      </summary>
-      <div className="border-t border-seam px-4 py-3">{children}</div>
-    </details>
+      </button>
+      <Collapse open={open} id={contentId}>
+        <div className="border-t border-seam px-4 py-3">{children}</div>
+      </Collapse>
+    </div>
   )
 }

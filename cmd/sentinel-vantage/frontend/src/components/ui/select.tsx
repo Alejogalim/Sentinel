@@ -1,4 +1,4 @@
-import { motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Check, ChevronDown } from 'lucide-react'
 import {
   useCallback,
@@ -335,22 +335,28 @@ export function Select<T extends string | number>({
           className={cn('size-4 shrink-0 text-ash transition-transform duration-150', open && 'rotate-180')}
         />
       </button>
-      {open &&
-        createPortal(
-          reduceMotion ? (
-            <div {...frame}>{items}</div>
-          ) : (
-            <motion.div
-              {...frame}
-              initial={{ opacity: 0, scale: 0.98 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.12, ease: 'easeOut' }}
-            >
-              {items}
-            </motion.div>
-          ),
-          document.body,
-        )}
+      {createPortal(
+        <AnimatePresence>
+          {open &&
+            (reduceMotion ? (
+              <div key="menu" {...frame}>
+                {items}
+              </div>
+            ) : (
+              <motion.div
+                key="menu"
+                {...frame}
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.98 }}
+                transition={{ duration: 0.12, ease: 'easeOut' }}
+              >
+                {items}
+              </motion.div>
+            ))}
+        </AnimatePresence>,
+        document.body,
+      )}
     </div>
   )
 }

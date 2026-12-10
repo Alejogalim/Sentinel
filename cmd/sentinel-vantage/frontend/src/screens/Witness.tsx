@@ -30,6 +30,7 @@ import { compareReason, firstStamped, rekorLabel, stampDateUTC, verifyCommand } 
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
+import { Collapse, Disclosure } from '../components/ui/collapse'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { copyText } from '../lib/clipboard'
 import { cn } from '../lib/utils'
@@ -533,10 +534,11 @@ export function Witness({
           <p className="mt-1.5 max-w-xl text-[13px] leading-[1.55] text-ash">
             Record a version before you ship. Your code never leaves this machine.
           </p>
-          <details className="mt-2">
-            <summary className="cursor-pointer text-[12px] text-ash hover:text-ivory">
-              How this works
-            </summary>
+          <Disclosure
+            className="mt-2"
+            summary="How this works"
+            summaryClassName="text-[12px]"
+          >
             <div className="mt-3 grid gap-3 text-[12px] leading-snug text-ash sm:grid-cols-3">
               <p>
                 <span className="text-ivory">1 · Fingerprint.</span> Hash every file here. One byte
@@ -556,7 +558,7 @@ export function Witness({
               contents, code or absolute paths. A changed app does not invalidate an old record; the
               record describes that older version.
             </p>
-          </details>
+          </Disclosure>
         </div>
         <div className="flex flex-col items-end gap-1.5">
           <Button
@@ -766,15 +768,17 @@ export function Witness({
                 aria-hidden
               />
             </button>
-            {showEvidence && app && (
-              <div className="border-t border-seam p-4">
-                <EvidencePanel
-                  app={{ id: app.id, name: app.name, root: app.root, url: app.url }}
-                  status={status}
-                  onToast={pushToast}
-                />
-              </div>
-            )}
+            <Collapse open={showEvidence && Boolean(app)}>
+              {app && (
+                <div className="border-t border-seam p-4">
+                  <EvidencePanel
+                    app={{ id: app.id, name: app.name, root: app.root, url: app.url }}
+                    status={status}
+                    onToast={pushToast}
+                  />
+                </div>
+              )}
+            </Collapse>
           </section>
         </>
       )}
@@ -1218,12 +1222,11 @@ function ProofDetail({
               <p className="mt-1 text-[11px] leading-snug text-ash">
                 Same files, same fingerprint. It groups recordings of this version.
               </p>
-              <details className="mt-2">
-                <summary className="cursor-pointer text-[11px] text-ash">Show full</summary>
+              <Disclosure className="mt-2" summary="Show full">
                 <p className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ivory">
                   {groupedDigest(v.contentDigest)}
                 </p>
-              </details>
+              </Disclosure>
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-seam/60 pt-2">
                 <p className="text-[11px] text-ash">Proof-file digest</p>
                 <div className="flex items-center gap-2">
@@ -1518,10 +1521,11 @@ function ProofDetail({
               <div className="mt-3">
                 <p className="text-[11px] text-ash">File hashes · {files.length}</p>
                 <ul
+                  key={showAllHashes ? 'all' : 'first'}
                   tabIndex={0}
                   role="group"
                   aria-label="File hashes"
-                  className="scroll-thin mt-1 max-h-64 space-y-0.5 overflow-auto pr-1"
+                  className="scroll-thin mt-1 max-h-64 space-y-0.5 overflow-auto pr-1 [animation:fade-in_140ms_ease-out]"
                 >
                   {files.slice(0, showAllHashes ? FILES_SHOWN : 8).map((f) => (
                     <li key={f.path} className="flex justify-between gap-3 text-[11px]">

@@ -244,3 +244,26 @@ Skeletons use a faint `bg-ivory/[0.04]` so the pulse stays visible.
 The proof dialog's own cards keep `bg-panel/40`: they sit on the basalt dialog
 surface, not on the canvas. `npm run build` passes; checked with the list,
 hover, empty and expanded Evidence packs.
+
+### Dec 10 — open/close motion on the Witness surfaces
+
+Native `<details>` cannot animate its exit in WKWebView, so the Witness
+disclosures are now controlled:
+
+- **`components/ui/collapse.tsx`**: `Collapse` animates `height: 0 -> auto` with
+  an opacity fade, 220 ms on the dialog's curve; content unmounts after the exit,
+  so hidden links and buttons stay out of the tab order. Under reduced motion it
+  fades only, never resizes.
+- **`ProofSection`** keeps its card and header but the `<summary>` is a button
+  with `aria-expanded`/`aria-controls`; the chevron rotates from state. All four
+  cards in the proof dialog now glide both ways.
+- **"How this works"** and **"Show full"** use the same `Disclosure` wrapper.
+- **Evidence packs** is wrapped in `Collapse` instead of a conditional render.
+- **File hashes** re-key the list with a 140 ms fade when "Show all" expands it,
+  since its scroll box has a fixed max height.
+- **App selector**: the portalled menu now has an exit animation too
+  (`AnimatePresence`), which lands on every screen because the select is shared.
+
+The gold hover-fill buttons are untouched, and the proof/receipt dialogs and
+toasts already animated. Checked open and close, mid-animation frames, keyboard
+`aria-expanded`, content unmount, reduced motion (instant), and `npm run build`.
