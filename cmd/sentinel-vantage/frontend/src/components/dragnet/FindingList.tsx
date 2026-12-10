@@ -12,6 +12,7 @@ import {
   skippedLines,
 } from '../../lib/findings'
 import { cn } from '../../lib/utils'
+import { inputClass } from '../screen/fields'
 import { FindingRow, FixedRow } from './FindingRow'
 
 export function FindingList(p: {
@@ -42,7 +43,7 @@ export function FindingList(p: {
   const noOpen = openRows.length === 0 && fixedRows.length === 0
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       {(findings.length + structuralTotal > 6 || query !== '') && (
         <div className="relative">
           <Search
@@ -56,20 +57,17 @@ export function FindingList(p: {
             onChange={(e) => onQuery(e.target.value)}
             placeholder="Filter"
             aria-label="Filter findings"
-            className="h-10 w-full rounded-md border border-seam bg-void pl-9 pr-3 text-[13px] text-ivory placeholder:text-ash-dim focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+            className={cn(inputClass, 'pl-9')}
           />
         </div>
       )}
 
       {fixedRows.length > 0 && (
-        <section aria-labelledby={fixedHeadingId} className="overflow-hidden rounded-lg bg-panel">
-          <h3
-            id={fixedHeadingId}
-            className="m-0 px-4 pb-1 pt-3 text-[10px] font-medium uppercase tracking-[0.08em] text-verdigris"
-          >
+        <section aria-labelledby={fixedHeadingId}>
+          <h3 id={fixedHeadingId} className="m-0 pb-2 text-[12px] font-medium text-verdigris">
             {fixedRows.length === 1 ? 'Fixed just now' : `${fixedRows.length} fixed just now`}
           </h3>
-          <ul className="divide-y divide-seam">
+          <ul className="divide-y divide-seam/60 border-y border-seam/60">
             <AnimatePresence>
               {fixedRows.slice(0, 3).map((f) => (
                 <motion.li
@@ -85,15 +83,13 @@ export function FindingList(p: {
             </AnimatePresence>
           </ul>
           {fixedRows.length > 3 && (
-            <p className="m-0 px-4 pb-3 pt-2 text-[12px] text-ash">
-              {`and ${fixedRows.length - 3} more fixed`}
-            </p>
+            <p className="m-0 pt-2 text-[12px] text-ash">{`and ${fixedRows.length - 3} more fixed`}</p>
           )}
         </section>
       )}
 
       {openRows.length > 0 && (
-        <ul aria-label="Open findings" className="divide-y divide-seam rounded-lg bg-panel">
+        <ul aria-label="Open findings" className="divide-y divide-seam/60 border-y border-seam/60">
           {openRows.map((f) => (
             <FindingRow
               key={f.id}
@@ -109,18 +105,15 @@ export function FindingList(p: {
       )}
 
       {structuralTotal > 0 && (structuralRows.length > 0 || !q) && (
-        <section aria-labelledby={structuralHeadingId} className="rounded-lg bg-panel">
+        <section aria-labelledby={structuralHeadingId}>
           <button
             type="button"
             aria-expanded={structuralOpen}
             aria-controls={structuralPanelId}
             onClick={() => setStructuralOpen((o) => !o)}
-            className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-raised/40 focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-gold"
+            className="flex min-h-10 w-full items-center gap-3 text-left transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
           >
-            <span
-              id={structuralHeadingId}
-              className="flex-1 text-[10px] font-medium uppercase tracking-[0.08em] text-ash"
-            >
+            <span id={structuralHeadingId} className="flex-1 text-[12px] font-medium text-ash">
               {`Structural, not scored (${structuralTotal})`}
             </span>
             <ChevronDown
@@ -130,11 +123,11 @@ export function FindingList(p: {
             />
           </button>
           {structuralOpen && (
-            <div id={structuralPanelId} className="border-t border-seam/60 px-4 pb-3 pt-3">
+            <div id={structuralPanelId} className="pt-2">
               <p className="m-0 text-[13px] text-ash">
                 {`Structural, not scored: ${structuralTotal} ${structuralTotal === 1 ? 'route or surface' : 'routes and surfaces'} anyone who loads the app gets. Sentinel can make them less useful, not invisible.`}
               </p>
-              <ul aria-label="Structural findings" className="mt-3 divide-y divide-seam rounded-md">
+              <ul aria-label="Structural findings" className="mt-3 divide-y divide-seam/60 border-y border-seam/60">
                 {structuralRows.map((f) => (
                   <FindingRow
                     key={f.id}
@@ -156,12 +149,12 @@ export function FindingList(p: {
       {noOpen &&
         (q ? (
           structuralRows.length === 0 && (
-            <p role="status" className="m-0 rounded-lg bg-panel px-6 py-8 text-center text-[13px] text-ash">
+            <p role="status" className="m-0 py-6 text-center text-[13px] text-ash">
               {`No finding matches "${query.trim()}"`}
             </p>
           )
         ) : (
-          <div className="rounded-lg bg-panel px-6 py-10 text-center">
+          <div className="py-6 text-center">
             <p className="m-0 text-[15px] text-ivory">{coverageLine(coverage)}</p>
             {skippedLines(coverage).map((line) => (
               <p key={line} className="m-0 mt-1 text-[13px] text-ash">

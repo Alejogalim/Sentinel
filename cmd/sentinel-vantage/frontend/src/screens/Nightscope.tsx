@@ -22,7 +22,7 @@ import { SourceCard } from '../components/nightscope/SourceCard'
 import { SourceSetupDialog } from '../components/nightscope/SourceSetupDialog'
 import { AlertsCard, ScheduleCard } from '../components/nightscope/SettingsPanels'
 import { CanaryCard, LookalikeCard } from '../components/nightscope/HitCards'
-import { prefillLineupSuspect } from './Lineup'
+import { prefillLineup } from '../components/lineup/prefill'
 
 type ProblemAction = {
   label: string
@@ -379,7 +379,12 @@ export function Nightscope({
       // Keep the shell's app selector in step with the hit; Lineup consumes the
       // prefill, and the header should say the same app.
       setSelectedId(hit.appId)
-      prefillLineupSuspect({ appId: hit.appId, ...res.suspect })
+      prefillLineup({
+        appId: hit.appId,
+        caseId: res.caseId,
+        suspect: res.suspect,
+        autoRun: res.caseId !== undefined,
+      })
       onGoTo('lineup')
     } catch (e) {
       const said = e instanceof Error ? e.message.trim() : ''

@@ -5,6 +5,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ProtectEverything } from '../components/agent/ProtectEverything'
 import { Button } from '../components/ui/button'
 import { Badge } from '../components/ui/badge'
+import { SummaryStrip } from '../components/screen/SummaryStrip'
 import { Card, CardBody, CardTitle } from '../components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog'
 import { api } from '../lib/api'
@@ -158,27 +159,16 @@ export function Apps({
       )}
 
       {status === 'online' && apps.length > 0 && (
-        <div className="mb-16 mt-10 grid grid-cols-3 gap-4">
-          {tiles.map((tile) => (
-            <button
-              key={tile.label}
-              type="button"
-              aria-pressed={tile.on}
-              onClick={() => setFilter(tile.key)}
-              className={cn(
-                'border-t p-6 text-left transition-colors',
-                tile.on ? 'border-gold' : 'border-gold/50 hover:border-gold/80',
-              )}
-            >
-              <div className="text-[11px] uppercase tracking-[0.08em] text-ash-dim">
-                {tile.label}
-              </div>
-              <div className="mt-1.5 font-mono text-[26px] leading-none tabular-nums text-ivory">
-                {tile.value}
-              </div>
-            </button>
-          ))}
-        </div>
+        <SummaryStrip
+          label="Filter apps"
+          className="mb-10 mt-8 sm:mb-16 sm:mt-10"
+          items={tiles.map((tile) => ({
+            label: tile.label,
+            value: tile.value,
+            active: tile.on,
+            onSelect: () => setFilter(tile.key),
+          }))}
+        />
       )}
 
       {status === 'online' && apps.length === 0 ? (

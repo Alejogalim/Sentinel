@@ -1791,216 +1791,11 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 	})
 
 	// ---- Lineup ----
-	// A comparison captures both apps, decodes Tripwire, optionally asks the
-	// vision judge, and stores the report with its screenshots. The routes below
-	// only read what a run stored, so the screen and the export can never
-	// disagree about what was found.
-
-	// lineupReport loads and decodes one stored report, filling the id the
-	// stored body does not carry.
-	lineupReport := func(ctx context.Context, id int64) (lineup.Report, error) {
-		body, err := st.LoadLineupReport(ctx, id)
-		if err != nil {
-			return lineup.Report{}, err
-		}
-		var rep lineup.Report
-		if err := json.Unmarshal(body, &rep); err != nil {
-			return lineup.Report{}, fmt.Errorf("lineup: stored report %d: %w", id, err)
-		}
-		rep.ID = id
-		// A report stored before the run recorded its bundle still gets one named:
-		// the proof is the app's newest, which is the one that existed when the
-		// comparison was made.
-		if rep.Witness == nil {
-			rep.Witness = lineup.WitnessFor(ctx, st, rep.AppID)
-		}
-		return rep, nil
-	}
-
-	mux.HandleFunc("POST /api/lineup/run", func(w http.ResponseWriter, r *http.Request) {
-		if err := entitlementCheck(r.Context(), st, overclock.FeatureLineup); err != nil {
-			if !writeLocked(w, err) {
-				writeError(w, http.StatusInternalServerError, err)
-			}
-			return
-		}
-		var body struct {
-			AppID   int64 `json:"appId"`
-			Suspect struct {
-				URL  string `json:"url"`
-				Root string `json:"root"`
-			} `json:"suspect"`
-			// OriginalURL is the original app's live address when it is a folder
-			// app with no URL of its own.
-			OriginalURL string `json:"originalUrl"`
-			AI          bool   `json:"ai"`
-			Consent     bool   `json:"consent"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		if strings.TrimSpace(body.Suspect.URL) == "" && strings.TrimSpace(body.Suspect.Root) == "" {
-			writeError(w, http.StatusBadRequest, errors.New("suspect needs a url or a root"))
-			return
-		}
-		target, ok := appByID(w, r, body.AppID)
-		if !ok {
-			return
-		}
-
-		cans, err := tripwire.ListForDecode(r.Context(), st, target.ID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-
-		opts := lineup.Options{
-			App:         target,
-			Suspect:     lineup.Suspect{URL: body.Suspect.URL, Root: body.Suspect.Root},
-			OriginalURL: body.OriginalURL,
-			Store:       st,
-			Canaries:    tripwire.Values(cans),
-			Ledger:      tripwire.LedgerPath(),
-			Ledgers:     tripwire.LedgerPaths(),
-		}
-		if body.AI {
-			set, err := loadAISettings(r.Context())
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err)
-				return
-			}
-			p, usable := providerFromSettings(set)
-			if !usable {
-				// Asked for the judge with nothing that can judge: the caller
-				// would otherwise get a 200 carrying a stage-1-only report and
-				// believe stage 2 ran and found nothing.
-				writeError(w, http.StatusConflict, errNoProvider)
-				return
-			}
-			// Same rule as Dragnet: a local model runs in place, a cloud one
-			// needs this request's consent and the install's preview setting.
-			if !p.Local && !(body.Consent && set.ConsentPreview) {
-				writeError(w, http.StatusConflict, errNoConsent)
-				return
-			}
-			opts.Client = ai.New(p)
-			opts.Model = p.Model
-		}
-
-		ctx, cancel := context.WithTimeout(r.Context(), lineupTimeout)
-		defer cancel()
-		rep, err := lineup.Run(ctx, opts)
-		if err != nil {
-			writeLineupError(w, err)
-			return
-		}
-
-		bus.Publish(events.Event{
-			TS:      time.Now().UTC(),
-			Session: "lineup",
-			Kind:    events.KindScore,
-			Path:    body.Suspect.URL,
-			Risk:    rep.Verdict.Similarity,
-			Reason: fmt.Sprintf("lineup: %s vs %s similarity %.2f, %d tripwire hit(s), copied=%t",
-				target.Name, firstNonEmpty(body.Suspect.URL, body.Suspect.Root), rep.Verdict.Similarity, len(rep.Tripwire.Hits), rep.Verdict.Copied),
-		})
-		writeJSON(w, http.StatusOK, rep)
-	})
-
-	mux.HandleFunc("GET /api/lineup/reports", func(w http.ResponseWriter, r *http.Request) {
-		appID, err := strconv.ParseInt(r.URL.Query().Get("appId"), 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, errors.New("appId is required"))
-			return
-		}
-		rows, err := st.ListLineupReports(r.Context(), appID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		// The list carries the suspect and the numbers but not the screenshots,
-		// so the screen can show every run without loading every report body.
-		out := make([]map[string]any, 0, len(rows))
-		for _, row := range rows {
-			out = append(out, map[string]any{
-				"id":         row.ID,
-				"appId":      row.AppID,
-				"suspect":    lineup.Suspect{URL: row.SuspectURL, Root: row.SuspectRoot},
-				"created":    row.Created.UTC().Format(time.RFC3339),
-				"similarity": row.Similarity,
-				"hits":       row.Hits,
-			})
-		}
-		writeJSON(w, http.StatusOK, out)
-	})
-
-	mux.HandleFunc("GET /api/lineup/report", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, errors.New("id is required"))
-			return
-		}
-		rep, err := lineupReport(r.Context(), id)
-		if err != nil {
-			writeError(w, appErrorStatus(err), err)
-			return
-		}
-		writeJSON(w, http.StatusOK, rep)
-	})
-
-	mux.HandleFunc("GET /api/lineup/shot", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, errors.New("id is required"))
-			return
-		}
-		// The report must exist: a screenshot is served for a comparison this
-		// install made, not for any number a caller guesses.
-		if _, err := st.LoadLineupReport(r.Context(), id); err != nil {
-			writeError(w, appErrorStatus(err), err)
-			return
-		}
-		path, err := lineup.ShotPath(id, r.URL.Query().Get("name"))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			writeError(w, http.StatusNotFound, errors.New("no such screenshot"))
-			return
-		}
-		defer f.Close()
-		w.Header().Set("Content-Type", "image/png")
-		// The bytes are a screenshot this install captured, but a scanner that
-		// sniffs them as HTML must not be able to make the browser run them.
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=3600")
-		http.ServeContent(w, r, path, time.Time{}, f)
-	})
-
-	mux.HandleFunc("GET /api/lineup/export", func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, errors.New("id is required"))
-			return
-		}
-		rep, err := lineupReport(r.Context(), id)
-		if err != nil {
-			writeError(w, appErrorStatus(err), err)
-			return
-		}
-		pack, err := lineup.EvidencePack(r.Context(), rep, st)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fmt.Sprintf("lineup-evidence-%d.zip", id)))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(pack)
-	})
+	// The desk, the cases and the comparison live in lineup_cases.go, and the
+	// act half in lineup_notice.go, so this handler only wires them. Every route
+	// reads what a run stored, so the screen and the export can never disagree
+	// about what was found.
+	registerLineupRoutes(mux, st, bus, loadAISettings, appByID)
 
 	// ---- Nightscope ----
 	// The radar runs in Nucleus, not here: it sweeps on a schedule and one
@@ -2452,33 +2247,9 @@ func coreHandlerWithPerimeter(st *store.Store, bus *events.Bus, ui fs.FS, bridge
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "webhookHost": nightscope.MaskWebhookURL(set.WebhookURL)})
 	})
 
-	// openInLineup clones a GitHub hit shallowly and answers the suspect
-	// Lineup takes: a folder for a repo, a URL for anything else.
-	mux.HandleFunc("POST /api/nightscope/open-in-lineup", func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
-		var body struct {
-			HitID int64 `json:"hitId"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeError(w, http.StatusBadRequest, err)
-			return
-		}
-		hit, err := st.GetNightscopeHit(r.Context(), body.HitID)
-		if err != nil {
-			writeError(w, appErrorStatus(err), err)
-			return
-		}
-		if (hit.Source != nightscope.SourceGitHub && hit.Source != nightscope.SourceGitHubRepos) || strings.TrimSpace(hit.Repo) == "" {
-			writeJSON(w, http.StatusOK, map[string]any{"suspect": map[string]string{"url": hit.URL}})
-			return
-		}
-		root, err := cloneSuspect(r.Context(), hit.Repo)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"suspect": map[string]string{"root": root}})
-	})
+	// openInLineup turns a Nightscope hit into a Lineup case, cloning a GitHub
+	// hit shallowly so the comparison reads the repository the hit named.
+	mux.HandleFunc("POST /api/nightscope/open-in-lineup", nightscopeOpenInLineup(st))
 
 	// ---- Carbon ----
 	// Hardening only earns its place when it is measured. Every row this screen
@@ -3058,7 +2829,7 @@ const lineupTimeout = 6 * time.Minute
 // the caller's fault, a browser that could not be driven is the machine's.
 func writeLineupError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, lineup.ErrNoURL), errors.Is(err, lineup.ErrSuspectNoURL), errors.Is(err, lineup.ErrSameOrigin):
+	case errors.Is(err, lineup.ErrNoURL), errors.Is(err, lineup.ErrSameOrigin):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)

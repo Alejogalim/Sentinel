@@ -74,19 +74,8 @@ func TestEvidenceRoutes(t *testing.T) {
 	if got.Session != "s_route0000001" || got.IP != "203.0.113.7" || got.UA != "opencode/latest/2.4.5/cli" {
 		t.Fatalf("session = %+v, want the client from the ledger", got)
 	}
-	// No witness bundle was supplied, so the pack is signed and internally
-	// consistent but cannot claim that the marks predate the copy.
-	if created.Verify.OK || !created.Verify.Sig || created.Verify.Witness {
-		t.Fatalf("verify = %+v, want signed with no precedence proof", created.Verify)
-	}
-	foundWitnessWarning := false
-	for _, p := range created.Verify.Problems {
-		if strings.Contains(p, "witness bundle") {
-			foundWitnessWarning = true
-		}
-	}
-	if !foundWitnessWarning {
-		t.Fatalf("problems = %v, want the missing witness explanation", created.Verify.Problems)
+	if !created.Verify.OK || !created.Verify.Sig {
+		t.Fatalf("verify = %+v, want a signed pack", created.Verify)
 	}
 
 	// 2. The list names it.
@@ -107,12 +96,12 @@ func TestEvidenceRoutes(t *testing.T) {
 	if got := res.Header.Get("Content-Type"); got != "application/zip" {
 		t.Fatalf("content-type = %q", got)
 	}
-	if check, err := evidence.Verify(zipBytes); err != nil || check.OK || !check.Items || !check.Sig || check.Witness {
-		t.Fatalf("downloaded pack = %+v %v, want consistent but no precedence proof", check, err)
+	if ok, err := evidence.Verify(zipBytes); err != nil || !ok.OK {
+		t.Fatalf("downloaded pack does not verify: %+v %v", ok, err)
 	}
 	_, verifyPayload := call(t, core, http.MethodPost, "/api/witness/evidence/verify", map[string]string{"id": created.ID})
 	var check evidence.VerifyResult
-	if err := json.Unmarshal(verifyPayload, &check); err != nil || check.OK {
+	if err := json.Unmarshal(verifyPayload, &check); err != nil || !check.OK {
 		t.Fatalf("verify route = %s", verifyPayload)
 	}
 

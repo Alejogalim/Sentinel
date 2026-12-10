@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type PerimeterClientDetail } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
+import { prefillLineup } from '../lineup/prefill'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog'
@@ -103,6 +104,22 @@ export function ClientDrawer({
     const ok = await copyText(JSON.stringify(detail, null, 2))
     setCopied(ok)
     if (ok) window.setTimeout(() => setCopied(false), 2500)
+  }
+
+  // Lineup starts the case when the user says where the copy is; the session
+  // and its client id travel with it, so the case keeps the link.
+  function findCopy() {
+    if (!clientId) return
+    onClose()
+    prefillLineup({
+      appId,
+      origin: {
+        source: 'perimeter',
+        sourceRef: clientId,
+        title: `Session ${shortId(clientId)} — find their copy`,
+      },
+    })
+    navigateTo('copies', 'lineup')
   }
 
   const records = detail?.records ?? 0
@@ -313,12 +330,10 @@ export function ClientDrawer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => {
-                  onClose()
-                  navigateTo('copies', 'lineup')
-                }}
+                disabled={busy !== null || !clientId}
+                onClick={findCopy}
               >
-                Open in Lineup
+                Find their copy
               </Button>
             </div>
             <p className="text-[11px] leading-snug text-ash-dim">

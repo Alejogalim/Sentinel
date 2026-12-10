@@ -18,7 +18,7 @@ const buttonVariants = cva(
           'btn-fill [--btn-fill:var(--color-ember)] border border-ember/60 text-ember hover:border-ember',
       },
       size: {
-        sm: 'h-9 px-4',
+        sm: 'h-10 px-4 md:h-9',
         md: 'h-10 px-5',
         lg: 'h-11 px-6',
         icon: 'size-10',

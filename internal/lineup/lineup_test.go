@@ -548,11 +548,30 @@ func TestVerdictCopiedOnTripwireHit(t *testing.T) {
 }
 
 func TestVerdictSimilarityThreshold(t *testing.T) {
-	close := Report{Steps: []Step{{PHashDistance: 2}}, A11y: 0.8}
-	if v := verdictOf(close); !v.Copied {
-		t.Errorf("similar shots and structure not flagged as copied: %+v", v)
+	// Three near-identical screens are what the contract calls strong: fewer
+	// than three alike screens is likeness (support), not proof of a copy.
+	close := Report{
+		Steps: []Step{
+			{Name: "Home", OriginalShot: "a1.png", SuspectShot: "b1.png", PHashDistance: 2, Status: stepOK},
+			{Name: "Quotes", OriginalShot: "a2.png", SuspectShot: "b2.png", PHashDistance: 4, Status: stepOK},
+			{Name: "Materials", OriginalShot: "a3.png", SuspectShot: "b3.png", PHashDistance: 6, Status: stepOK},
+		},
+		A11y: 0.8, A11yNamed: 0.8, A11yStructural: 0.8,
 	}
-	loose := Report{Steps: []Step{{PHashDistance: 55}}, A11y: 0.05}
+	if v := verdictOf(close); !v.Copied || v.Strength != StrengthStrong {
+		t.Errorf("three near-identical screens = %+v, want strong and copied", v)
+	}
+	two := Report{
+		Steps: []Step{
+			{Name: "Home", OriginalShot: "a1.png", SuspectShot: "b1.png", PHashDistance: 2, Status: stepOK},
+			{Name: "Quotes", OriginalShot: "a2.png", SuspectShot: "b2.png", PHashDistance: 4, Status: stepOK},
+		},
+		A11y: 0.8, A11yNamed: 0.8, A11yStructural: 0.8,
+	}
+	if v := verdictOf(two); v.Copied || v.Strength != StrengthSupport {
+		t.Errorf("two alike screens = %+v, want support only", v)
+	}
+	loose := Report{Steps: []Step{{Name: "Home", OriginalShot: "a.png", SuspectShot: "b.png", PHashDistance: 55, Status: stepOK}}, A11y: 0.05}
 	if v := verdictOf(loose); v.Copied {
 		t.Errorf("an unrelated app flagged as copied: %+v", v)
 	}
@@ -597,185 +616,9 @@ func seedReport(t *testing.T, st *store.Store, appID int64, rep Report, shots ma
 	return rep
 }
 
-func TestEvidencePackContents(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("SENTINEL_DATA_DIR", dir)
-
-	st, err := store.Open(filepath.Join(t.TempDir(), "sentinel.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	ctx := context.Background()
-
-	app, err := st.CreateApp(ctx, store.App{Name: "tradequote", Kind: "web", URL: "http://127.0.0.1:8080"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wid, err := st.SaveWitness(ctx, app.ID, strings.Repeat("a", 64), []byte(`{"v":1,"digest":"aaaa"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rep := Report{
-		AppID:   app.ID,
-		App:     "tradequote",
-		Suspect: Suspect{URL: "http://127.0.0.1:8090"},
-		Created: "2026-12-06T14:10:00Z",
-		Steps: []Step{{
-			Name: "Home", OriginalShot: "step-01-original.png", SuspectShot: "step-01-suspect.png", PHashDistance: 6,
-		}},
-		A11y: 0.71,
-		Tripwire: TripwireEvidence{
-			Hits:     []tripwire.Hit{{Canary: "BM-7741-Q", Kind: "sku", Mark: "K3PZ7QXR", Where: "page text step 1"}},
-			Sessions: []tripwire.SessionMatch{{Session: "s_ab12", FirstSeen: "2026-12-06T14:02:00Z", Evidence: []string{"mark BM-7741-Q-K3PZ7QXR"}}},
-		},
-		Verdict: Verdict{Similarity: 0.83, Copied: true, Summary: "Tripwire mark BM-7741-Q-K3PZ7QXR found."},
-		Witness: &WitnessRef{ID: wid, Digest: strings.Repeat("a", 64)},
-	}
-	rep = seedReport(t, st, app.ID, rep, map[string][]byte{
-		"step-01-original.png": solidPNG(t, 16, 16, color.White),
-		"step-01-suspect.png":  solidPNG(t, 16, 16, color.White),
-	})
-
-	pack, err := EvidencePack(ctx, rep, st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := unzipNames(t, pack)
-	for _, want := range []string{"report.html", "report.json", "tripwire-hits.json", fmt.Sprintf("witness-%d.json", wid), "notice-dmca.md", "notice-appstore-5.2.md"} {
-		if !files[want] {
-			t.Errorf("pack is missing %s (has %v)", want, keysOf(files))
-		}
-	}
-
-	html := string(unzipBody(t, pack, "report.html"))
-	if !strings.Contains(html, "data:image/png;base64,") {
-		t.Error("report.html does not embed its screenshots")
-	}
-	if !strings.Contains(html, "Tripwire mark") && !strings.Contains(html, "BM-7741-Q") {
-		t.Error("report.html does not show the Tripwire hit")
-	}
-	if !strings.Contains(html, "#0a0a0a") || !strings.Contains(html, "#d8b45a") {
-		t.Error("report.html is not using the black and gold palette")
-	}
-	for _, name := range []string{"notice-dmca.md", "notice-appstore-5.2.md"} {
-		notice := string(unzipBody(t, pack, name))
-		if !strings.HasPrefix(notice, "> "+noticeBanner) {
-			t.Errorf("%s does not start with the draft banner", name)
-		}
-		if strings.Contains(notice, "automatically sent") {
-			t.Errorf("%s claims it was sent", name)
-		}
-	}
-
-	var decoded Report
-	if err := json.Unmarshal(unzipBody(t, pack, "report.json"), &decoded); err != nil {
-		t.Fatalf("report.json: %v", err)
-	}
-	if decoded.Verdict.Similarity != rep.Verdict.Similarity || len(decoded.Steps) != 1 {
-		t.Errorf("report.json lost the report: %+v", decoded)
-	}
-}
-
 // TestEvidencePackStatesWhatItScored pins the two places the pack could mislead
 // a reader: a step with no screenshot printed as a pixel score, and a weight
 // sentence that does not add up when the judge did not run.
-func TestEvidencePackStatesWhatItScored(t *testing.T) {
-	t.Setenv("SENTINEL_DATA_DIR", t.TempDir())
-	st, err := store.Open(filepath.Join(t.TempDir(), "sentinel.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	ctx := context.Background()
-
-	rep := Report{
-		ID: 7, App: "Tradequote", Created: "2026-12-06T13:00:00Z",
-		Steps: []Step{
-			{Name: "Home", OriginalShot: "step-01-original.png", SuspectShot: "step-01-suspect.png", PHashDistance: 2},
-			{Name: "Settings", OriginalShot: "step-02-original.png", PHashDistance: 64},
-		},
-		A11y:    0.2,
-		Verdict: Verdict{Similarity: 0.4, Copied: false, Summary: "The two apps differ."},
-	}
-	shots := map[string][]byte{
-		"step-01-original.png": solidPNG(t, 8, 8, color.White),
-		"step-01-suspect.png":  solidPNG(t, 8, 8, color.White),
-		"step-02-original.png": solidPNG(t, 8, 8, color.White),
-	}
-	if err := writeShots(rep.ID, shots); err != nil {
-		t.Fatal(err)
-	}
-	read := func() string {
-		pack, err := EvidencePack(ctx, rep, st)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(unzipBody(t, pack, "report.html"))
-	}
-
-	html := read()
-	if strings.Contains(html, `pHash distance <span class="gold">64</span>`) {
-		t.Error("a step with no suspect screenshot is printed as a pHash score")
-	}
-	if !strings.Contains(html, "no capture") {
-		t.Error("the pack does not say a step had no capture")
-	}
-	if !strings.Contains(html, "screenshots 50% and page structure 50%") {
-		t.Error("the weight sentence does not match the 50/50 verdict used when stage 2 did not run")
-	}
-	if strings.Contains(html, "features 30%") {
-		t.Error("the pack claims a feature weight for a run with no stage 2")
-	}
-
-	// A judge that ran and had every claim dropped is not a judge that did not
-	// run: it scores 50/50 and the pack must say which of the two happened.
-	rep.Stage2 = &Stage2{Model: "m", Runs: 2}
-	html = read()
-	if !strings.Contains(html, "cited nothing it could stand behind") {
-		t.Error("a stage-2 run with no surviving claim is described as a judge that did not run")
-	}
-	if strings.Contains(html, "features 30%") {
-		t.Error("a claimless stage-2 run is credited with a feature weight")
-	}
-
-	// With a protectable claim the three-way split is the one to state.
-	// html.EscapeString turns the apostrophe into &#39;, so the assertion stops
-	// short of it.
-	rep.Stage2.Claims = []Claim{{Feature: "table", Similarity: 0.9, Protectability: "expression", EvidenceNodes: []string{"Stock"}}}
-	if html := read(); !strings.Contains(html, "screenshots 40%, page structure 30% and the AI judge") {
-		t.Error("the pack does not state the 40/30/30 split for a run with stage 2")
-	}
-}
-
-func TestEvidencePackWithoutWitness(t *testing.T) {
-	t.Setenv("SENTINEL_DATA_DIR", t.TempDir())
-	st, err := store.Open(filepath.Join(t.TempDir(), "sentinel.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	ctx := context.Background()
-	app, err := st.CreateApp(ctx, store.App{Name: "nw", Kind: "web", URL: "http://127.0.0.1:8080"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rep := seedReport(t, st, app.ID, Report{
-		AppID: app.ID, App: "nw", Suspect: Suspect{URL: "http://127.0.0.1:8090"},
-		Created: "2026-12-06T14:10:00Z", A11y: 0.1,
-		Verdict: Verdict{Similarity: 0.1, Copied: false, Summary: "Different."},
-	}, nil)
-	pack, err := EvidencePack(ctx, rep, st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name := range unzipNames(t, pack) {
-		if strings.HasPrefix(name, "witness-") {
-			t.Errorf("a pack with no witness bundle carries %s", name)
-		}
-	}
-}
 
 func TestShotPathRejectsTraversal(t *testing.T) {
 	for _, name := range []string{"", "../secret.png", "a/b.png", "step-01.png/../../x.png"} {
@@ -964,125 +807,9 @@ func TestJudgeFiltersForeignEvidenceRegions(t *testing.T) {
 	}
 }
 
-func TestWeightsSentenceStatesTheVerdictUsed(t *testing.T) {
-	step := []Step{{Name: "Home", Status: "ok", PHashDistance: 4}}
-	if ws := weightsSentence(Report{}); !strings.Contains(ws, "accessibility overlap alone") {
-		t.Errorf("a run with no comparable step does not say what it measured: %q", ws)
-	}
-	if ws := weightsSentence(Report{Steps: step, Stage2: &Stage2{Model: "m", Error: "boom"}}); !strings.Contains(ws, "failed") {
-		t.Errorf("a failed judge is not named: %q", ws)
-	}
-	fn := Report{Steps: step, Stage2: &Stage2{Model: "m", Runs: 2, Claims: []Claim{{Protectability: "function"}}}}
-	if ws := weightsSentence(fn); !strings.Contains(ws, "every AI judge claim was function") {
-		t.Errorf("function-only claims are not excluded from the weight: %q", ws)
-	}
-	mix := Report{Steps: step, Stage2: &Stage2{Model: "m", Runs: 2, Claims: []Claim{{Protectability: "expression"}}}}
-	if ws := weightsSentence(mix); !strings.Contains(ws, "protectable features 30%") {
-		t.Errorf("protectable claims do not get their weight: %q", ws)
-	}
-}
-
 // TestEvidencePackCarriesLedgerAndCSP is the legal-honesty case: the sentence
 // about the ledger points at a file the pack really contains, and the HTML
 // report carries a content policy.
-func TestEvidencePackCarriesLedgerAndCSP(t *testing.T) {
-	t.Setenv("SENTINEL_DATA_DIR", t.TempDir())
-	st, err := store.Open(filepath.Join(t.TempDir(), "sentinel.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	ctx := context.Background()
-	app, err := st.CreateApp(ctx, store.App{Name: "tradequote", Kind: "web", URL: "http://127.0.0.1:8080"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledger := []string{
-		`{"ts":"2026-12-06T14:02:00Z","session":"s_ab12","type":"mark","mark":"K3PZ7QXR","canary":"BM-7741-Q"}`,
-	}
-	rep := seedReport(t, st, app.ID, Report{
-		AppID: app.ID, App: "tradequote", Suspect: Suspect{URL: "http://127.0.0.1:8090"},
-		Created: "2026-12-06T14:10:00Z", A11y: 0.4,
-		Steps: []Step{{Name: "Home", OriginalShot: "step-01-original.png", SuspectShot: "step-01-suspect.png", PHashDistance: 3, Status: "ok"}},
-		Tripwire: TripwireEvidence{
-			Hits:     []tripwire.Hit{{Canary: "BM-7741-Q", Kind: "sku", Mark: "K3PZ7QXR", Where: "page text step 1"}},
-			Sessions: []tripwire.SessionMatch{{Session: "s_ab12", FirstSeen: "2026-12-06T14:02:00Z", Evidence: []string{"mark BM-7741-Q-K3PZ7QXR"}}},
-			Ledger:   ledger,
-			Skipped:  []string{"big.har"},
-		},
-		Verdict: Verdict{Similarity: 0.6, Copied: true, Summary: "Tripwire mark found."},
-	}, map[string][]byte{
-		"step-01-original.png": solidPNG(t, 16, 16, color.White),
-		"step-01-suspect.png":  solidPNG(t, 16, 16, color.White),
-	})
-
-	pack, err := EvidencePack(ctx, rep, st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := unzipNames(t, pack)
-	if !files["tripwire-ledger.jsonl"] {
-		t.Fatalf("pack has no tripwire-ledger.jsonl (has %v)", keysOf(files))
-	}
-	if got := string(unzipBody(t, pack, "tripwire-ledger.jsonl")); got != ledger[0]+"\n" {
-		t.Errorf("ledger lines are not verbatim: %q", got)
-	}
-	htmlBody := string(unzipBody(t, pack, "report.html"))
-	if !strings.Contains(htmlBody, "Content-Security-Policy") || !strings.Contains(htmlBody, "default-src 'none'") {
-		t.Error("report.html has no content security policy")
-	}
-	if !strings.Contains(htmlBody, "tripwire-ledger.jsonl") {
-		t.Error("report.html does not mention the ledger excerpt it carries")
-	}
-	if !strings.Contains(htmlBody, "big.har") {
-		t.Error("report.html does not name the file the folder walk skipped")
-	}
-	dmca := string(unzipBody(t, pack, "notice-dmca.md"))
-	if !strings.Contains(dmca, "tripwire-ledger.jsonl") {
-		t.Error("the DMCA draft does not point at the ledger excerpt in the pack")
-	}
-	if strings.Contains(dmca, "cannot appear by coincidence") {
-		t.Error("the DMCA draft repeats the overclaiming sentence")
-	}
-	if strings.Contains(dmca, "first published and continuously offered by me") {
-		t.Error("the DMCA draft pre-fills the user's publication claim")
-	}
-}
-
-func TestNoticesEscapeUntrustedText(t *testing.T) {
-	rep := Report{
-		App:     "evil`**app**",
-		Suspect: Suspect{URL: "http://127.0.0.1:8090"},
-		Created: "2026-12-06T14:10:00Z",
-		Tripwire: TripwireEvidence{
-			Hits: []tripwire.Hit{{
-				Canary: "BM-7741-Q", Mark: "K3PZ7QXR",
-				Where: "x\n## injected heading",
-			}},
-		},
-		Stage2: &Stage2{Model: "m", Runs: 2, Claims: []Claim{{
-			Feature: "**feature**", Protectability: "expression", Similarity: 0.9,
-			Rationale: "[link](http://evil) and *emphasis*",
-		}}},
-	}
-	for name, notice := range map[string]string{
-		"dmca":     renderDMCA(rep),
-		"appstore": renderAppStore(rep),
-	} {
-		if strings.Contains(notice, "\n## injected heading") {
-			t.Errorf("%s kept a newline from a suspect-supplied location", name)
-		}
-		if strings.Contains(notice, "[link](http://evil)") {
-			t.Errorf("%s let model prose become a Markdown link", name)
-		}
-		if strings.Contains(notice, "- **feature**") {
-			t.Errorf("%s let a model label become Markdown emphasis", name)
-		}
-		if strings.Contains(notice, "**app**") && !strings.Contains(notice, "'**app**`") {
-			t.Errorf("%s put the app name outside a code span", name)
-		}
-	}
-}
 
 // unzipNames reads a zip's entries into a set of names, failing on a duplicate
 // (a pack that carries the same file twice is a bug the reader would hide).

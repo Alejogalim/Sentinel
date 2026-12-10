@@ -3,6 +3,8 @@ import { ChevronDown } from 'lucide-react'
 import { api, CoreError, type Decoded, type TripwireHit, type TripwireSession } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
+import { Callout } from '../screen/Callout'
+import { enter, panelClass } from '../screen/Panel'
 import { kindLabel } from './kinds'
 
 type Problem = { message: string; hint: string }
@@ -71,13 +73,13 @@ function SessionList({
 }) {
   return (
     <div>
-      <h4 className="mb-2 text-[11px] uppercase tracking-widest text-ash">{title}</h4>
+      <h4 className="mb-2 text-[12px] font-medium text-ivory">{title}</h4>
       {sessions.length === 0 ? (
         <p className="text-sm text-ash">{empty}</p>
       ) : (
-        <ul className="space-y-2">
+        <ul className="divide-y divide-seam/60 border-y border-seam/60">
           {sessions.map((s) => (
-            <li key={s.session} className="rounded-md border border-seam bg-void px-3 py-2">
+            <li key={s.session} className="py-2.5">
               <code className="font-mono text-[12px] text-gold">{s.session}</code>
               {s.evidence && s.evidence.length > 0 && (
                 <ul className="mt-1 space-y-0.5">
@@ -103,10 +105,13 @@ function SessionList({
  */
 export function DecodeSection({
   onAnnounce,
+  onDecoded,
   className,
 }: {
   /** One sentence for the screen's live region, so the result is not visual only. */
   onAnnounce: (text: string) => void
+  /** How many marks the pasted copy carried; null when nothing is decoded. Feeds the summary strip. */
+  onDecoded?: (marksFound: number | null) => void
   className?: string
 }) {
   const id = useId()
@@ -123,6 +128,7 @@ export function DecodeSection({
     try {
       const next = normaliseDecoded(await api.tripwireDecode(text))
       setDecoded(next)
+      onDecoded?.(next.hits.length)
       onAnnounce(
         `${next.hits.length} ${next.hits.length === 1 ? 'mark' : 'marks'} found, ${
           next.sessions.length
@@ -130,6 +136,7 @@ export function DecodeSection({
       )
     } catch (e) {
       setDecoded(null)
+      onDecoded?.(null)
       setProblem(readProblem(e))
       onAnnounce('Decode failed. Nothing was written.')
     } finally {
@@ -140,20 +147,21 @@ export function DecodeSection({
   return (
     <section
       aria-label="Check a suspected copy"
-      className={cn('border border-seam/60 bg-transparent px-8 py-5', className)}
+      className={cn(panelClass, enter(3).className, 'py-3 sm:py-4 lg:py-4', className)}
+      style={enter(3).style}
     >
       <button
         type="button"
         aria-expanded={open}
         aria-controls={`${id}-panel`}
         onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+        className="flex min-h-10 w-full items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
       >
         <span>
-          <span className="block text-sm font-semibold tracking-wide text-ivory">
+          <span className="block text-[15px] font-semibold text-ivory">
             Check a suspected copy
           </span>
-          <span className="mt-1 block text-xs text-ash">
+          <span className="mt-1 block text-[13px] leading-[1.55] text-ash">
             Paste what a copy hands out — a page body, a JSON response or a HAR — and Tripwire names
             the session that took it.
           </span>
@@ -166,11 +174,8 @@ export function DecodeSection({
       </button>
 
       {open && (
-        <div id={`${id}-panel`} className="mt-4">
-          <label
-            htmlFor={`${id}-text`}
-            className="text-[10px] uppercase tracking-widest text-ash"
-          >
+        <div id={`${id}-panel`} className="mt-4 border-t border-seam/60 pt-4">
+          <label htmlFor={`${id}-text`} className="text-[12px] font-medium text-ash">
             Captured response
           </label>
           <textarea
@@ -180,7 +185,7 @@ export function DecodeSection({
             spellCheck={false}
             rows={6}
             placeholder="Paste a page body, a JSON response, or a HAR file…"
-            className="scroll-thin mt-2 w-full resize-y rounded-md border border-seam bg-void px-3 py-2 font-mono text-[11px] leading-relaxed text-ivory placeholder:text-ash/60"
+            className="scroll-thin mt-2 w-full resize-y border border-seam bg-transparent px-3 py-2 font-mono text-[11px] leading-relaxed text-ivory placeholder:text-ash-dim"
           />
 
           <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -201,6 +206,7 @@ export function DecodeSection({
                 onClick={() => {
                   setText('')
                   setDecoded(null)
+                  onDecoded?.(null)
                   setProblem(null)
                 }}
               >
@@ -210,16 +216,16 @@ export function DecodeSection({
           </div>
 
           {problem && (
-            <div role="alert" className="mt-3 rounded-md border border-ember/40 bg-void px-4 py-3">
-              <p className="text-sm text-ember">{problem.message}</p>
-              <p className="mt-1 text-xs text-ash">{problem.hint}</p>
-            </div>
+            <Callout tone="ember" role="alert" className="mt-3">
+              <p>{problem.message}</p>
+              <p className="mt-1 text-[12px] text-ash">{problem.hint}</p>
+            </Callout>
           )}
 
           {decoded && (
             <div className="mt-4 space-y-4">
               <div>
-                <h4 className="mb-2 text-[11px] uppercase tracking-widest text-ash">
+                <h4 className="mb-2 text-[12px] font-medium text-ivory">
                   Marks found · {decoded.hits.length}
                 </h4>
                 {decoded.hits.length === 0 ? (
@@ -228,7 +234,7 @@ export function DecodeSection({
                   <div className="scroll-thin -mx-1 overflow-x-auto px-1">
                     <table className="w-full border-collapse text-left text-sm">
                       <thead>
-                        <tr className="text-[10px] uppercase tracking-widest text-ash">
+                        <tr className="text-[11px] font-medium text-ash">
                           <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
                             Mark
                           </th>
@@ -281,7 +287,7 @@ export function DecodeSection({
               )}
 
               {(decoded.skipped?.length ?? 0) > 0 && (
-                <div className="rounded-md border border-seam bg-void px-3 py-2">
+                <div className="border-t border-seam/60 pt-3">
                   <p className="text-sm text-ivory">Some files were too large to decode.</p>
                   <ul className="mt-1 space-y-0.5">
                     {decoded.skipped?.map((s) => (

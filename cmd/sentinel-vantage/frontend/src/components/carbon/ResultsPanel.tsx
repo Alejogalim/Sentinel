@@ -188,13 +188,9 @@ export function ResultsPanel({
   const last = series[series.length - 1]
 
   return (
-    <section aria-labelledby="carbon-results-title" className="border border-seam">
-      <h2 id="carbon-results-title" className="sr-only">
-        Result
-      </h2>
+    <div className="flex flex-col gap-7">
 
-      <div className="p-6 min-[720px]:p-8">
-        <div className="grid grid-cols-1 gap-7 [@media(min-width:1280px)_and_(min-height:800px)]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] [@media(min-width:1280px)_and_(min-height:800px)]:gap-10">
+      <div className="grid grid-cols-1 gap-7 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-10">
           <div>
             <p className="text-[13px] text-ash">Exposure, before and after</p>
             <p className="sr-only">
@@ -265,7 +261,7 @@ export function ResultsPanel({
             )}
           </div>
 
-          <div className="border-t border-seam pt-6 [@media(min-width:1280px)_and_(min-height:800px)]:border-l [@media(min-width:1280px)_and_(min-height:800px)]:border-t-0 [@media(min-width:1280px)_and_(min-height:800px)]:pl-10 [@media(min-width:1280px)_and_(min-height:800px)]:pt-0">
+          <div>
             {rows.length > 0 ? (
               <div className="space-y-5">
                 {rows.map((row) => (
@@ -278,15 +274,14 @@ export function ResultsPanel({
               </p>
             )}
           </div>
-        </div>
       </div>
 
-      <div className="border-t border-seam px-6 py-6 min-[720px]:px-8">
+      <div>
         <h3 className="text-[12px] text-ash">Checks on the hardened copy</h3>
         <Gates gates={gates} />
       </div>
 
-      <div className="border-t border-seam px-6 py-6 min-[720px]:px-8">
+      <div>
         <h3 className="text-[12px] text-ash">What this doesn’t cover</h3>
         <p className="mt-1 max-w-[76ch] text-[12px] leading-relaxed text-ash">
           Code that runs on your server, a determined person with enough time, and a leak of your
@@ -296,7 +291,7 @@ export function ResultsPanel({
       </div>
 
       {values.length > 1 && (
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-seam px-6 py-4 min-[720px]:px-8">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-[12px] text-ash">Exposure over {values.length} measurements</p>
             <p className="mt-0.5 text-[11px] text-ash">
@@ -320,6 +315,6 @@ export function ResultsPanel({
           <Sparkline values={values} width={200} height={40} className="text-gold" />
         </div>
       )}
-    </section>
+    </div>
   )
 }

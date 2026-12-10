@@ -3,20 +3,21 @@ import { api, CoreError, type MazeBundle, type MazeProblem } from '../lib/api'
 import type { AppView } from '../lib/useApps'
 import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
-import { AgentLaunch } from '../components/agent/AgentLaunch'
-import { SectionFlow, type SectionStep } from '../components/agent/SectionFlow'
 import { ApplyPanel, type PublishStep } from '../components/maze/ApplyPanel'
-import { CheckPanel, StatusHero } from '../components/maze/CheckPanel'
+import { CheckPanel } from '../components/maze/CheckPanel'
 import { PlanPanel } from '../components/maze/PlanPanel'
 import { ResultPanel } from '../components/maze/ResultPanel'
 import { VerifyPanel } from '../components/maze/VerifyPanel'
 import { ProblemNote, TechnicalDetails } from '../components/maze/ProblemNote'
-import { count, publishedLine } from '../components/maze/format'
 import { useMazeLive } from '../components/maze/useMazeLive'
 import { navigateTo } from '../components/perimeter/nav'
 import { Button } from '../components/ui/button'
+import { EmptyState } from '../components/screen/EmptyState'
+import { Screen } from '../components/screen/Panel'
 
 type Problem = { message: string; hint: string; detail?: string }
+
+type FlowStep = 'check' | 'plan' | 'apply' | 'verify' | 'result'
 
 /** A deliberate stop, not a stack: a headline, one hint, and the core's words behind it. */
 function Notice({
@@ -29,11 +30,9 @@ function Notice({
   children?: ReactNode
 }) {
   return (
-    <section className="mx-auto max-w-[560px] py-12">
-      <h2 className="text-[22px] font-medium tracking-[-0.01em] text-ivory">{title}</h2>
-      <p className="mt-3 text-[14px] leading-relaxed text-ash">{body}</p>
-      {children}
-    </section>
+    <EmptyState title={title} action={children}>
+      {body}
+    </EmptyState>
   )
 }
 
@@ -193,7 +192,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   const live = maze.live
   const blocks = problems.filter((p) => p.severity === 'block')
 
-  const current: SectionStep = (() => {
+  const current: FlowStep = (() => {
     if (!live) return 'check'
     if (!live.perimeter.connected && !live.published) return 'check'
     if (!live.published) return bundle ? 'apply' : 'plan'
@@ -205,10 +204,9 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
       (!live.repo.checked || (live.repo.leaks.length === 0 && live.repo.sentinelIgnored))
     return verified ? 'result' : 'verify'
   })()
-  const order: SectionStep[] = ['check', 'plan', 'apply', 'verify', 'result']
-  const done = order.slice(0, order.indexOf(current))
+  const order: FlowStep[] = ['check', 'plan', 'apply', 'verify', 'result']
+  const isDone = (step: FlowStep) => order.indexOf(step) < order.indexOf(current)
 
-  const showFooter = Boolean(status === 'online' && app && live && !maze.problem)
 
   let content: ReactNode
   if (status !== 'online') {
@@ -224,7 +222,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         title="Add an app first"
         body="Maze writes the notice files and traps for one app at a time, because the terms and the routes belong to that app."
       >
-        <Button variant="primary" className="mt-5" onClick={() => navigateTo('apps')}>
+        <Button variant="primary" onClick={() => navigateTo('apps')}>
           Open Apps
         </Button>
       </Notice>
@@ -237,20 +235,26 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
     )
   } else if (maze.problem?.unavailable) {
     content = (
-      <section className="mx-auto max-w-[560px] py-12">
-        <Notice title="Maze’s check is not in this core build yet" body={maze.problem.hint} />
+      <EmptyState title="Maze’s check is not in this core build yet">
+        {maze.problem.hint}
         {maze.problem.detail && <TechnicalDetails>{maze.problem.detail}</TechnicalDetails>}
-      </section>
+      </EmptyState>
     )
   } else if (maze.problem) {
     content = (
-      <section className="mx-auto max-w-[560px] py-12">
-        <Notice title="Maze could not read this app" body={maze.problem.hint} />
-        <ProblemNote message={maze.problem.message} detail={maze.problem.detail} />
-        <Button variant="secondary" className="mt-4" onClick={() => void maze.refresh()}>
-          Try again
-        </Button>
-      </section>
+      <EmptyState
+        title="Maze could not read this app"
+        action={
+          <Button variant="secondary" onClick={() => void maze.refresh()}>
+            Try again
+          </Button>
+        }
+      >
+        <p>{maze.problem.hint}</p>
+        <div className="mt-3 text-left">
+          <ProblemNote message={maze.problem.message} detail={maze.problem.detail} />
+        </div>
+      </EmptyState>
     )
   } else if (!live) {
     content = (
@@ -258,7 +262,7 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         title="Maze could not read this app"
         body="The core answered without the details this screen needs. Nothing was changed; try again."
       >
-        <Button variant="secondary" className="mt-4" onClick={() => void maze.refresh()}>
+        <Button variant="secondary" onClick={() => void maze.refresh()}>
           Try again
         </Button>
       </Notice>
@@ -266,12 +270,8 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
   } else {
     content = (
       <>
-        <StatusHero appName={app.name} live={live} />
-        <div className="mt-5">
-          <SectionFlow current={current} done={done} />
-        </div>
         {maze.refreshProblem && (
-          <p role="status" className="mt-2 text-[11px] leading-relaxed text-gold">
+          <p role="status" className="text-[12px] leading-relaxed text-gold">
             Could not check again just now; showing the last answer.
           </p>
         )}
@@ -282,30 +282,46 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
             detail={publishProblem.detail}
           />
         )}
-        <div className="mt-6 space-y-8">
-          <CheckPanel appId={app.id} appName={app.name} hasFolder={app.hasFolder} live={live} />
-          <PlanPanel
-            app={app}
-            bundle={bundle}
-            problems={problems}
-            checksRan={checksRan}
-            published={Boolean(live.published)}
-            onSaved={(message) => setAnnouncement(message)}
-          />
-          <ApplyPanel
-            appName={app.name}
-            hasFolder={app.hasFolder}
-            step={publishStep}
-            blocks={blocks}
-          />
-          <VerifyPanel
-            live={live}
-            overview={maze.overview}
-            refreshing={maze.refreshing}
-            onCheck={() => void maze.refresh()}
-          />
-          <ResultPanel appName={app.name} live={live} />
-        </div>
+        <CheckPanel
+          appId={app.id}
+          appName={app.name}
+          hasFolder={app.hasFolder}
+          live={live}
+          done={isDone('check')}
+        />
+        <PlanPanel
+          app={app}
+          bundle={bundle}
+          problems={problems}
+          checksRan={checksRan}
+          published={Boolean(live.published)}
+          onSaved={(message) => setAnnouncement(message)}
+          done={isDone('plan')}
+        />
+        <ApplyPanel
+          appId={app.id}
+          appName={app.name}
+          hasFolder={app.hasFolder}
+          published={live.published}
+          step={publishStep}
+          blocks={blocks}
+          onPublish={() => void publish()}
+          onLaunched={(result) => {
+            setAnnouncement(
+              `Your agent is working in ${result.terminal || 'a terminal'}. Sentinel checks again in a few seconds.`,
+            )
+            void maze.refresh(true)
+          }}
+          done={isDone('apply')}
+        />
+        <VerifyPanel
+          live={live}
+          overview={maze.overview}
+          refreshing={maze.refreshing}
+          onCheck={() => void maze.refresh()}
+          done={isDone('verify')}
+        />
+        <ResultPanel appName={app.name} live={live} />
       </>
     )
   }
@@ -316,68 +332,9 @@ export function Maze({ apps, status }: { apps: AppView[]; status: CoreStatus }) 
         {announcement}
       </p>
 
-      {content}
-
-      {showFooter && app && live && (
-        <>
-          <div aria-hidden className="h-16" />
-          <div
-            data-maze-footer
-            className="sticky bottom-0 z-20 -mx-6 border-t border-seam bg-void px-6 py-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <div>
-                <p className="text-sm text-ivory">
-                  {publishedLine(live.published)}
-                  {live.published && (
-                    <span className="text-ash">
-                      {' '}
-                      · {count(live.published.honest, 'file', 'files')} ·{' '}
-                      {count(live.published.traps, 'trap', 'traps')}
-                    </span>
-                  )}
-                </p>
-                {!app.hasFolder && (
-                  <p className="mt-0.5 text-[11px] text-ash">
-                    Add {app.name}’s source folder on the Apps screen to let your agent write the
-                    files into it.
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <AgentLaunch
-                  appId={app.id}
-                  items={['M-honest', 'M-trap']}
-                  label="Add to my app with my agent"
-                  disabled={!app.hasFolder || publishing}
-                  onLaunched={(result) => {
-                    setAnnouncement(
-                      `Your agent is working in ${result.terminal || 'a terminal'}. Sentinel checks again in a few seconds.`,
-                    )
-                    void maze.refresh(true)
-                  }}
-                />
-                <Button
-                  variant={app.hasFolder ? 'secondary' : 'primary'}
-                  onClick={() => void publish()}
-                  loading={publishing}
-                  disabled={publishing}
-                >
-                  Publish to Perimeter
-                </Button>
-                <Button
-                  variant="ghost"
-                  onClick={() => void maze.refresh()}
-                  loading={maze.refreshing}
-                  disabled={publishing}
-                >
-                  Check again
-                </Button>
-              </div>
-            </div>
-          </div>
-        </>
-      )}
+      <Screen>
+        {content}
+      </Screen>
     </>
   )
 }

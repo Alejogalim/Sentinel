@@ -443,11 +443,11 @@ function Shell({
 
       <div className="relative z-10 flex min-h-screen w-full flex-col px-6">
         <header className="sticky top-0 z-30 bg-void py-4">
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-6">
             <img
               src={brand === 'vantage' ? vantageLockup : lockup}
               alt={brand === 'vantage' ? 'Vantage' : 'Sentinel'}
-              className="h-8 w-auto shrink-0"
+              className="h-6 w-auto shrink-0 sm:h-8"
             />
 
             <nav
@@ -466,7 +466,7 @@ function Shell({
               ))}
             </nav>
 
-            <div className="ml-auto flex shrink-0 items-center gap-3">
+            <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
               {core.status !== 'online' && (
                 <span className="flex items-center gap-2 text-[11px] text-ash-dim">
                   <span aria-hidden className="size-1.5 rounded-full bg-ash/40" />
@@ -526,8 +526,8 @@ function Shell({
           tabIndex={-1}
           className="scroll-thin mx-auto w-full max-w-[88rem] flex-1 pb-10 outline-none"
         >
-          <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="mt-8 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4 md:flex md:justify-between md:gap-6">
+            <div className="min-w-0">
               <h1
                 ref={headingRef}
                 id="shell-title"
@@ -537,14 +537,14 @@ function Shell({
                 {definition.label}
               </h1>
               {definition.question && (
-                <p className="mt-1 text-sm text-ash">{definition.question}</p>
+                <p className="mt-1 max-w-[60ch] text-[13px] leading-[1.55] text-ash">{definition.question}</p>
               )}
             </div>
 
-            <div className="flex items-center gap-3">
-              {showApps && apps.length > 1 && (
-                <label className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-ash-dim">
-                  App
+            {showApps && apps.length > 1 && (
+              <label className="col-span-2 row-start-2 flex items-center gap-3 text-[11px] uppercase tracking-[0.08em] text-ash-dim md:ml-auto">
+                App
+                <div className="min-w-0 flex-1 md:w-56 md:flex-none">
                   <Select
                     value={selectedId}
                     onChange={(id) => setSelectedId(id)}
@@ -555,21 +555,22 @@ function Shell({
                     }))}
                     aria-label="App"
                     size="sm"
-                    className="w-80 normal-case tracking-normal"
-                    minMenuWidth={320}
+                    className="h-10 normal-case tracking-normal md:h-8"
+                    minMenuWidth={208}
                   />
-                </label>
-              )}
-              <Button
-                variant="primary"
-                size="icon"
-                aria-label="Add app"
-                title="Add app"
-                onClick={() => setAddOpen(true)}
-              >
-                <Plus />
-              </Button>
-            </div>
+                </div>
+              </label>
+            )}
+            <Button
+              variant="primary"
+              size="icon"
+              className="col-start-2 row-start-1"
+              aria-label="Add app"
+              title="Add app"
+              onClick={() => setAddOpen(true)}
+            >
+              <Plus />
+            </Button>
           </div>
 
           {tabs.length > 0 && (
@@ -583,7 +584,7 @@ function Shell({
             />
           )}
 
-          <div className="mt-5">
+          <div className={tabs.length > 0 ? 'mt-8' : 'mt-5'}>
             <AnimatePresence mode="wait">
               <motion.div
                 key={`${group}/${sub ?? ''}`}
@@ -620,7 +621,7 @@ function BrandToggle({ brand, onChange }: { brand: Brand; onChange: (b: Brand) =
           aria-selected={brand === b}
           onClick={() => onChange(b)}
           className={cn(
-            'flex items-center gap-1.5 px-2.5 py-1 text-xs capitalize',
+            'flex items-center gap-1.5 px-2 py-1 text-[11px] capitalize sm:px-2.5 sm:text-xs',
             brand === b ? 'bg-raised text-ivory' : 'text-ash hover:text-ivory',
           )}
         >

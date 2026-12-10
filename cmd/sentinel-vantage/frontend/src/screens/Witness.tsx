@@ -768,7 +768,6 @@ export function Witness({
                   app={{ id: app.id, name: app.name, root: app.root, url: app.url }}
                   status={status}
                   onToast={pushToast}
-                  proofs={bundles}
                 />
               </div>
             )}

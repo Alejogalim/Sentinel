@@ -2,21 +2,14 @@ import type { MazeStatus } from '../../lib/api'
 import { Button } from '../ui/button'
 import { navigateTo } from '../perimeter/nav'
 import { dateTime } from '../perimeter/format'
+import { Step } from '../screen/Step'
 
-function Number({
-  value,
-  label,
-  note,
-}: {
-  value: number
-  label: string
-  note: string
-}) {
+function Figure({ value, label, note }: { value: number; label: string; note: string }) {
   return (
-    <div className="border border-seam px-4 py-4">
-      <p className="font-display text-[30px] leading-none text-ivory tabular-nums">{value}</p>
-      <p className="mt-2 text-[12px] font-medium text-ivory">{label}</p>
-      <p className="mt-1 text-[11px] leading-relaxed text-ash">{note}</p>
+    <div className="py-4 sm:px-6 sm:py-0 sm:first:pl-0 sm:last:pr-0">
+      <p className="font-mono text-[26px] leading-none tabular-nums text-ivory">{value}</p>
+      <p className="mt-2 text-[13px] font-medium text-ivory">{label}</p>
+      <p className="mt-1 text-[12px] leading-relaxed text-ash">{note}</p>
     </div>
   )
 }
@@ -33,45 +26,42 @@ export function ResultPanel({
   const empty = results.honestReads === 0 && results.trapsServed === 0 && results.flaggedSessions === 0
 
   return (
-    <section aria-labelledby="maze-result-title">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 id="maze-result-title" className="text-[17px] font-medium tracking-[-0.01em] text-ivory">
-          Result
-        </h2>
-        <button
-          type="button"
-          onClick={() => navigateTo('live', 'perimeter')}
-          className="text-[12px] text-gold underline decoration-gold/50 underline-offset-2 hover:decoration-gold"
-        >
-          Open Perimeter
-        </button>
-      </div>
-
+    <Step
+      id="maze-step"
+      step={5}
+      title="Result"
+      description="What Perimeter counted for this app since the first publish, from its own records."
+      action={
+        <Button variant="secondary" size="sm" onClick={() => navigateTo('live', 'perimeter')}>
+          See sessions in Perimeter
+        </Button>
+      }
+    >
       {!published ? (
-        <p className="mt-3 border border-seam px-4 py-3 text-[12px] leading-relaxed text-ash">
+        <p className="text-[13px] leading-relaxed text-ash">
           Results appear after the first publish. Nothing has been served for {appName} yet, so there
           are no numbers to show.
         </p>
       ) : (
         <>
-          <div className="mt-3 grid gap-3 min-[720px]:grid-cols-3">
-            <Number
+          <div className="grid divide-y divide-seam/60 border-t border-seam/60 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:py-5">
+            <Figure
               value={results.honestReads}
               label="Read the notice files"
               note="Sessions that read what every agent is told."
             />
-            <Number
+            <Figure
               value={results.trapsServed}
               label="Offered a trap"
               note="Only sessions Perimeter flagged are offered one."
             />
-            <Number
+            <Figure
               value={results.flaggedSessions}
               label="Flagged sessions"
               note="By what they did, or by an address that misbehaved before."
             />
           </div>
-          <p className="mt-3 text-[11px] leading-relaxed text-ash">
+          <p className="border-t border-seam/60 pt-4 text-[12px] leading-relaxed text-ash">
             Counted by Perimeter since {results.since ? dateTime(results.since) : 'the first publish'}.
             Real requests, not estimates.
           </p>
@@ -89,12 +79,6 @@ export function ResultPanel({
           ) : null}
         </>
       )}
-
-      <div className="mt-4">
-        <Button variant="secondary" size="sm" onClick={() => navigateTo('live', 'perimeter')}>
-          See sessions in Perimeter
-        </Button>
-      </div>
-    </section>
+    </Step>
   )
 }

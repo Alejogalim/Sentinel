@@ -224,7 +224,7 @@ function LaunchButton({
         <Button
           variant={variant}
           size={size}
-          className={cn('whitespace-nowrap', wide && 'min-w-[15rem]')}
+          className={cn('h-auto min-h-10 whitespace-normal py-1.5 sm:whitespace-nowrap', wide && 'min-w-[15rem]')}
           disabled
           title="Restart Sentinel to find the agents on this machine"
         >
@@ -288,12 +288,15 @@ function LaunchButton({
         align === 'center' ? 'items-center' : align === 'start' ? 'items-start' : 'items-end',
       )}
     >
-      <div ref={wrap} className="relative inline-flex">
+      <div ref={wrap} className="relative inline-flex max-w-full">
         <Button
           type="button"
           variant={variant}
           size={size}
-          className={cn('whitespace-nowrap', wide && 'min-w-[calc(15rem-2.25rem)]')}
+          className={cn(
+            'h-auto min-h-10 min-w-0 flex-1 whitespace-normal py-1.5 sm:whitespace-nowrap',
+            wide && 'min-w-[calc(15rem-2.25rem)]',
+          )}
           title={choice ? undefined : 'Choose the agent and model'}
           disabled={disabled || noTerminal || !canHandOff || busy}
           loading={busy}
@@ -301,7 +304,7 @@ function LaunchButton({
         >
           {label}
           {chosenText && (
-            <span className="whitespace-nowrap font-mono text-[11px] font-normal opacity-70">
+            <span className="font-mono text-[11px] font-normal opacity-70 sm:whitespace-nowrap">
               {chosenText}
             </span>
           )}

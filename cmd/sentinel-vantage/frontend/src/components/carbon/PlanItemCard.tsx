@@ -1,4 +1,4 @@
-import { ChevronDown, ShieldCheck } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { useId } from 'react'
 import type { CarbonItem } from '../../lib/api'
 import { cn } from '../../lib/utils'
@@ -32,7 +32,7 @@ export function PlanItemCard({
   const detail = statusDetail || item.detail
 
   return (
-    <article className="border-b border-seam/70 px-4 py-7 last:border-b-0 min-[720px]:px-5">
+    <article className="border-b border-seam/60 py-6 last:border-b-0">
       <div className="flex gap-4">
         <div className="flex w-5 shrink-0 flex-col items-center pt-0.5">
           <span aria-hidden className="font-mono text-[11px] leading-5 tabular-nums text-gold/70">
@@ -88,8 +88,7 @@ export function PlanItemCard({
           <p className="mt-3 max-w-[70ch] text-[13px] leading-relaxed text-ash">{item.why}</p>
 
           <div className="mt-4 space-y-1.5 text-[12px] leading-relaxed">
-            <p id={`${inputId}-stops`} className="flex items-start gap-2 text-ivory">
-              <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-gold/80" strokeWidth={1.5} aria-hidden />
+            <p id={`${inputId}-stops`} className="text-ivory">
               <span className="max-w-[84ch]">
                 <span className="text-ash">Stops: </span>
                 {item.protects}

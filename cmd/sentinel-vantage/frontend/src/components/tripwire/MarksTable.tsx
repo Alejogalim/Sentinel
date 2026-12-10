@@ -65,36 +65,37 @@ export function MarksTable({
   )
 
   return (
-    <div className="scroll-thin -mx-1 overflow-x-auto px-1">
-      <table className="w-full border-collapse text-left text-sm">
+    <div className="scroll-thin overflow-x-auto">
+      {/* Explicit roles keep the table a table for assistive tech when a phone lays its rows out as blocks. */}
+      <table role="table" className="w-full border-collapse text-left text-sm max-md:block">
         <caption className="sr-only">
           Marks for {appName}, grouped by kind, with what the last check found
         </caption>
-        <thead>
-          <tr className="text-[10px] uppercase tracking-widest text-ash">
-            <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
+        <thead role="rowgroup" className="max-md:sr-only">
+          <tr role="row" className="text-[11px] text-ash">
+            <th role="columnheader" scope="col" className="border-b border-seam px-2 py-2 font-medium">
               Mark
             </th>
-            <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
+            <th role="columnheader" scope="col" className="border-b border-seam px-2 py-2 font-medium">
               Where it goes
             </th>
-            <th scope="col" className="border-b border-seam px-2 py-2 font-semibold">
+            <th role="columnheader" scope="col" className="border-b border-seam px-2 py-2 font-medium">
               Status
             </th>
           </tr>
         </thead>
         {ordered.map(([kind, list]) => (
-          <tbody key={kind} data-kind={kind}>
-            <tr>
+          <tbody key={kind} role="rowgroup" data-kind={kind} className="max-md:block">
+            <tr role="row" className="max-md:block">
               <th
+                role="columnheader"
+                aria-colspan={3}
                 scope="colgroup"
                 colSpan={3}
-                className="border-b border-seam/60 bg-raised/40 px-2 py-1.5 text-left text-[11px] font-medium text-ivory"
+                className="border-b border-seam/60 px-2 pb-2 pt-5 text-left text-[13px] font-medium text-ivory max-md:block max-md:px-0"
               >
                 {kindLabel(kind)}
-                <span className="ml-2 font-mono text-[10px] text-ash">
-                  {list.length}
-                </span>
+                <span className="ml-2 font-mono text-[11px] text-ash">{list.length}</span>
               </th>
             </tr>
             {list.map((c) => {
@@ -102,20 +103,30 @@ export function MarksTable({
               const chip = statusChip(hit?.status ?? c.status)
               const name = kind === 'record' ? recordName(c.body, c.value) : ''
               return (
-                <tr key={`${kind}-${c.value}`} className="align-top">
-                  <th scope="row" className="border-b border-seam/60 px-2 py-2 text-left font-normal">
+                <tr
+                  key={`${kind}-${c.value}`}
+                  role="row"
+                  className="align-top max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:border-b max-md:border-seam/60 max-md:py-3"
+                >
+                  <th
+                    role="rowheader"
+                    scope="row"
+                    className="border-b border-seam/60 px-2 py-2 text-left font-normal max-md:border-0 max-md:p-0"
+                  >
                     <code className="font-mono text-[12px] break-all text-gold">{c.value}</code>
-                    {name && (
-                      <span className="mt-0.5 block text-[11px] text-ash">{name}</span>
-                    )}
+                    {name && <span className="mt-0.5 block text-[11px] text-ash">{name}</span>}
                   </th>
-                  <td className="border-b border-seam/60 px-2 py-2 text-[12px] text-ivory/90">
+                  <td
+                    role="cell"
+                    className="border-b border-seam/60 px-2 py-2 text-[12px] text-ivory/90 max-md:col-span-2 max-md:row-start-2 max-md:mt-2 max-md:border-0 max-md:p-0"
+                  >
                     {c.placement ? c.placement : <span className="text-ash">{c.where || '—'}</span>}
-                    {hit?.where && (
-                      <span className="mt-0.5 block font-mono text-[11px] text-ash">{hit.where}</span>
-                    )}
+                    {hit?.where && <span className="mt-0.5 block break-all font-mono text-[11px] text-ash">{hit.where}</span>}
                   </td>
-                  <td className="border-b border-seam/60 px-2 py-2">
+                  <td
+                    role="cell"
+                    className="border-b border-seam/60 px-2 py-2 max-md:col-start-2 max-md:row-start-1 max-md:border-0 max-md:p-0"
+                  >
                     <Badge tone={chip.tone}>{chip.label}</Badge>
                   </td>
                 </tr>

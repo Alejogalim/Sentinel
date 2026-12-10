@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type PendingRotation } from '../../lib/api'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
+import { Callout } from '../screen/Callout'
 
 /** A core built before the rotation routes answers 404 (or 501 while unfinished). */
 function isMissingRoute(e: unknown): boolean {
@@ -101,40 +102,42 @@ export function RotationPanel({
   if (!enabled || missing || (pending.length === 0 && loadError === null)) return null
 
   return (
-    <section aria-labelledby="rotation-heading" className="rounded-[10px] border border-seam bg-basalt px-5 py-4">
-      <h2
-        id="rotation-heading"
-        ref={headingRef}
-        tabIndex={-1}
-        className="text-[14px] font-semibold tracking-wide text-ivory outline-none"
-      >
-        Keys to rotate
-        {pending.length > 0 && <span className="ml-2 font-normal tabular-nums text-ash">({pending.length})</span>}
-      </h2>
-      <p className="mt-1 text-[13px] leading-[1.55] text-ash">
-        Removing a key from the code does not stop it working. Revoke it in the provider, then mark it rotated.
-      </p>
+    <section aria-labelledby="rotation-heading" className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <h3
+          id="rotation-heading"
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-[15px] font-medium text-ivory focus:outline-none"
+        >
+          Keys to rotate
+          {pending.length > 0 && <span className="ml-2 font-normal tabular-nums text-ash">({pending.length})</span>}
+        </h3>
+        <p className="text-[13px] leading-relaxed text-ash">
+          Removing a key from the code does not stop it working. Revoke it in the provider, then mark it rotated.
+        </p>
+      </div>
 
       {loadError !== null && (
-        <p role="alert" className="mt-3 text-[13px] text-ember">
+        <Callout tone="ember" role="alert">
           {loadError}
-        </p>
+        </Callout>
       )}
 
       {markError !== null && (
-        <p role="alert" className="mt-3 text-[13px] text-ember">
+        <Callout tone="ember" role="alert">
           {markError}
-        </p>
+        </Callout>
       )}
 
       {pending.length > 0 && (
-        <ul className="mt-4 divide-y divide-seam/60">
+        <ul className="divide-y divide-seam/60 border-t border-seam/60">
           {pending.map((p) => {
             const inCode = p.fixedAt === ''
             const asking = confirming === p.fingerprint
             const busy = marking === p.fingerprint
             return (
-              <li key={p.fingerprint} className="flex flex-col gap-2 py-4 first:pt-0 last:pb-0">
+              <li key={p.fingerprint} className="flex flex-col gap-2 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-[13px] text-ivory">
                     <span>{p.rule}</span>
@@ -208,10 +211,7 @@ export function RotationPanel({
                 </div>
 
                 {p.file !== '' && <p className="break-all font-mono text-[11px] text-ash">{p.file}</p>}
-                <p
-                  title={p.evidence}
-                  className="max-h-20 overflow-hidden break-all rounded bg-void px-3 py-2 font-mono text-[11px] text-ivory/90"
-                >
+                <p title={p.evidence} className="line-clamp-2 break-all font-mono text-[11px] text-ivory/90">
                   {p.evidence}
                 </p>
               </li>

@@ -36,6 +36,11 @@
     height: 100%;
   }
 
+  /* Native controls (checkboxes, scrollbars, the caret) draw dark instead of white. */
+  html {
+    color-scheme: dark;
+  }
+
   body {
     margin: 0;
     background: var(--color-void);
@@ -210,4 +215,50 @@
   --color-gold: #e0563b;
   --color-gold-bright: #ff8f74;
   --color-gold-deep: #7f2417;
+}
+
+/* A panel arrives in 200 ms: opacity and 4 px of rise, staggered by --i (0 to 3).
+   Under prefers-reduced-motion it simply is there. */
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.panel-in {
+  animation: panel-in 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  animation-delay: calc(var(--i, 0) * 50ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel-in {
+    animation: none !important;
+  }
+}
+
+/* Scroll containers (tables, tab rows, code blocks) wear the palette, not the browser's. */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-seam) transparent;
+}
+
+.scroll-thin::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+
+.scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--color-seam);
+}
+
+.scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* The tab row scrolls sideways on narrow screens without showing a bar. */
+.scroll-x-quiet {
+  scrollbar-width: none;
+}
+
+.scroll-x-quiet::-webkit-scrollbar {
+  display: none;
 }

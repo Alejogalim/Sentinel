@@ -1,16 +1,91 @@
 import { useMemo, useState } from 'react'
 import type { PerimeterClient } from '../../lib/api'
 import { cn } from '../../lib/utils'
-import { STATE_DOT, STATE_LABEL, needsAttention } from './clientState'
+import { Badge } from '../ui/badge'
+import { Callout } from '../screen/Callout'
+import { inputClass } from '../screen/fields'
+import { GroupedTable, RowPrimary, type GroupedRow, type RowGroup } from '../screen/GroupedTable'
+import { Segmented } from '../screen/Segmented'
+import { STATE_LABEL, STATE_TONE, needsAttention } from './clientState'
 import { ago, budgetPct, num, shortId } from './format'
 
 export type PerimeterWindow = '15m' | '1h' | '24h' | '7d'
 export const PERIMETER_WINDOWS: PerimeterWindow[] = ['15m', '1h', '24h', '7d']
 
+/** One client as a table row: the name opens its drawer; the state chip says where it stands. */
+function clientRow(client: PerimeterClient, selected: boolean, onOpen: () => void): GroupedRow {
+  const why = client.why?.[0] ?? ''
+  const records = client.records ?? 0
+  const budget = client.budget ?? 0
+  const counts = [
+    client.marksServed > 0 ? `${num(client.marksServed)} ${client.marksServed === 1 ? 'mark' : 'marks'}` : '',
+    client.attacks > 0 ? `${num(client.attacks)} ${client.attacks === 1 ? 'attack' : 'attacks'}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return {
+    key: client.id,
+    primary: (
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-haspopup="dialog"
+        aria-current={selected ? 'true' : undefined}
+        className="block min-h-10 w-full text-left"
+      >
+        <RowPrimary value={client.uaLabel || client.ua || 'Unknown client'} sub={shortId(client.id)} mono={false} />
+      </button>
+    ),
+    detail: (
+      <>
+        <span className="flex items-center gap-2">
+          <span aria-hidden className="block h-1 w-24 overflow-hidden bg-seam/70">
+            <span
+              className={cn('block h-full', client.state === 'stopped' ? 'bg-ember' : 'bg-gold')}
+              style={{ width: `${budgetPct(records, budget)}%` }}
+            />
+          </span>
+          <span className="font-mono text-[11px] tabular-nums text-ash">
+            {num(records)} / {budget > 0 ? num(budget) : '—'} records
+          </span>
+        </span>
+        {client.lastPath && (
+          <span className="mt-1 block truncate font-mono text-[11px] text-ash-dim">{client.lastPath}</span>
+        )}
+        {(why || counts) && (
+          <span className="mt-0.5 block text-[11px] text-ash">{[why, counts].filter(Boolean).join(' · ')}</span>
+        )}
+      </>
+    ),
+    status: (
+      <>
+        <Badge tone={STATE_TONE[client.state]}>{STATE_LABEL[client.state]}</Badge>
+        <span className="text-[11px] text-ash-dim">{ago(client.lastSeen)}</span>
+      </>
+    ),
+  }
+}
+
+/** Clients grouped by their state, in the order the core returned them. */
+function groupClients(list: PerimeterClient[], selectedId: string | null, onOpen: (id: string) => void): RowGroup[] {
+  const groups = new Map<string, RowGroup>()
+  for (const c of list) {
+    let group = groups.get(c.state)
+    if (!group) {
+      group = { key: c.state, label: STATE_LABEL[c.state], rows: [] }
+      groups.set(c.state, group)
+    }
+    group.rows.push(clientRow(c, selectedId === c.id, () => onOpen(c.id)))
+  }
+  return [...groups.values()]
+}
+
+const COLUMNS: [string, string, string] = ['Client', 'Records and last path', 'Status']
+
 /**
  * Who the gateway is serving, as a windowed census. Default is the last fifteen
  * minutes and "Needs attention"; visitors (nothing flagged, nothing stopped) fold
- * into one row so the clients that matter are the ones with detail on screen.
+ * into one toggle so the clients that matter are the ones on screen.
  */
 export function ClientsPanel({
   clients,
@@ -55,103 +130,54 @@ export function ClientsPanel({
   const visitorOpen = showVisitors || q !== ''
 
   return (
-    <section aria-labelledby="clients-title" className="border border-seam/60">
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-        <h2 id="clients-title" className="text-[13px] font-semibold text-ivory">
-          Clients
-        </h2>
-        <span className="text-[11px] text-ash-dim">
-          {loading && clients.length === 0
-            ? 'reading…'
-            : `${num(clients.length)} in the last ${window}`}
-        </span>
-
-        <div role="group" aria-label="Window" className="ml-auto flex flex-wrap gap-1">
-          {PERIMETER_WINDOWS.map((w) => {
-            const active = window === w
-            return (
-              <button
-                key={w}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onWindowChange(w)}
-                className={cn(
-                  'rounded border px-2.5 py-1 text-[11px] transition-colors',
-                  active
-                    ? 'border-gold/60 bg-raised text-ivory'
-                    : 'border-seam text-ash hover:border-gold/40 hover:text-ivory',
-                )}
-              >
-                {w}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
-        <div role="group" aria-label="Client filter" className="flex gap-1">
-          {(
-            [
-              ['attention', 'Needs attention'],
-              ['all', 'All'],
-            ] as const
-          ).map(([id, label]) => {
-            const active = filter === id
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setFilter(id)}
-                className={cn(
-                  'rounded border px-2.5 py-1 text-[11px] transition-colors',
-                  active
-                    ? 'border-gold/60 bg-raised text-ivory'
-                    : 'border-seam text-ash hover:border-gold/40 hover:text-ivory',
-                )}
-              >
-                {label}
-              </button>
-            )
-          })}
-        </div>
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Segmented label="Window" value={window} options={PERIMETER_WINDOWS} onChange={onWindowChange} />
+        <Segmented
+          label="Client filter"
+          value={filter}
+          options={[
+            { value: 'attention', label: 'Needs attention' },
+            { value: 'all', label: 'All' },
+          ]}
+          onChange={setFilter}
+        />
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search by user agent or id"
           aria-label="Search clients"
-          className="h-8 w-56 max-w-full rounded border border-ash/40 bg-void px-2.5 text-[12px] text-ivory placeholder:text-ash"
+          className={cn(inputClass, 'min-w-0 flex-1 sm:w-64 sm:flex-none md:h-8')}
         />
       </div>
 
       {error && (
-        <p role="alert" className="border-t border-seam/60 px-4 py-3 text-[12px] text-ember">
+        <Callout tone="ember" role="alert" className="mb-3">
           {error}{' '}
           <button
             type="button"
             onClick={onRetry}
-            className="min-h-6 text-gold underline decoration-gold/50 underline-offset-2 hover:decoration-gold"
+            className="min-h-10 text-gold underline decoration-gold/50 underline-offset-2 hover:decoration-gold md:min-h-6"
           >
             Try again
           </button>
-        </p>
+        </Callout>
       )}
 
       {loading && clients.length === 0 && !error && (
-        <p role="status" className="border-t border-seam/60 px-4 py-3 text-[12px] text-ash">
+        <p role="status" className="text-[12px] text-ash">
           Reading clients…
         </p>
       )}
 
       {!loading && !error && clients.length === 0 && (
-        <p className="border-t border-seam/60 px-4 py-4 text-[12px] leading-[1.55] text-ash">
+        <p className="text-[13px] leading-[1.55] text-ash">
           No traffic in the last {window}. Visitors appear here as soon as they reach your app.
         </p>
       )}
 
       {clients.length > 0 && shown.length === 0 && visitors.length === 0 && !error && (
-        <p className="border-t border-seam/60 px-4 py-4 text-[12px] text-ash">
+        <p className="text-[13px] text-ash">
           {q
             ? 'No client matches that search.'
             : 'Nothing needs attention in this window. Switch to All to see every client.'}
@@ -159,25 +185,20 @@ export function ClientsPanel({
       )}
 
       {shown.length > 0 && (
-        <ul aria-label="Clients" className="border-t border-seam/60">
-          {shown.map((c) => (
-            <ClientRow
-              key={c.id}
-              client={c}
-              selected={selectedId === c.id}
-              onOpen={() => onOpen(c.id)}
-            />
-          ))}
-        </ul>
+        <GroupedTable
+          caption="Clients"
+          columns={COLUMNS}
+          groups={groupClients(shown, selectedId, onOpen)}
+        />
       )}
 
       {visitors.length > 0 && (
-        <div className="border-t border-seam/60">
+        <div className="mt-2">
           <button
             type="button"
             aria-expanded={visitorOpen}
             onClick={() => setShowVisitors((v) => !v)}
-            className="flex w-full items-center gap-2 px-4 py-2 text-left text-[12px] text-ash transition-colors hover:bg-raised/40 hover:text-ivory"
+            className="flex min-h-10 w-full items-center gap-2 text-left text-[12px] text-ash transition-colors hover:text-ivory"
           >
             <span aria-hidden className="size-1.5 rounded-full bg-ash/40" />
             <span>
@@ -188,96 +209,14 @@ export function ClientsPanel({
             </span>
           </button>
           {visitorOpen && (
-            <ul aria-label="Visitors" className="border-t border-seam/40">
-              {visitors.map((c) => (
-                <ClientRow
-                  key={c.id}
-                  client={c}
-                  selected={selectedId === c.id}
-                  onOpen={() => onOpen(c.id)}
-                />
-              ))}
-            </ul>
+            <GroupedTable
+              caption="Visitors"
+              columns={COLUMNS}
+              groups={groupClients(visitors, selectedId, onOpen)}
+            />
           )}
         </div>
       )}
-    </section>
-  )
-}
-
-function ClientRow({
-  client,
-  selected,
-  onOpen,
-}: {
-  client: PerimeterClient
-  selected: boolean
-  onOpen: () => void
-}) {
-  const why = client.why?.[0] ?? ''
-  const records = client.records ?? 0
-  const budget = client.budget ?? 0
-  const stopped = client.state === 'stopped'
-
-  return (
-    <li>
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-haspopup="dialog"
-        aria-current={selected ? 'true' : undefined}
-        className={cn(
-          'w-full px-4 py-2.5 text-left transition-colors',
-          selected ? 'bg-raised/70' : 'hover:bg-raised/40',
-        )}
-      >
-        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span aria-hidden className={cn('size-2 shrink-0 rounded-full', STATE_DOT[client.state])} />
-          <span className="min-w-0 max-w-[16rem] truncate text-[13px] text-ivory">
-            {client.uaLabel || client.ua || 'Unknown client'}
-          </span>
-          <span className="font-mono text-[11px] text-ash-dim">{shortId(client.id)}</span>
-          <span
-            className={cn(
-              'text-[10px] uppercase tracking-wide',
-              stopped ? 'text-ember' : client.state === 'allowed' ? 'text-verdigris' : 'text-ash',
-            )}
-          >
-            {STATE_LABEL[client.state]}
-          </span>
-          {client.marksServed > 0 && (
-            <span className="text-[10px] uppercase tracking-wide text-amber">
-              {num(client.marksServed)} {client.marksServed === 1 ? 'mark' : 'marks'}
-            </span>
-          )}
-          {client.attacks > 0 && (
-            <span className="text-[10px] uppercase tracking-wide text-ember">
-              {num(client.attacks)} {client.attacks === 1 ? 'attack' : 'attacks'}
-            </span>
-          )}
-          <span className="ml-auto shrink-0 text-[11px] text-ash-dim">{ago(client.lastSeen)}</span>
-        </span>
-
-        <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="flex shrink-0 items-center gap-2">
-            <span aria-hidden className="block h-1 w-24 overflow-hidden bg-seam/70">
-              <span
-                className={cn('block h-full', stopped ? 'bg-ember' : 'bg-gold')}
-                style={{ width: `${budgetPct(records, budget)}%` }}
-              />
-            </span>
-            <span className="font-mono text-[11px] tabular-nums text-ash">
-              {num(records)} / {budget > 0 ? num(budget) : '—'} records
-            </span>
-          </span>
-          {client.lastPath && (
-            <span className="min-w-0 max-w-[24rem] truncate font-mono text-[11px] text-ash-dim">
-              {client.lastPath}
-            </span>
-          )}
-          {why && <span className="min-w-0 flex-1 truncate text-[11px] text-ash">{why}</span>}
-        </span>
-      </button>
-    </li>
+    </>
   )
 }

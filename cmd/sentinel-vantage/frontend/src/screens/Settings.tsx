@@ -4,6 +4,7 @@ import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
 import { Select } from '../components/ui/select'
+import { NoticeProfileSection } from '../components/lineup/NoticeProfile'
 import { api, type AIProviderKind, type AISettingsUpdate, type PerimeterAlerts, type PerimeterAlertType, type Settings as SettingsBody } from '../lib/api'
 import { copyText } from '../lib/clipboard'
 import type { CoreStatus } from '../lib/useCore'
@@ -159,6 +160,10 @@ export function Settings({
 
         <div className="lg:col-span-2">
           <PerimeterAlertsSection core={status} />
+        </div>
+
+        <div className="lg:col-span-2">
+          <NoticeProfileSection core={status} />
         </div>
 
         {onRestartSetup && (

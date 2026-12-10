@@ -95,6 +95,8 @@ func routeError(status int, msg string) *mcp.ToolError {
 		return &mcp.ToolError{Code: "invalid_input", Message: msg}
 	case http.StatusConflict:
 		return &mcp.ToolError{Code: "conflict", Message: msg}
+	case http.StatusPaymentRequired:
+		return &mcp.ToolError{Code: "locked", Message: msg}
 	case http.StatusBadGateway:
 		return &mcp.ToolError{Code: "unreachable", Message: msg}
 	default:

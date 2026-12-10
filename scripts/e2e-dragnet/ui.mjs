@@ -1,7 +1,8 @@
 // UI pass: drives the real sentinel-vantage core (served SPA) with headless Chromium.
 // Covers Apps (add, scan, tiles, review, remove) and Dragnet (scan, filter, rows,
 // dismiss/restore, fix-all, agent hand-off, per-finding agent dialog, URL-only apps).
-import { mkdirSync, existsSync, readFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { ctx, api, check, eq, section, done } from './lib.mjs'
 
@@ -62,7 +63,8 @@ const seeText = (re, ms = 15000) =>
 const shot = (name) => page.screenshot({ path: `${ART}/ui-${name}.png` }).catch(() => {})
 const blurActive = () => page.evaluate(() => document.activeElement && document.activeElement.blur())
 const heroExposure = async () => {
-  const big = await page.getByRole('region', { name: 'Exposure' }).getByText(/^\d{1,3}$/).first().innerText({ timeout: 3000 }).catch(() => '')
+  // The step marker ("1") is aria-hidden decoration; the exposure is the visible number.
+  const big = await page.getByRole('region', { name: 'Exposure' }).locator('span:not([aria-hidden="true"])').filter({ hasText: /^\d{1,3}$/ }).first().innerText({ timeout: 3000 }).catch(() => '')
   return big ? Number(big) : null
 }
 const reportOf = async (name) => {
@@ -951,7 +953,7 @@ await step('13. Perimeter: product sentence, no-server state, Fortify link', asy
 })
 
 // ---------------------------------------------------------------- 14. Maze: check, plan, apply
-await step('14. Maze: no gateway, plan with terms, publish in the footer', async () => {
+await step('14. Maze: no gateway, plan with terms, publish in the Apply step', async () => {
   await goScreen('Maze')
   check(
     'Maze says Perimeter must be put in front instead of inventing a served bundle',
@@ -996,8 +998,90 @@ await step('15. Settings alerts and the fourth protection card', async () => {
   check('the card states this app has no server', await seeText(/no server|This app has no server URL/))
 })
 
-// ---------------------------------------------------------------- 16. Final: errors and requests
-section('16. Final: page errors, console errors, failed or error requests')
+
+// ---------------------------------------------------------------- 16. Lineup: compare a copy, proof, the notice draft
+await step('16. Lineup: form, decode-only case, proof, draft notice', async () => {
+  // One app for the whole shell: pick Tradequote, then open Lineup.
+  await pickApp('Tradequote')
+  await goScreen('Lineup')
+  check(
+    'the product sentence says what Lineup does',
+    await seeText(/Found a copy\? Lineup gathers the proof/)
+  )
+  const suspectField = page.getByLabel('Where is their copy?')
+  check('the form names the suspect field', await visible(suspectField))
+  check(
+    'the marks line says what will be searched',
+    await seeText(/Looking for \d+ marks?|No marks to search yet/)
+  )
+  check(
+    'the AI judge is offered with its disclosure',
+    await seeText(/Also ask the AI judge/)
+  )
+  check('the desk lists cases separately from the form', await seeText(/Cases/))
+
+  // A decode-only comparison: a copy of the fixture with one of the app's own
+  // record marks planted in it. The core decides the strength; the screen only
+  // shows it.
+  const suspect = join(ART, 'lineup-suspect')
+  cpSync(ctx.fixtures.tradequote, suspect, { recursive: true })
+  const gen = await api('POST', '/api/tripwire/generate', { appId: ids.Tradequote })
+  const cans = gen.json?.canaries ?? []
+  const strong =
+    cans.find((c) => c.kind === 'record') ??
+    cans.find((c) => c.kind === 'data-row-id') ??
+    cans.find((c) => typeof c.value === 'string' && c.value.length >= 8)
+  check('the app has a mark to plant', !!strong, gen.text.slice(0, 120))
+  if (strong) {
+    writeFileSync(
+      join(suspect, 'lineup-marker.ts'),
+      `// planted by the suite, never shipped\n${strong.body || `export const copyId = ${JSON.stringify(strong.value)}`}\n`,
+    )
+  }
+
+  await suspectField.fill(suspect)
+  check(
+    'the form says a folder was understood',
+    await seeText(/Folder — read on disk/)
+  )
+
+  await page.getByRole('button', { name: 'Compare', exact: true }).click()
+  // The summary strip also has a "Proof" cell, so the verdict badge is found inside the case's verdict section.
+  const proved = await until(() => visible(page.locator('section[aria-labelledby="lineup-verdict"]').getByText('Proof', { exact: true })), 120000, 500)
+  check('the planted mark makes the case Proof', !!proved)
+  if (!proved) return
+  check('the case names the suspect folder', await seeText(/lineup-suspect/))
+  check('marks are listed with their count', await seeText(/Marks found · \d+/))
+  check('the timeline leads with the snapshot', await seeText(/Proof timeline/))
+  check(
+    'decode-only says screens were not compared',
+    await seeText(/Screens were not compared/)
+  )
+  check('the case offers its status control', await seeText(/Status/))
+
+  // The draft is built from the notice profile; with none, the dialog says so.
+  const draftButton = page.getByRole('button', { name: 'Draft notice', exact: true })
+  check('a Proof case offers Draft notice', !!(await until(() => visible(draftButton), 10000)))
+  await draftButton.click()
+  const dialog = page.getByRole('dialog')
+  check('the draft opens in a dialog', !!(await until(() => visible(dialog), 15000)))
+  check(
+    'the dialog names the missing profile details',
+    await seeText(/missing details only you can give/)
+  )
+  check('the dialog links to Settings', await seeText(/Settings → Notice details/))
+  check('the dialog says Sentinel does not send it', await seeText(/Sentinel does not send it/))
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+
+  // The profile lives in Settings.
+  await goScreen('General')
+  check('Settings has a Notice details section', await seeText(/Notice details/))
+  check('the profile asks for a name and an email', (await visible(page.getByLabel('Your name', { exact: true }))) && (await visible(page.getByLabel('Email', { exact: true }))))
+  await shot('16-lineup')
+})
+
+// ---------------------------------------------------------------- 17. Final: errors and requests
+section('17. Final: page errors, console errors, failed or error requests')
 check('no uncaught page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 check('no console errors (whitelisted 404s and expected rejections excluded)', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '))
 check('no failed or 4xx/5xx requests (whitelisted ones excluded)', badRequests.length === 0, badRequests.slice(0, 5).join(' | '))

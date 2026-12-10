@@ -1,8 +1,11 @@
 import { Check } from 'lucide-react'
-import type { MazeProblem } from '../../lib/api'
+import type { MazeProblem, MazeStatus } from '../../lib/api'
 import { cn } from '../../lib/utils'
+import { AgentLaunch } from '../agent/AgentLaunch'
+import { Button } from '../ui/button'
+import { Step } from '../screen/Step'
 import { ProblemNote, TechnicalDetails } from './ProblemNote'
-import { problemSentence } from './format'
+import { count, problemSentence, publishedLine } from './format'
 
 export type PublishStep = 'draft' | 'sign'
 
@@ -48,57 +51,94 @@ function StepRow({
 
 /** Step 3: the two ways to apply, and the real progress of one publish. */
 export function ApplyPanel({
+  appId,
   appName,
   hasFolder,
+  published,
   step,
   blocks,
+  onPublish,
+  onLaunched,
+  done,
 }: {
+  appId: number
   appName: string
   hasFolder: boolean
+  published: MazeStatus['published']
   /** Null when nothing is publishing. */
   step: PublishStep | null
   /** Blocking checks from the last draft; warnings never stop a publish. */
   blocks: MazeProblem[]
+  onPublish: () => void
+  onLaunched: NonNullable<Parameters<typeof AgentLaunch>[0]['onLaunched']>
+  done: boolean
 }) {
+  const publishing = step !== null
   return (
-    <section aria-labelledby="maze-apply-title">
-      <h2 id="maze-apply-title" className="text-[17px] font-medium tracking-[-0.01em] text-ivory">
-        Apply
-      </h2>
-      <p className="mt-2 max-w-[76ch] text-[12px] leading-relaxed text-ash">
-        Two ways, and they do not replace each other: your agent writes the files and the trap code
-        into {appName}; Sentinel keeps the signing keys, writes the trap text and publishes the
-        version Perimeter serves. Sentinel never edits your app.
+    <Step
+      id="maze-step"
+      step={3}
+      title="Apply"
+      description={`Two ways, and they do not replace each other: your agent writes the files and the trap code into ${appName}; Sentinel keeps the signing keys, writes the trap text and publishes the version Perimeter serves. Sentinel never edits your app.`}
+      action={
+        <>
+          <AgentLaunch
+            appId={appId}
+            items={['M-honest', 'M-trap']}
+            label="Add to my app with my agent"
+            disabled={!hasFolder || publishing}
+            onLaunched={onLaunched}
+          />
+          <Button
+            variant={hasFolder ? 'secondary' : 'primary'}
+            onClick={onPublish}
+            loading={publishing}
+            disabled={publishing}
+          >
+            Publish to Perimeter
+          </Button>
+        </>
+      }
+      done={done}
+    >
+      <p className="text-[13px] text-ivory">
+        {publishedLine(published)}
+        {published && (
+          <span className="text-ash">
+            {' '}
+            · {count(published.honest, 'file', 'files')} · {count(published.traps, 'trap', 'traps')}
+          </span>
+        )}
       </p>
 
-      <div className="mt-3 grid gap-3 min-[720px]:grid-cols-2">
-        <div className="border border-seam px-4 py-3">
+      <div className="mt-5 grid gap-6 border-t border-seam/60 pt-5 md:grid-cols-2 md:gap-10">
+        <div>
           <h3 className="text-[13px] font-medium text-ivory">Into your app, with your agent</h3>
           <p className="mt-1.5 text-[12px] leading-relaxed text-ash">
             Your agent adds the notice files and the trap middleware on a branch, commits one change
             at a time, and runs the checks after each. It never writes trap text or markers — that
             stays with Sentinel.
           </p>
-          <p className={cn('mt-2 text-[11px] leading-relaxed', hasFolder ? 'text-ash' : 'text-gold')}>
+          <p className={cn('mt-2 text-[12px] leading-relaxed', hasFolder ? 'text-ash' : 'text-gold')}>
             {hasFolder
               ? 'Uses the source folder you added for this app.'
               : `Needs the source folder for ${appName}. Add it on the Apps screen, then come back.`}
           </p>
         </div>
-        <div className="border border-seam px-4 py-3">
+        <div>
           <h3 className="text-[13px] font-medium text-ivory">Through Perimeter, with Sentinel</h3>
           <p className="mt-1.5 text-[12px] leading-relaxed text-ash">
             One action writes the notice files and traps, checks them, signs the version and hands
             it to Perimeter. Nothing is written into your app folder.
           </p>
-          <p className="mt-2 text-[11px] leading-relaxed text-ash">
-            The publish action is in the bar at the bottom of this screen.
+          <p className="mt-2 text-[12px] leading-relaxed text-ash">
+            The publish action is in this step’s header.
           </p>
         </div>
       </div>
 
       {step && (
-        <div role="status" aria-live="polite" className="mt-4 border border-gold/30 px-4 py-4">
+        <div role="status" aria-live="polite" className="mt-5 border-t border-seam/60 pt-4">
           <p className="text-[13px] font-medium text-ivory">Publishing to Perimeter</p>
           <ol className="mt-2 divide-y divide-seam/60">
             <StepRow
@@ -122,6 +162,7 @@ export function ApplyPanel({
 
       {blocks.length > 0 && (
         <ProblemNote
+          className="mt-5"
           message="One of the checks stopped the publish. Nothing was published."
           hint="Fix the line below, then publish again. Perimeter keeps serving the previous version."
           detail={blocks
@@ -145,6 +186,6 @@ export function ApplyPanel({
           </p>
         </TechnicalDetails>
       )}
-    </section>
+    </Step>
   )
 }

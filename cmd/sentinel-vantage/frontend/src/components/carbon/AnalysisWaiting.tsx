@@ -7,6 +7,7 @@ import {
 } from '../../lib/api'
 import { copyText } from '../../lib/clipboard'
 import { Button } from '../ui/button'
+import { StatusChip } from '../screen/StatusChip'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog'
 import { agentName } from './format'
 import { readCarbonProblem } from './useCarbon'
@@ -304,37 +305,31 @@ export function AnalysisWaiting({
   const elapsed = elapsedText(startedLabel, now)
 
   return (
-    <section
-      aria-labelledby="carbon-analysis-title"
-      className="mx-auto max-w-[640px] py-8 min-[720px]:py-12"
-    >
+    <div className="min-w-0">
       <p role="status" aria-live="polite" className="sr-only">
         {phase === 'measuring'
           ? 'Your plan is in. Measuring what ships.'
           : `Your agent is analyzing ${appName}.`}
       </p>
 
-      <div className="border border-seam px-5 py-6 min-[720px]:px-7 min-[720px]:py-7">
-        <p className="flex items-center gap-2 text-[11px] uppercase tracking-[0.14em] text-gold">
+      <div className="flex flex-col">
+        <StatusChip tone="gold">
           <span
             aria-hidden
             className="size-1.5 animate-pulse rounded-full bg-gold motion-reduce:animate-none"
           />
           {phase === 'measuring' ? 'Measuring' : 'Analyzing'}
-        </p>
+        </StatusChip>
 
-        <h2
-          id="carbon-analysis-title"
-          className="mt-3 font-display text-[26px] leading-[1.2] tracking-[-0.01em] text-ivory min-[720px]:text-[30px]"
-        >
+        <h3 id="carbon-analysis-title" className="text-[15px] font-semibold text-ivory">
           {phase === 'measuring' ? (
             'Your plan is in. Measuring what ships.'
           ) : (
             <>Your agent is analyzing {appName}</>
           )}
-        </h2>
+        </h3>
 
-        <p className="mt-3 max-w-[62ch] text-[13px] leading-relaxed text-ash">
+        <p className="mt-1 max-w-[62ch] text-[13px] leading-[1.55] text-ash">
           {phase === 'measuring' ? (
             'Sentinel is building a throwaway copy and measuring what a copier can read from what ships. Your folder is not changed.'
           ) : (
@@ -346,7 +341,7 @@ export function AnalysisWaiting({
         </p>
 
         {phase === 'analyzing' && (
-          <ul className="mt-5 space-y-2 border-t border-seam/70 pt-4 text-[12px] leading-relaxed text-ash">
+          <ul className="mt-3 space-y-2 text-[12px] leading-relaxed text-ash">
             <li className="flex gap-2.5">
               <span aria-hidden className="mt-[7px] size-1 shrink-0 rounded-full bg-gold/70" />
               Reads the whole project: entry points, build setup, what ships to the browser and what
@@ -364,7 +359,7 @@ export function AnalysisWaiting({
           </ul>
         )}
 
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-seam/70 pt-4">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <p className="font-mono text-[12px] tabular-nums text-ash" aria-hidden>
             {elapsed} elapsed
           </p>
@@ -391,6 +386,6 @@ export function AnalysisWaiting({
         agent={start.agent}
         model={start.model}
       />
-    </section>
+    </div>
   )
 }

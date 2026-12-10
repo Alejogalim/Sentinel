@@ -124,12 +124,9 @@ function AgentSplit({
   )
 }
 
-function Working({ onCheckNow, onScan }: { onCheckNow: () => void; onScan: () => void }) {
+function Working({ onCheckNow }: { onCheckNow: () => void }) {
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center gap-3 rounded-md border border-seam bg-basalt px-4 py-3"
-    >
+    <div role="status" className="flex flex-wrap items-center gap-3">
       <span aria-hidden className="size-2 shrink-0 animate-pulse rounded-full bg-gold motion-reduce:animate-none" />
       <p className="text-sm text-ivory">
         An agent is fixing this in your terminal. This screen updates by itself.
@@ -137,10 +134,6 @@ function Working({ onCheckNow, onScan }: { onCheckNow: () => void; onScan: () =>
       <div className="ml-auto flex gap-2">
         <Button variant="secondary" size="sm" onClick={onCheckNow}>
           Check now
-        </Button>
-        <Button variant="ghost" size="sm" onClick={onScan}>
-          Scan again
-          <Kbd>S</Kbd>
         </Button>
       </div>
     </div>
@@ -201,7 +194,7 @@ export function NextStep({
       </Button>
     )
   } else if (state === 'working') {
-    actions = <Working onCheckNow={onCheckNow} onScan={onScan} />
+    actions = <Working onCheckNow={onCheckNow} />
   } else if (state === 'clean' || counts.total === 0) {
     actions = (
       <div className="flex flex-wrap items-center gap-3">
@@ -209,20 +202,12 @@ export function NextStep({
           <Check className="size-4" strokeWidth={1.5} aria-hidden />
           Nothing left to fix
         </p>
-        <Button variant="secondary" onClick={onScan}>
-          Scan again
-          <Kbd>S</Kbd>
-        </Button>
       </div>
     )
   } else if (!hasFolder) {
     actions = (
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-sm text-ash">Add the project folder to fix automatically</p>
-        <Button variant="secondary" onClick={onScan}>
-          Scan again
-          <Kbd>S</Kbd>
-        </Button>
       </div>
     )
   } else if (autofixable > 0) {

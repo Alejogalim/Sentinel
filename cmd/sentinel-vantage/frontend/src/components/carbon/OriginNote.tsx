@@ -41,7 +41,7 @@ function readLabel(plan: CarbonPlan): string {
 }
 
 /**
- * Who wrote this plan and what the core detected, in one quiet box. Template
+ * Who wrote this plan and what the core detected, as a quiet note. Template
  * plans say why in a plain sentence; the raw cause lives behind "Technical
  * details", never in the headline.
  */
@@ -49,7 +49,7 @@ export function OriginNote({ plan }: { plan: CarbonPlan }) {
   const detected = detectedParts(plan.profile)
   const detail = plan.aiDetail?.trim()
   return (
-    <div className="mt-4 border border-seam/70 px-4 py-3 text-[11px] leading-relaxed text-ash">
+    <div className="text-[11px] leading-relaxed text-ash">
       <p>
         <OriginSentence plan={plan} />
       </p>

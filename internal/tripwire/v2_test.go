@@ -1548,3 +1548,40 @@ func TestProposeMakesRoomForThePatchKinds(t *testing.T) {
 		t.Errorf("Apply on the trimmed AI set: %v", err)
 	}
 }
+
+// TestStrongValueIsKindAware pins finding 10: record and seed ids prove copying
+// by kind; CSS, meta and config values never do; the rest need a generated tail
+// rather than an ordinary class name or version token.
+func TestStrongValueIsKindAware(t *testing.T) {
+	strong := []struct{ kind, value string }{
+		{KindRecord, "AD-10222-L"},
+		{KindSeed, "forge-deck-8841-PQ7K"},
+		{KindField, "LedgerAliasV4ABCD"},
+		{KindEndpoint, "/api/v7/deck-cursor-PQ7K"},
+		{KindRoute, "/api/quotes/rail-cursor-PQ7K"},
+		{KindResponseField, "quoteCursorV4PQ7K"},
+		{KindSKU, "SF-9751-Q"},
+		{KindFunction, "reconcileQuotaCursorV7"},
+	}
+	for _, c := range strong {
+		if !StrongValue(c.kind, c.value) {
+			t.Errorf("StrongValue(%s, %q) = false, want true", c.kind, c.value)
+		}
+	}
+	weak := []struct{ kind, value string }{
+		{KindCSS, "bg-blue-500"},
+		{KindCSS, "--studyforge-deck-rail"},
+		{KindMeta, "col-md-12"},
+		{KindConfig, "jquery-3.6.0"},
+		{KindConfig, "192"},
+		{KindStorage, "studyforge.review.v3"},
+		{KindCopy, "Nothing else is queued here until another arrives."},
+		{KindError, "The deck list could not load from the review service."},
+		{"", "bg-blue-500"},
+	}
+	for _, c := range weak {
+		if StrongValue(c.kind, c.value) {
+			t.Errorf("StrongValue(%s, %q) = true, want false", c.kind, c.value)
+		}
+	}
+}

@@ -2,6 +2,8 @@ package tripwire
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,11 +18,25 @@ import (
 // Hit is one canary found in decoded input. Mark is the per-session suffix when
 // the value was served with one (a decoy row's "<canary>-<mark>"), and Where is
 // the file:line for a folder walk or "input" for pasted text.
+//
+// Strong says whether the value can prove copying on its own: a record or seed
+// id, or a random-looking value. A weak value (a plain number, a common word, a
+// CSS or config token) is evidence that the copy is related, never proof.
+// Excerpt is the bytes around the match, and SHA256 hashes the file or body it
+// was found in, so a pack can quote the source without shipping it whole.
+//
+// Session and FirstSeen are set when the hit names exactly one session (a mark
+// suffix or a served id), so a consumer does not have to re-derive the link.
 type Hit struct {
-	Canary string `json:"canary"`
-	Kind   string `json:"kind"`
-	Mark   string `json:"mark,omitempty"`
-	Where  string `json:"where"`
+	Canary    string `json:"canary"`
+	Kind      string `json:"kind"`
+	Mark      string `json:"mark,omitempty"`
+	Where     string `json:"where"`
+	Strong    bool   `json:"strong"`
+	Excerpt   string `json:"excerpt,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	Session   string `json:"session,omitempty"`
+	FirstSeen string `json:"firstSeen,omitempty"`
 }
 
 // SessionMatch is a session the input can be tied to, with the evidence that
@@ -32,6 +48,21 @@ type SessionMatch struct {
 	// ledger recorded one. It is what makes "served on Dec 6 at 14:02" a fact
 	// rather than a claim.
 	FirstSeen string `json:"firstSeen,omitempty"`
+	// Client is the Perimeter client the ledger recorded for this session:
+	// the hashed address, the browser, when it was first seen and how many
+	// records it took. It is the visitor behind the copy.
+	Client *Client `json:"client,omitempty"`
+}
+
+// Client is one visiting client as the Perimeter ledger recorded it. The raw
+// address is never kept: IPHash is what lets the gateway (and a pack) recognise
+// the visitor after retention removed it.
+type Client struct {
+	ID        string `json:"id,omitempty"`
+	IPHash    string `json:"ipHash,omitempty"`
+	UALabel   string `json:"uaLabel,omitempty"`
+	FirstSeen string `json:"firstSeen,omitempty"`
+	Records   int    `json:"records,omitempty"`
 }
 
 // Decoded is what Decode returns: what was found, and which session it came
@@ -43,6 +74,12 @@ type Decoded struct {
 	Sessions   []SessionMatch `json:"sessions"`
 	Candidates []SessionMatch `json:"candidates,omitempty"`
 	Skipped    []string       `json:"skipped,omitempty"`
+	// ScannedFiles and ScannedBytes count what the decoder actually read: one
+	// per body for pasted text and captured responses, one per regular file for
+	// a folder walk. A clean "no hits" with zero scanned bytes means nothing was
+	// looked at, and a report must not read that as "looked, found nothing".
+	ScannedFiles int   `json:"scannedFiles,omitempty"`
+	ScannedBytes int64 `json:"scannedBytes,omitempty"`
 
 	// servedIDs is the served ids found in this body, with the sessions they name. It is scratch for
 	// the promotion rule in finish, never part of the report.
@@ -87,7 +124,9 @@ func DecodeLedgers(input io.Reader, canaries, ledgers []string) (Decoded, error)
 	if err != nil {
 		return Decoded{}, err
 	}
-	return decodeBody(body, "input", canaries, led), nil
+	d := decodeBody(body, "input", canaries, led)
+	d.ScannedFiles, d.ScannedBytes = 1, int64(len(body))
+	return d, nil
 }
 
 // readCapped reads one body, refusing rather than truncating it when it is
@@ -133,7 +172,12 @@ func DecodePathLedgers(p string, canaries, ledgers []string) (Decoded, error) {
 		if err != nil {
 			return Decoded{}, err
 		}
-		return decodeBody(body, p, canaries, led), nil
+		// A single file is its own root, so where it was is its name rather
+		// than the absolute path, which would leak the home directory into a
+		// pack and a notice.
+		d := decodeBody(body, filepath.Base(p), canaries, led)
+		d.ScannedFiles, d.ScannedBytes = 1, int64(len(body))
+		return d, nil
 	}
 
 	led, err := readLedgers(ledgers)
@@ -182,6 +226,8 @@ func DecodePathLedgers(p string, canaries, ledgers []string) (Decoded, error) {
 		if isBinary(body) {
 			return nil
 		}
+		out.ScannedFiles++
+		out.ScannedBytes += int64(len(body))
 		got := decodeBody(body, rel, canaries, led)
 		out.Hits = append(out.Hits, got.Hits...)
 		out.Sessions = mergeSessions(out.Sessions, got.Sessions)
@@ -219,16 +265,26 @@ func decodeBody(body []byte, where string, canaries []string, orders ledgerView)
 	want := normaliseCanaries(canaries)
 	out := Decoded{}
 	text := string(body)
+	sha := sha256Hex(body)
 
 	for _, c := range want {
 		for _, at := range findHits(text, c.value) {
-			hit := Hit{Canary: c.value, Kind: c.kind, Where: where}
+			hit := Hit{
+				Canary:  c.value,
+				Kind:    c.kind,
+				Where:   where,
+				Strong:  StrongValue(c.kind, c.value),
+				Excerpt: excerptAt(text, at.pos),
+				SHA256:  sha,
+			}
 			if at.mark != "" {
 				hit.Mark = at.mark
 				label := "mark " + c.value + "-" + at.mark
 				sessions := orders.byMark[at.mark]
 				switch {
 				case len(sessions) == 1:
+					hit.Session = sessions[0]
+					hit.FirstSeen = orders.first[sessions[0]]
 					out.Sessions = mergeSessions(out.Sessions, []SessionMatch{{
 						Session: sessions[0], Evidence: []string{label},
 					}})
@@ -251,7 +307,7 @@ func decodeBody(body []byte, where string, canaries []string, orders ledgerView)
 	// Served-id evidence: a decoy data row carries its session in the row's own id, in the app's
 	// id format. A clone that keeps the row - which it has to, to show the catalogue - keeps the
 	// id, and that names the session that was served it.
-	observeServed(text, where, orders, &out)
+	observeServed(text, where, sha, orders, &out)
 
 	// Key order evidence: every JSON object with a shape the ledger knows.
 	if len(orders.byShape) > 0 {
@@ -401,19 +457,35 @@ func looksLikeSKU(v string) bool {
 //
 // The ids are held in one trie and the text is walked once, so a clone of many files costs one pass
 // per file rather than one pass per id the ledger ever wrote.
-func observeServed(text, where string, led ledgerView, out *Decoded) {
+func observeServed(text, where, sha string, led ledgerView, out *Decoded) {
 	if len(led.byServed) == 0 {
 		return
 	}
 	tree := led.tree()
 	for _, m := range tree.scan(text) {
-		hit := Hit{Canary: m.id, Kind: KindRecord, Where: where}
+		hit := Hit{
+			Canary:  m.id,
+			Kind:    KindRecord,
+			Where:   where,
+			Strong:  true, // a served record id is a whole identifier, never a coincidence
+			Excerpt: excerptAt(text, m.pos),
+			SHA256:  sha,
+		}
+		if len(m.sessions) == 1 {
+			hit.Session = m.sessions[0]
+			hit.FirstSeen = led.first[m.sessions[0]]
+		}
 		if where != "input" && m.line > 0 {
 			hit.Where = fmt.Sprintf("%s:%d", where, m.line)
 		}
 		// A served id the caller also passed as a canary is one hit, not two: it is the same
-		// string either way, and the report reads it once.
-		if !hasHit(out.Hits, hit.Canary, hit.Where) {
+		// string either way, and the report reads it once. The canary scan may have found it
+		// first without the session binding, so the binding is folded into that hit.
+		if i := hitIndex(out.Hits, hit.Canary, hit.Where); i >= 0 {
+			out.Hits[i].Session = hit.Session
+			out.Hits[i].FirstSeen = hit.FirstSeen
+			out.Hits[i].Strong = true
+		} else {
 			out.Hits = append(out.Hits, hit)
 		}
 		// One row id on its own is a candidate, never a fact: it looks like every other id in the
@@ -440,11 +512,13 @@ type servedTree struct {
 	sessions []string // set at a node that ends an id
 }
 
-// servedHit is one served id found in a body: the id, the sessions it names, and its line.
+// servedHit is one served id found in a body: the id, the sessions it names, its line and its
+// byte offset.
 type servedHit struct {
 	id       string
 	sessions []string
 	line     int
+	pos      int
 }
 
 // newServedTree builds the trie of ids. Empty ids are dropped: a blank served value names nothing.
@@ -512,7 +586,7 @@ func (t *servedTree) scan(text string) []servedHit {
 		if found == nil {
 			continue
 		}
-		out = append(out, servedHit{id: text[start:foundEnd], sessions: found.sessions, line: line})
+		out = append(out, servedHit{id: text[start:foundEnd], sessions: found.sessions, line: line, pos: start})
 		// Skip past the match so a body holding the id once is one hit, and the line count stays
 		// right for the bytes that were skipped.
 		for k := i; k < foundEnd; k++ {
@@ -525,14 +599,14 @@ func (t *servedTree) scan(text string) []servedHit {
 	return out
 }
 
-// hasHit reports whether a hit for canary at where is already recorded.
-func hasHit(hits []Hit, canary, where string) bool {
-	for _, h := range hits {
+// hitIndex returns the index of a hit for canary at where, or -1.
+func hitIndex(hits []Hit, canary, where string) int {
+	for i, h := range hits {
 		if h.Canary == canary && h.Where == where {
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 // findServed returns the 1-based line numbers at which id occurs as a whole identifier. A longer
@@ -562,6 +636,7 @@ func findServed(text, id string) []int {
 type hitMark struct {
 	line int
 	mark string
+	pos  int
 }
 
 // findHits locates every occurrence of value in text. An occurrence directly
@@ -585,7 +660,7 @@ func findHits(text, value string) []hitMark {
 		if len(rest) > 0 && isIdentRune(rune(rest[0])) {
 			continue
 		}
-		out = append(out, hitMark{line: 1 + strings.Count(text[:pos], "\n"), mark: markAfter(rest)})
+		out = append(out, hitMark{line: 1 + strings.Count(text[:pos], "\n"), mark: markAfter(rest), pos: pos})
 	}
 }
 
@@ -680,13 +755,20 @@ func finish(d Decoded, led ledgerView) Decoded {
 		if d.Sessions[i].FirstSeen == "" {
 			d.Sessions[i].FirstSeen = led.first[d.Sessions[i].Session]
 		}
+		if d.Sessions[i].Client == nil {
+			d.Sessions[i].Client = led.clientOf(d.Sessions[i].Session)
+		}
 	}
 	for i := range candidates {
 		if candidates[i].FirstSeen == "" {
 			candidates[i].FirstSeen = led.first[candidates[i].Session]
 		}
+		if candidates[i].Client == nil {
+			candidates[i].Client = led.clientOf(candidates[i].Session)
+		}
 	}
-	return Decoded{Hits: hits, Sessions: d.Sessions, Candidates: candidates, Skipped: d.Skipped}
+	return Decoded{Hits: hits, Sessions: d.Sessions, Candidates: candidates, Skipped: d.Skipped,
+		ScannedFiles: d.ScannedFiles, ScannedBytes: d.ScannedBytes}
 }
 
 // promoteServed moves a candidate session to asserted when the body holds two or more distinct
@@ -730,6 +812,23 @@ type ledgerView struct {
 	// first is the earliest timestamp the ledger carries for a session, so a
 	// report can say when the visiting agent was first seen.
 	first map[string]string
+	// clients is the Perimeter client each session came from: the hashed
+	// address, the browser label and how many records it took.
+	clients map[string]Client
+}
+
+// clientOf returns the client recorded for a session, or nil when the ledger
+// carried no meta for it (an old line, or marks decoded without a ledger).
+func (v *ledgerView) clientOf(session string) *Client {
+	c, ok := v.clients[session]
+	if !ok || c == (Client{}) {
+		return nil
+	}
+	c.ID = session
+	if c.FirstSeen == "" {
+		c.FirstSeen = v.first[session]
+	}
+	return &c
 }
 
 // tree returns the served ids as a trie, building it once per ledger: a folder walk scans many
@@ -758,7 +857,7 @@ type ledgerOrder struct {
 // readLedger parses the JSONL ledger. A missing file is not an error: a machine
 // that never served a flagged session has no watermarks to attribute.
 func readLedger(path string) (ledgerView, error) {
-	out := ledgerView{byMark: map[string][]string{}, byServed: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}}
+	out := ledgerView{byMark: map[string][]string{}, byServed: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}, clients: map[string]Client{}}
 	if strings.TrimSpace(path) == "" {
 		return out, nil
 	}
@@ -781,6 +880,9 @@ func readLedger(path string) (ledgerView, error) {
 			Order   []string `json:"order"`
 			Mark    string   `json:"mark"`
 			Served  string   `json:"served"`
+			IPHash  string   `json:"ip_hash"`
+			UA      string   `json:"ua"`
+			Records int      `json:"records"`
 		}
 		if json.Unmarshal(raw, &line) != nil || line.Session == "" {
 			continue
@@ -793,6 +895,21 @@ func readLedger(path string) (ledgerView, error) {
 				out.first[line.Session] = ts
 			}
 		}
+		// Client meta rides on the line that recorded a visit; a line without
+		// it leaves what an earlier line said, so a mark line cannot wipe the
+		// address hash a visit line carried.
+		c := out.clients[line.Session]
+		if line.IPHash != "" {
+			c.IPHash = line.IPHash
+		}
+		if line.UA != "" {
+			c.UALabel = uaLabel(line.UA)
+		}
+		if line.Records > c.Records {
+			c.Records = line.Records
+		}
+		c.FirstSeen = out.first[line.Session]
+		out.clients[line.Session] = c
 		switch line.Type {
 		case "mark":
 			if line.Mark != "" {
@@ -825,7 +942,7 @@ func appendUniqueOrder(xs []ledgerOrder, o ledgerOrder) []ledgerOrder {
 // one ledger per server, and a session can only appear in the file that served
 // it, so a union by mark, served id and shape is exact.
 func readLedgers(paths []string) (ledgerView, error) {
-	out := ledgerView{byMark: map[string][]string{}, byServed: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}}
+	out := ledgerView{byMark: map[string][]string{}, byServed: map[string][]string{}, byShape: map[string][]ledgerOrder{}, first: map[string]string{}, clients: map[string]Client{}}
 	for _, path := range paths {
 		one, err := readLedger(path)
 		if err != nil {
@@ -851,6 +968,199 @@ func readLedgers(paths []string) (ledgerView, error) {
 				out.first[session] = ts
 			}
 		}
+		for session, c := range one.clients {
+			prev, ok := out.clients[session]
+			if !ok {
+				out.clients[session] = c
+				continue
+			}
+			if prev.IPHash == "" {
+				prev.IPHash = c.IPHash
+			}
+			if prev.UALabel == "" {
+				prev.UALabel = c.UALabel
+			}
+			if c.Records > prev.Records {
+				prev.Records = c.Records
+			}
+			if prev.FirstSeen == "" || (c.FirstSeen != "" && c.FirstSeen < prev.FirstSeen) {
+				prev.FirstSeen = c.FirstSeen
+			}
+			out.clients[session] = prev
+		}
 	}
 	return out, nil
+}
+
+// sha256Hex hashes one file or body, so an evidence pack can name the bytes a
+// hit was found in without shipping them whole.
+func sha256Hex(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// excerptMax bounds the text a hit quotes around its match.
+const excerptMax = 200
+
+// excerptAt returns up to excerptMax characters around a match, flattened to
+// one line: the source snippet a reader (or a notice) can check against the
+// file itself. It never returns more than the file contains.
+func excerptAt(text string, pos int) string {
+	if pos < 0 || pos > len(text) || len(text) == 0 {
+		return ""
+	}
+	const half = excerptMax / 2
+	start := pos - half
+	if start < 0 {
+		start = 0
+	}
+	end := start + excerptMax
+	if end > len(text) {
+		end = len(text)
+		start = end - excerptMax
+		if start < 0 {
+			start = 0
+		}
+	}
+	// Cut on rune boundaries so a multibyte character is never split.
+	for start > 0 && start < len(text) && (text[start]&0xC0) == 0x80 {
+		start--
+	}
+	for end > 0 && end < len(text) && (text[end]&0xC0) == 0x80 {
+		end--
+	}
+	return strings.Join(strings.Fields(text[start:end]), " ")
+}
+
+// uaLabel names the browser a user-agent string describes, without carrying the
+// whole string into a report. An unknown string keeps its first product token,
+// which is still a better label than nothing.
+func uaLabel(ua string) string {
+	ua = strings.TrimSpace(ua)
+	if ua == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(ua, "Edg/"):
+		return "Edge"
+	case strings.Contains(ua, "OPR/"):
+		return "Opera"
+	case strings.Contains(ua, "Firefox/"):
+		return "Firefox"
+	case strings.Contains(ua, "Chrome/") || strings.Contains(ua, "Chromium/"):
+		return "Chrome"
+	case strings.Contains(ua, "Safari/"):
+		return "Safari"
+	case strings.Contains(ua, "curl/"):
+		return "curl"
+	case strings.Contains(ua, "python-requests/"):
+		return "python-requests"
+	case strings.Contains(ua, "node-fetch/"):
+		return "node-fetch"
+	}
+	if i := strings.IndexByte(ua, ' '); i > 0 {
+		return ua[:i]
+	}
+	return ua
+}
+
+// StrongValue reports whether a mark of this kind and value can prove copying
+// on its own. A record or a seed is a whole identifier the app generated, so
+// those kinds are strong by their kind. CSS custom properties, page tags, config
+// numbers, storage keys, copy and error sentences are values ordinary apps also
+// hold ("bg-blue-500", "col-md-12", "192", "jquery-3.6.0"), so they never prove
+// copying whatever their shape. Every other kind must carry a generated,
+// hard-to-guess part: the base32 tail Generate appends, or an id with no
+// dictionary-word segment ("SF-9751-Q", "reconcileQuotaCursorV7").
+func StrongValue(kind, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	switch kind {
+	case KindRecord, KindSeed:
+		return true
+	case KindCSS, KindMeta, KindConfig, KindStorage, KindCopy, KindError:
+		return false
+	}
+	return randomMark(value)
+}
+
+// randomMark reports whether a value carries the shape of something a generator
+// chose rather than an ordinary word, class name or version token.
+func randomMark(value string) bool {
+	if len(value) < 8 || strings.ContainsAny(value, " \t") {
+		return false
+	}
+	// A four-character base32 tail after a separator or a camel hump is the
+	// shape Generate appends to ids.
+	if hasBase32Tail(value) {
+		return true
+	}
+	// No segment may be an ordinary lowercase word: "bg-blue-500" and
+	// "jquery-3.6.0" are customer-facing names, not ids.
+	letters, digits, upper, lower := 0, 0, 0, 0
+	start := 0
+	for i := range len(value) + 1 {
+		if i < len(value) {
+			c := value[i]
+			switch {
+			case c >= '0' && c <= '9':
+				digits++
+			case c >= 'a' && c <= 'z':
+				letters++
+				lower++
+			case c >= 'A' && c <= 'Z':
+				letters++
+				upper++
+			}
+		}
+		if i < len(value) && (value[i] >= 'a' && value[i] <= 'z' || value[i] >= 'A' && value[i] <= 'Z' || value[i] >= '0' && value[i] <= '9') {
+			continue
+		}
+		if lowerSegment(value[start:i]) {
+			return false
+		}
+		start = i + 1
+	}
+	// An all-uppercase id with enough digits is a record-like code; a mixed-case
+	// name needs a digit too. A plain lowercase token never reaches here.
+	return letters >= 3 && digits >= 4 || digits >= 1 && upper >= 2 && lower >= 2
+}
+
+// lowerSegment reports whether s is an ordinary lowercase word: two or more
+// letters, all a-z. CSS words, library names and version words match it.
+func lowerSegment(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'a' || s[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// hasBase32Tail reports whether value ends with Generate's "[A-Z2-7]" tail.
+func hasBase32Tail(value string) bool {
+	if len(value) < 5 || !isBase32Tail(value[len(value)-4:]) {
+		return false
+	}
+	c := value[len(value)-5]
+	return c == '-' || c == '_' || c == '.' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+}
+
+// isBase32Tail reports whether s is the "[A-Z2-7]" tail Generate appends.
+func isBase32Tail(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'A' && c <= 'Z') && !(c >= '2' && c <= '7') {
+			return false
+		}
+	}
+	return true
 }

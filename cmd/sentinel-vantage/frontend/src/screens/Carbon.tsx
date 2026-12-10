@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ScanSearch } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import {
   type AgentLaunchResult,
   type CarbonItem,
@@ -20,6 +20,10 @@ import {
   type AnalysisStart,
 } from '../components/carbon/AnalysisWaiting'
 import { Button } from '../components/ui/button'
+import { Callout } from '../components/screen/Callout'
+import { EmptyState as StopState } from '../components/screen/EmptyState'
+import { Screen } from '../components/screen/Panel'
+import { Step } from '../components/screen/Step'
 import { ExposureHero } from '../components/carbon/ExposureHero'
 import { JobStepper } from '../components/carbon/JobStepper'
 import { OriginNote } from '../components/carbon/OriginNote'
@@ -30,30 +34,24 @@ import { useCarbon, type CarbonProblem } from '../components/carbon/useCarbon'
 import { jobProblem } from '../components/carbon/format'
 import { cn } from '../lib/utils'
 
+/** The step title for each kind of run, so the screen names what is running. */
+const JOB_STEP: Record<CarbonJob['kind'], string> = {
+  scan: 'Scan the build',
+  measure: 'Measure the build',
+  verify: 'Check the app',
+}
+
 function Notice({ title, body }: { title: string; body: string }) {
-  return (
-    <section className="mx-auto max-w-[560px] py-12">
-      <h2 className="text-[22px] font-medium tracking-[-0.01em] text-ivory">{title}</h2>
-      <p className="mt-3 text-[14px] leading-relaxed text-ash">{body}</p>
-    </section>
-  )
+  return <StopState title={title}>{body}</StopState>
 }
 
 function ProblemNote({ problem }: { problem: CarbonProblem }) {
   return (
-    <div
-      role="alert"
-      className={cn(
-        'mt-5 border px-4 py-3',
-        problem.unavailable ? 'border-seam' : 'border-gold/40',
-      )}
-    >
-      <p className={cn('text-sm', problem.unavailable ? 'text-ivory' : 'text-gold')}>
-        {problem.message}
-      </p>
+    <Callout role="alert" className={problem.unavailable ? undefined : 'border-gold/40'}>
+      <p className={cn('text-sm', problem.unavailable ? 'text-ivory' : 'text-gold')}>{problem.message}</p>
       <p className="mt-1 text-[12px] leading-relaxed text-ash">{problem.hint}</p>
       {problem.detail && <TechnicalDetails detail={problem.detail} />}
-    </div>
+    </Callout>
   )
 }
 
@@ -72,7 +70,7 @@ function TechnicalDetails({ detail }: { detail: string }) {
 function JobStoppedNote({ job, onRetry }: { job: CarbonJob; onRetry: () => void }) {
   const problem = jobProblem(job.error ?? '')
   return (
-    <div role="alert" className="mb-5 border border-ember/40 px-4 py-3">
+    <div role="alert" className="flex flex-col items-start gap-2">
       <p className="text-sm text-ivory">{problem.message}</p>
       {problem.detail && <TechnicalDetails detail={problem.detail} />}
       <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
@@ -109,62 +107,51 @@ function EmptyState({
   onAnalyzed: (result: AgentLaunchResult) => void
 }) {
   return (
-    <section className="mx-auto max-w-[720px] py-10 text-center min-[720px]:py-16">
-      <div className="mx-auto flex size-11 items-center justify-center border border-seam">
-        <ScanSearch className="size-5 text-gold" strokeWidth={1.5} aria-hidden />
-      </div>
-      <h2 className="mt-6 break-words font-display text-[30px] leading-[1.15] tracking-[-0.01em] text-ivory min-[720px]:text-[38px]">
-        See what a copier gets from {appName}
-      </h2>
-      <p className="mx-auto mt-4 max-w-[52ch] text-[14px] leading-relaxed text-ash">
-        Carbon reads the folder, builds a copy, and measures what a copier can read from what ships.
-        Then it writes the shortest plan that takes it away.
-      </p>
-
-      <div className="mx-auto mt-9 grid gap-7 min-[720px]:grid-cols-[1fr_1px_1fr] min-[720px]:items-start min-[720px]:gap-0">
-        <div className="flex flex-col items-center gap-2.5 min-[720px]:px-6">
-          <Button
-            variant="primary"
-            size="lg"
-            className="min-w-[15rem]"
-            onClick={onScan}
-            loading={scanning}
-            disabled={checkingModel}
-          >
+    <Step
+      id="carbon-step"
+      step={1}
+      title="Scan the build"
+      description="Carbon reads the folder, builds a copy, and measures what a copier can read from what ships. Then it writes the shortest plan that takes it away."
+    >
+      <div className="grid gap-7 md:grid-cols-2 md:gap-10">
+        <div className="flex flex-col items-start gap-2.5">
+          <Button variant="primary" size="lg" onClick={onScan} loading={scanning} disabled={checkingModel}>
             Scan
           </Button>
-          <p className="max-w-[36ch] text-[11px] leading-relaxed text-ash">
+          <p className="max-w-[44ch] text-[12px] leading-relaxed text-ash">
             {scanTag} · one click. {sentLine}
           </p>
         </div>
 
-        <span aria-hidden className="hidden w-px self-stretch bg-seam min-[720px]:block" />
 
-        <div className="flex flex-col items-center gap-2.5 min-[720px]:px-6">
+        <div className="flex flex-col items-start gap-2.5">
           <AgentLaunch
             appId={appId}
             analyze
             label="Analyze with my agent"
             variant="secondary"
             placement="up"
-            align="center"
+            align="start"
             dense
-            wide
             size="lg"
             onLaunched={onAnalyzed}
           />
-          <p className="max-w-[38ch] text-[11px] leading-relaxed text-ash">
+          <p className="max-w-[44ch] text-[12px] leading-relaxed text-ash">
             Your agent reads the whole project with the model you choose; it takes a few minutes and
             changes nothing.
           </p>
         </div>
       </div>
 
-      <p className="mx-auto mt-7 max-w-[64ch] text-[11px] leading-relaxed text-ash/80">
-        {providerLine}
+      <p className="mt-6 text-[12px] leading-relaxed text-ash">
+        <span className="block max-w-[64ch]">{providerLine}</span>
       </p>
-      {problem && <ProblemNote problem={problem} />}
-    </section>
+      {problem && (
+        <div className="mt-4">
+          <ProblemNote problem={problem} />
+        </div>
+      )}
+    </Step>
   )
 }
 
@@ -178,9 +165,9 @@ function AgentWorking({
   checking: boolean
 }) {
   return (
-    <section
+    <div
       role="status"
-      className="border border-gold/30 px-5 py-4 min-[720px]:flex min-[720px]:items-start min-[720px]:justify-between min-[720px]:gap-6"
+      className="flex flex-col gap-4 min-[720px]:flex-row min-[720px]:items-start min-[720px]:justify-between min-[720px]:gap-6"
     >
       <div>
         <p className="flex items-center gap-2 text-sm text-ivory">
@@ -200,14 +187,14 @@ function AgentWorking({
           Rescan
         </Button>
       </div>
-    </section>
+    </div>
   )
 }
 
 function RejectedDisclosure({ plan }: { plan: CarbonPlan }) {
   return (
-    <details className="group border border-seam">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 [&::-webkit-details-marker]:hidden">
+    <details className="group">
+      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 py-2 [&::-webkit-details-marker]:hidden">
         <span className="text-[13px] text-ivory">Why not just obfuscate everything?</span>
         <ChevronDown
           className="size-4 shrink-0 text-ash transition-transform group-open:rotate-180"
@@ -215,7 +202,7 @@ function RejectedDisclosure({ plan }: { plan: CarbonPlan }) {
           aria-hidden
         />
       </summary>
-      <div className="border-t border-seam px-5 py-4">
+      <div className="pt-2">
         <p className="max-w-[76ch] text-[12px] leading-relaxed text-ash">
           These are the techniques the research measured and Carbon does not recommend for your
           app. Each buys time at best, and some actively mislead.
@@ -322,11 +309,6 @@ export function Carbon({ status }: { status: CoreStatus }) {
   const verdicts = new Map((verify?.items ?? []).map((v) => [v.id, v]))
   const runningJob = carbon.job?.state === 'running' ? carbon.job : null
   const erroredJob = carbon.job?.state === 'error' ? carbon.job : null
-  // A plan with no items still needs its Rescan (and Check my app when there is
-  // a verify): the way out must never disappear with the last item.
-  const showFooter = Boolean(
-    plan && app?.hasFolder && !runningJob && !carbon.unavailable && !launched && !analysis,
-  )
 
   const cloud = ai.state === 'ready' && !ai.ai.local
   const scanKind =
@@ -481,37 +463,56 @@ export function Carbon({ status }: { status: CoreStatus }) {
     // screen until the plan it writes is stored, then hands back so the usual
     // stepper follows the measure job.
     content = (
-      <AnalysisWaiting
-        appId={app?.id ?? 0}
-        appName={app.name}
-        start={analysis}
-        agents={agents}
-        onLanded={landOnPlan}
-        onStop={stopWaiting}
-      />
+      <Step
+        id="carbon-step"
+        step={1}
+        title="Scan the build"
+        description="Your agent reads the project and writes the plan. Carbon measures it when the plan lands."
+      >
+        <AnalysisWaiting
+          appId={app?.id ?? 0}
+          appName={app.name}
+          start={analysis}
+          agents={agents}
+          onLanded={landOnPlan}
+          onStop={stopWaiting}
+        />
+      </Step>
     )
   } else if (runningJob) {
     content = (
-      <JobStepper
-        job={runningJob}
-        retrying={carbon.starting === runningJob.kind}
-        onRetry={() => retryJob(runningJob.kind)}
-      />
+      <Step
+        id="carbon-step"
+        step={1}
+        title={JOB_STEP[runningJob.kind]}
+        description="Carbon runs each step in order and reports what it did as it finishes."
+      >
+        <JobStepper
+          job={runningJob}
+          retrying={carbon.starting === runningJob.kind}
+          onRetry={() => retryJob(runningJob.kind)}
+        />
+      </Step>
     )
   } else if (!plan && erroredJob) {
     content = (
-      <>
+      <Step
+        id="carbon-step"
+        step={1}
+        title={JOB_STEP[erroredJob.kind]}
+        description="The run stopped before it finished. The steps show where it stopped."
+      >
         <JobStepper
           job={erroredJob}
           retrying={carbon.starting === erroredJob.kind}
           onRetry={() => retryJob(erroredJob.kind)}
         />
         {carbon.actionError && (
-          <div className="mx-auto max-w-[560px]">
+          <div className="mt-5">
             <ProblemNote problem={carbon.actionError} />
           </div>
         )}
-      </>
+      </Step>
     )
   } else if (!carbon.loaded) {
     content = (
@@ -521,14 +522,18 @@ export function Carbon({ status }: { status: CoreStatus }) {
     )
   } else if (carbon.problem && !plan) {
     content = (
-      <section className="mx-auto max-w-[560px] py-12">
-        <Notice title="Carbon could not read this app" body={carbon.problem.message} />
-        <p className="mt-2 text-[12px] text-ash">{carbon.problem.hint}</p>
+      <StopState
+        title="Carbon could not read this app"
+        action={
+          <Button variant="secondary" onClick={() => void carbon.refresh()}>
+            Try again
+          </Button>
+        }
+      >
+        <p>{carbon.problem.message}</p>
+        <p className="mt-2 text-[12px]">{carbon.problem.hint}</p>
         {carbon.problem.detail && <TechnicalDetails detail={carbon.problem.detail} />}
-        <Button variant="secondary" className="mt-4" onClick={() => void carbon.refresh()}>
-          Try again
-        </Button>
-      </section>
+      </StopState>
     )
   } else if (!plan) {
     content = (
@@ -549,50 +554,50 @@ export function Carbon({ status }: { status: CoreStatus }) {
     content = (
       <>
         {launched && (
-          <div className="mb-5">
-            <AgentWorking onCheck={check} onRescan={rescan} checking={carbon.starting === 'verify'} />
-          </div>
+          <AgentWorking onCheck={check} onRescan={rescan} checking={carbon.starting === 'verify'} />
         )}
 
         {erroredJob && !launched && (
-          <JobStoppedNote
-            job={erroredJob}
-            onRetry={() => retryJob(erroredJob.kind)}
-          />
+          <JobStoppedNote job={erroredJob} onRetry={() => retryJob(erroredJob.kind)} />
         )}
 
         {carbon.problem && <ProblemNote problem={carbon.problem} />}
         {carbon.actionError && <ProblemNote problem={carbon.actionError} />}
 
-        <div className={carbon.problem || carbon.actionError || erroredJob ? 'mt-5' : ''}>
+        <Step
+          id="carbon-step"
+          step={1}
+          title={verify ? 'Result' : 'Exposure'}
+          description={
+            verify
+              ? 'What a copier can read before and after the change, and the checks that ran on the hardened copy.'
+              : 'What a copier can read from what ships, measured before any change.'
+          }
+        >
           {verify ? (
             <ResultsPanel before={before} verify={verify} history={carbon.measurements} />
           ) : (
             <ExposureHero measurement={before} summary={plan.summary} appName={app.name} />
           )}
-        </div>
+        </Step>
 
-        <section aria-labelledby="carbon-plan-title" className="mt-10">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 id="carbon-plan-title" className="text-[17px] font-medium tracking-[-0.01em] text-ivory">
-              What to change
-            </h2>
-            <p className="text-[12px] text-ash">
-              {plan.items.length > 0
-                ? `${plan.items.length} ${plan.items.length === 1 ? 'change' : 'changes'}, strongest first`
-                : 'Nothing to change'}
-            </p>
-          </div>
-          {plan.items.length > 0 && (
-            <p className="mt-2 max-w-[76ch] text-[12px] leading-relaxed text-ash">
-              {verify
-                ? 'Check again after your agent makes another change. A change that fails is marked on its card.'
-                : 'Recommended changes are selected. Your agent works on a branch and reverts anything that breaks the app.'}
-            </p>
-          )}
-          <div className="mt-4 border-t border-seam">
-            {plan.items.length > 0 ? (
-              plan.items.map((item: CarbonItem, index) => {
+        <Step
+          id="carbon-step"
+          step={2}
+          title="What to change"
+          description={
+            plan.items.length > 0
+              ? `${plan.items.length} ${plan.items.length === 1 ? 'change' : 'changes'}, strongest first. ${
+                  verify
+                    ? 'Check again after your agent makes another change. A change that fails is marked on its card.'
+                    : 'Recommended changes are selected.'
+                }`
+              : 'Nothing to change'
+          }
+        >
+          {plan.items.length > 0 ? (
+            <div>
+              {plan.items.map((item: CarbonItem, index) => {
                 const verdict = verdicts.get(item.id)
                 return (
                   <PlanItemCard
@@ -605,53 +610,33 @@ export function Carbon({ status }: { status: CoreStatus }) {
                     onToggle={toggleItem}
                   />
                 )
-              })
-            ) : (
-              <p className="max-w-[70ch] py-6 text-[13px] leading-relaxed text-ash">
-                Nothing to harden from what Sentinel can see. Rescan after you change the app.
-              </p>
-            )}
+              })}
+            </div>
+          ) : (
+            <p className="max-w-[70ch] text-[13px] leading-relaxed text-ash">
+              Nothing to harden from what Sentinel can see. Rescan after you change the app.
+            </p>
+          )}
+          <div className="mt-6 flex flex-col gap-3">
+            <RejectedDisclosure plan={plan} />
+            <OriginNote plan={plan} />
           </div>
-        </section>
+        </Step>
 
-        <div className="mt-6">
-          <RejectedDisclosure plan={plan} />
-          <OriginNote plan={plan} />
-        </div>
-      </>
-    )
-  }
-
-  return (
-    <>
-      <p role="status" className="sr-only">
-        {announcement}
-      </p>
-
-      {content}
-
-      {showFooter && plan && (
-        <>
-          <div aria-hidden className="h-16" />
-          <div
-            data-carbon-footer
-            className="sticky bottom-0 z-20 -mx-6 border-t border-seam bg-void px-6 py-3"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <p className="text-sm text-ivory">
-                {plan.items.length > 0
-                  ? `${selected.size} of ${plan.items.length} ${
-                      plan.items.length === 1 ? 'change' : 'changes'
-                    } selected`
-                  : 'Nothing to change — rescan after you change the app.'}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
+        <Step
+          id="carbon-step"
+          step={3}
+          title="Apply"
+          description={
+            verify
+              ? 'Check again after your agent makes another change. Carbon measures the copy and runs your checks.'
+              : 'Your agent works on a branch and reverts anything that breaks the app.'
+          }
+          action={
+            launched ? undefined : (
+              <>
                 {verify ? (
-                  <Button
-                    variant="primary"
-                    onClick={check}
-                    loading={carbon.starting === 'verify'}
-                  >
+                  <Button variant="primary" onClick={check} loading={carbon.starting === 'verify'}>
                     Check my app
                   </Button>
                 ) : plan.items.length > 0 ? (
@@ -680,11 +665,29 @@ export function Carbon({ status }: { status: CoreStatus }) {
                 <Button variant="secondary" onClick={rescan} disabled={carbon.starting !== null}>
                   Rescan
                 </Button>
-              </div>
-            </div>
-          </div>
-        </>
-      )}
+              </>
+            )
+          }
+        >
+          <p className="text-sm text-ivory">
+            {plan.items.length > 0
+              ? `${selected.size} of ${plan.items.length} ${
+                  plan.items.length === 1 ? 'change' : 'changes'
+                } selected`
+              : 'Nothing to change — rescan after you change the app.'}
+          </p>
+        </Step>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
+
+      <Screen>{content}</Screen>
 
       <ScanConsentDialog
         open={consentOpen}

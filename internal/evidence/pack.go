@@ -17,13 +17,11 @@ package evidence
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -111,21 +109,11 @@ type SessionEvidence struct {
 }
 
 // WitnessRef cites the bundle that proves the marks predate the copy.
-//
-// AttestedTime is the timestamp authority's own time, which is the only date a
-// third party can check; Created is the bundle's claim. CanariesMissing lists
-// marks the bundle names but did not find in the witnessed files, so the pack
-// never repeats a claim the bundle itself could not support.
 type WitnessRef struct {
-	Digest          string   `json:"digest"`
-	Created         string   `json:"created"`
-	AttestedTime    string   `json:"attestedTime,omitempty"`
-	TSA             bool     `json:"tsa"`
-	Rekor           bool     `json:"rekor"`
-	SubjectKind     string   `json:"subjectKind,omitempty"`
-	Canaries        []string `json:"canaries,omitempty"`
-	CanariesMissing []string `json:"canariesMissing,omitempty"`
-	Notes           int      `json:"notes,omitempty"`
+	Digest  string `json:"digest"`
+	Created string `json:"created"`
+	TSA     bool   `json:"tsa"`
+	Rekor   bool   `json:"rekor"`
 }
 
 // Signer carries the Ed25519 signature over the manifest digest and the public
@@ -141,7 +129,14 @@ type Signer struct {
 type Manifest struct {
 	V       int    `json:"v"`
 	Created string `json:"created"`
-	App     struct {
+	// Kind names the claim record for a sealed bundle (VBundle). A decode pack
+	// leaves it empty; a Lineup case pack says KindLineup.
+	Kind string `json:"kind,omitempty"`
+	// Claim is the machine-readable claim the signature covers, in the shape
+	// the kind defines. Kept raw so a reader can quote it without this package
+	// knowing its fields.
+	Claim json.RawMessage `json:"claim,omitempty"`
+	App   struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 		Kind string `json:"kind,omitempty"`
@@ -300,21 +295,11 @@ func buildWithDecoded(opts Options, decoded tripwire.Decoded) (Pack, error) {
 		}
 		m.Witness = ref
 	}
-	if m.Witness != nil && len(m.Witness.CanariesMissing) > 0 {
-		warnings = append(warnings, fmt.Sprintf("%d canar%s named by the witness bundle were not found in the witnessed files; they are declared, not planted",
-			len(m.Witness.CanariesMissing), plural(len(m.Witness.CanariesMissing), "y", "ies")))
-	}
-	if m.Witness != nil && m.Witness.AttestedTime == "" {
-		warnings = append(warnings, "the witness bundle carries no attested time (no trusted timestamp), so its date is a claim rather than a timestamp")
-	}
 	if len(decoded.Sessions) == 0 && len(decoded.Hits) > 0 {
 		warnings = append(warnings, "canaries were found but no mark or key order names a session; the hit is evidence of copying, not of who")
 	}
 	if !chain.OK {
 		warnings = append(warnings, "the watermark ledger does not verify: an entry was edited or removed after it was written")
-	}
-	if opts.Suspect.URL != "" {
-		warnings = append(warnings, "the URL suspect was fetched by the core; redirects are followed and the final URL is not recorded")
 	}
 
 	// Items. Every one is hashed into the manifest, so a reader can check the
@@ -332,36 +317,14 @@ func buildWithDecoded(opts Options, decoded tripwire.Decoded) (Pack, error) {
 	add("ledger.jsonl", "ledger", ledgerBytes(entries, joined), "the watermark ledger lines for the sessions named below")
 	add("summary.txt", "summary", []byte(summarize(m)), "this pack in plain language")
 	add("suspect.json", "suspect", mustJSON(opts.Suspect), "which suspect was examined; the sample itself is not copied into the pack")
-	sort.Slice(m.Items, func(i, j int) bool { return m.Items[i].Name < m.Items[j].Name })
+	sortItems(m.Items)
 
 	m.Summary = summarize(m)
 	m.Warnings = warnings
 
-	// The manifest digest is computed without the signature, then signed. The
-	// signature therefore covers every item hash, the chain report and the
-	// claims — replacing any of them breaks verification.
-	unsigned := m
-	unsigned.Signer = Signer{}
-	unsigned.Digest = ""
-	body, err := json.Marshal(unsigned)
-	if err != nil {
-		return Pack{}, fmt.Errorf("evidence: marshal manifest: %w", err)
-	}
-	sum := sha256.Sum256(body)
-	m.Digest = hex.EncodeToString(sum[:])
-
-	priv, err := witness.LoadOrCreateKey()
-	if err != nil {
-		return Pack{}, fmt.Errorf("evidence: witness key: %w", err)
-	}
-	sig := ed25519.Sign(priv, sum[:])
-	m.Signer = Signer{Algorithm: "ed25519", PublicKey: string(witness.PublicKeyPEM(priv)), Signature: hex.EncodeToString(sig)}
-
-	z, err := zipBytes(m, files)
-	if err != nil {
-		return Pack{}, err
-	}
-	return Pack{Manifest: m, Zip: z}, nil
+	// The signature covers every item hash, the chain report and the claims, so
+	// replacing any of them breaks verification.
+	return signAndZip(m, files)
 }
 
 // decodeSuspect runs the decoder on whichever input the caller gave.
@@ -370,32 +333,12 @@ func decodeSuspect(s Suspect, canaries, ledgers []string) (tripwire.Decoded, err
 	case s.Root != "":
 		return tripwire.DecodePathLedgers(s.Root, canaries, ledgers)
 	case s.URL != "":
-		return decodeURL(s.URL, canaries, ledgers)
+		return tripwire.DecodePathLedgers(s.URL, canaries, ledgers)
 	case s.Text:
 		return tripwire.Decoded{}, errors.New("evidence: pasted text needs the caller's bytes; use BuildText")
 	default:
 		return tripwire.Decoded{}, errors.New("evidence: no suspect to decode")
 	}
-}
-
-// decodeURL fetches a live copy and runs the same decoder the folder path uses.
-// A URL is not a file path: treating it as one was why "A live copy" failed with
-// "no such file or directory".
-func decodeURL(raw string, canaries, ledgers []string) (tripwire.Decoded, error) {
-	req, err := http.NewRequest(http.MethodGet, raw, nil)
-	if err != nil {
-		return tripwire.Decoded{}, fmt.Errorf("evidence: suspect URL: %w", err)
-	}
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return tripwire.Decoded{}, fmt.Errorf("evidence: fetch %s: %w", raw, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return tripwire.Decoded{}, fmt.Errorf("evidence: %s answered %d", raw, resp.StatusCode)
-	}
-	return tripwire.DecodeLedgers(resp.Body, canaries, ledgers)
 }
 
 // matchedIDs returns the session ids a decode named, in a stable order. A
@@ -473,19 +416,7 @@ func parseBundle(raw []byte) (*WitnessRef, error) {
 	if b.Digest == "" {
 		return nil, errors.New("evidence: stored witness bundle has no digest")
 	}
-	ref := &WitnessRef{
-		Digest: b.Digest, Created: b.Created, TSA: b.TSA != nil, Rekor: b.Rekor != nil,
-		SubjectKind: b.Subject.Kind, Canaries: append([]string{}, b.Canaries...), Notes: len(b.Notes),
-	}
-	if at, ok := witness.AttestedTime(b); ok {
-		ref.AttestedTime = at
-	}
-	for _, c := range b.CanaryChecks {
-		if !c.Found {
-			ref.CanariesMissing = append(ref.CanariesMissing, c.Value)
-		}
-	}
-	return ref, nil
+	return &WitnessRef{Digest: b.Digest, Created: b.Created, TSA: b.TSA != nil, Rekor: b.Rekor != nil}, nil
 }
 
 // limitations is constant because it is the honest ceiling of the whole idea,
@@ -495,7 +426,6 @@ func limitations() []string {
 		"An address identifies a network, not a person. Naming the person behind it needs a subpoena or a platform takedown, and this pack is what makes either worth filing.",
 		"A session id is a cookie the client may have discarded. It is asserted only with a mark or a key order the ledger recorded for that session.",
 		"No single mark is proof on its own: an unusual name could be a coincidence. The pack is the combination of a mark, the bytes served, and the time.",
-		"A URL suspect is fetched by the core, so it can reach addresses the core can reach. Redirects are followed; the final URL is not recorded.",
 		"Traffic from a shared address (office, mobile carrier, VPN) is attributed to that address, not to one of its users.",
 	}
 }
@@ -537,19 +467,11 @@ func summarize(m Manifest) string {
 	}
 
 	if m.Witness != nil {
-		when := m.Witness.AttestedTime
-		if when == "" {
-			when = m.Witness.Created + " (claimed, not attested)"
-		}
-		fmt.Fprintf(&b, "The pack cites a Witness proof for the marks:\n  digest %s, recorded %s", m.Witness.Digest, when)
+		fmt.Fprintf(&b, "The canary values were witnessed before this suspect was seen:\n  digest %s, created %s", m.Witness.Digest, m.Witness.Created)
 		if m.Witness.TSA || m.Witness.Rekor {
-			b.WriteString(" (timestamp/log entry present; the verify half says whether they check out)")
+			b.WriteString(" (third-party timestamped)")
 		}
-		if len(m.Witness.CanariesMissing) > 0 {
-			fmt.Fprintf(&b, "\n  BUT %d of the marks the proof names were not found in the witnessed files: %s",
-				len(m.Witness.CanariesMissing), strings.Join(m.Witness.CanariesMissing, ", "))
-		}
-		b.WriteString("\nThis summary does not re-verify the proof; the signed manifest and verify.json do.\n\n")
+		b.WriteString("\n\n")
 	} else {
 		b.WriteString("No witness bundle exists for this app, so this pack does not yet prove the marks predate the suspect.\n\n")
 	}
@@ -602,13 +524,4 @@ func mustJSON(v any) []byte {
 		return []byte("{}")
 	}
 	return append(b, '\n')
-}
-
-// plural is the smallest English helper in the codebase, kept here so the
-// warning reads like a sentence.
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }

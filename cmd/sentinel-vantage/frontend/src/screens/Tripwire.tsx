@@ -17,11 +17,13 @@ import { AgentLaunch } from '../components/agent/AgentLaunch'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { Callout } from '../components/screen/Callout'
+import { EmptyState } from '../components/screen/EmptyState'
+import { Screen } from '../components/screen/Panel'
 import { ApplyMarksDialog } from '../components/tripwire/ApplyMarksDialog'
 import { DecodeSection } from '../components/tripwire/DecodeSection'
 import { MarksTable } from '../components/tripwire/MarksTable'
-import { StepCard } from '../components/tripwire/StepCard'
+import { Step } from '../components/screen/Step'
 import { AUTO_KINDS } from '../components/tripwire/kinds'
 
 type Problem = { message: string; hint: string; unavailable?: boolean }
@@ -114,10 +116,10 @@ function consentHint(aiError: string): string {
 
 function ErrorNote({ error }: { error: Problem }) {
   return (
-    <div role="alert" className="rounded-md border border-ember/40 bg-void px-4 py-3">
-      <p className="text-sm text-ember">{error.message}</p>
-      <p className="mt-1 text-xs text-ash">{error.hint}</p>
-    </div>
+    <Callout tone="ember" role="alert">
+      <p>{error.message}</p>
+      <p className="mt-1 text-[12px] text-ash">{error.hint}</p>
+    </Callout>
   )
 }
 
@@ -165,6 +167,8 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
   const [checkStale, setCheckStale] = useState(false)
 
   const [launched, setLaunched] = useState(false)
+  /** Marks a pasted copy carried, from "Check a suspected copy"; null until one was decoded. */
+  const [foundInCopies, setFoundInCopies] = useState<number | null>(null)
 
   /** One sentence per action for screen readers; the visible panels say the rest. */
   const [announcement, setAnnouncement] = useState('')
@@ -328,13 +332,10 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
 
   if (apps.length === 0) {
     return (
-      <Card className="py-10 text-center">
-        <CardTitle className="text-base">Nothing to mark yet</CardTitle>
-        <CardBody className="mx-auto mt-2 max-w-md">
-          Add an app on the Apps screen first — a source folder so the marks can go into the code, or
-          a link so they travel on the wire.
-        </CardBody>
-      </Card>
+      <EmptyState title="Nothing to mark yet">
+        Add an app on the Apps screen first — a source folder so the marks can go into the code, or a link so
+        they travel on the wire.
+      </EmptyState>
     )
   }
 
@@ -344,9 +345,10 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
         {announcement}
       </p>
 
-      <div className="space-y-5">
+      <Screen>
         {/* ---------------------------------------------------------- step 1 */}
-        <StepCard
+        <Step
+          id="tripwire-step"
           step={1}
           title="Make marks"
           description="Sentinel reads your app and writes marks that look like its own text, data and code."
@@ -388,7 +390,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
           )}
 
           {hasCanaries && (
-            <p className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ash">
+            <p className="mt-3 flex flex-wrap items-center gap-2 text-[12px] text-ash">
               <Badge tone={aiCount !== null && aiCount > 0 ? 'gold' : 'ash'}>
                 {aiCount !== null && aiCount > 0
                   ? `${aiCount} of ${canaries.length} written by AI from your app`
@@ -399,10 +401,11 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
               {aiError !== null && <span>{consentHint(aiError)}</span>}
             </p>
           )}
-        </StepCard>
+        </Step>
 
         {/* ---------------------------------------------------------- step 2 */}
-        <StepCard
+        <Step
+          id="tripwire-step"
           step={2}
           title="Your marks"
           description="Each mark is a value that has to appear in the copy exactly. Where it goes is the spot an agent reading your app will pick it up from."
@@ -442,17 +445,18 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
               )}
             </>
           )}
-        </StepCard>
+        </Step>
 
         {/* ---------------------------------------------------------- step 3 */}
-        <StepCard
+        <Step
+          id="tripwire-step"
           step={3}
           title="Put them in your app"
           description="Your agent places every mark where it ships. Sentinel can place the code, style and page-tag marks itself."
           done={Boolean(applied) || launched}
           action={
-            <div className="flex flex-col items-end gap-1">
-              <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="flex flex-col items-start gap-1 lg:items-end">
+              <div className="flex flex-wrap items-center gap-2 lg:justify-end">
                 <AgentLaunch
                   appId={selected ?? 0}
                   items={['T-canaries']}
@@ -480,7 +484,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
                 </Button>
               </div>
               {!hasFolder && (
-                <p className="text-[11px] text-ash">
+                <p className="text-[12px] text-ash lg:text-right">
                   Add the source folder on Apps to put marks in the code.
                 </p>
               )}
@@ -499,11 +503,8 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
               </p>
 
               {applied && (
-                <div
-                  role="status"
-                  className="rounded-md border border-verdigris/40 bg-void px-4 py-3"
-                >
-                  <p className="text-sm text-verdigris">
+                <Callout tone="verdigris" role="status">
+                  <p>
                     {applied.branch ? (
                       <>
                         Patch committed on branch{' '}
@@ -520,20 +521,20 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
                   {applied.branch && (
                     <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-ash">
                       <span>Review it with</span>
-                      <code className="rounded border border-seam bg-void px-2 py-0.5 font-mono text-[11px] text-ivory">
+                      <code className="border border-seam px-2 py-0.5 font-mono text-[11px] text-ivory">
                         git diff {applied.from ?? '<branch>'}..{applied.branch}
                       </code>
                       <span>then merge or delete it.</span>
                     </p>
                   )}
-                </div>
+                </Callout>
               )}
 
-              <div className="border-t border-seam/60 pt-3">
+              <div className="border-t border-seam/60 pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-[12px] font-medium text-ivory">Check</h3>
-                    <p className="mt-0.5 max-w-[60ch] text-[11px] leading-snug text-ash">
+                    <h3 className="text-[13px] font-medium text-ivory">Check</h3>
+                    <p className="mt-0.5 max-w-[60ch] text-[12px] leading-snug text-ash">
                       {hasFolder
                         ? 'Builds your app and looks for every mark in what ships. Nothing leaves this machine.'
                         : 'Fetches your live app and looks for every mark in what it hands out.'}
@@ -583,10 +584,10 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
               </div>
             </div>
           )}
-        </StepCard>
+        </Step>
 
-        <DecodeSection onAnnounce={setAnnouncement} />
-      </div>
+        <DecodeSection onAnnounce={setAnnouncement} onDecoded={setFoundInCopies} />
+      </Screen>
 
       <ConfirmDialog
         open={confirmRegenerate}

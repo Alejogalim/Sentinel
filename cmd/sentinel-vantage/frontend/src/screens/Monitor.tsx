@@ -14,7 +14,10 @@ import { useCore } from '../lib/useCore'
 import { useEvents } from '../lib/useEvents'
 import { openExternal } from '../lib/openExternal'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardTitle } from '../components/ui/card'
+import { Callout } from '../components/screen/Callout'
+import { EmptyState } from '../components/screen/EmptyState'
+import { Screen } from '../components/screen/Panel'
+import { Step } from '../components/screen/Step'
 import { ClientDrawer } from '../components/perimeter/ClientDrawer'
 import { ClientsPanel, type PerimeterWindow } from '../components/perimeter/ClientsPanel'
 import { NeedsYou } from '../components/perimeter/NeedsYou'
@@ -24,7 +27,7 @@ import { PerimeterSetup } from '../components/perimeter/PerimeterSetup'
 import { PolicyPanel } from '../components/perimeter/PolicyPanel'
 import { ProtectionStrip } from '../components/perimeter/ProtectionStrip'
 import { SelfTestResult } from '../components/perimeter/SelfTestResult'
-import { problemOf, shortId } from '../components/perimeter/format'
+import { num, problemOf, shortId } from '../components/perimeter/format'
 import { navigateTo } from '../components/perimeter/nav'
 
 function describeOutcome(event: CoreEvent, who: string): string {
@@ -362,124 +365,115 @@ export function Monitor() {
   const publicUrl = overview?.status?.publicUrl || overview?.target?.publicUrl || ''
   const appName = app?.name || overview?.status?.app || 'this app'
   const noServer = overview !== null && !overview.hasServer
+  const needs = overview?.hasServer ? (overview.needsYou ?? []) : []
+  // "Needs you" is numbered only when it has something to show, so the later steps move with it.
+  const needsStep = needs.length > 0 ? 2 : null
+  const clientsStep = needsStep === null ? 2 : 3
+  const outcomesStep = clientsStep + 1
 
   return (
-    <section className="space-y-5" aria-label="Perimeter">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <p className="max-w-[68ch] text-[13px] leading-[1.55] text-ash">
-          If your app has a server, Perimeter sits in front of it: it stops whoever takes your data
-          in bulk, marks what they took, and tells you.
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={!publicUrl}
-            title={publicUrl || 'Set the public URL in the setup card'}
-            onClick={() => publicUrl && openExternal(publicUrl)}
-          >
-            Open protected app
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            loading={selfTestBusy}
-            disabled={!connected || selfTestBusy}
-            onClick={() => void runSelfTest()}
-          >
-            Run self-test
-          </Button>
-        </div>
-      </div>
-
+    <Screen label="Perimeter">
       {core.status !== 'online' ? (
-        <Card className="py-10 text-center">
-          <CardTitle className="text-base">The Vantage core is not running</CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-[52ch] text-[13px]">
-            Perimeter is read through the local core on :7710. Start Sentinel and this screen fills
-            in from the gateway.
-          </CardBody>
-        </Card>
+        <EmptyState title="The Vantage core is not running">
+          Perimeter is read through the local core on :7710. Start Sentinel and this screen fills in from the
+          gateway.
+        </EmptyState>
       ) : selectedId === null ? (
-        <Card className="py-10 text-center">
-          <CardTitle className="text-base">
-            {apps.length === 0 ? 'No app to protect yet' : 'No app selected'}
-          </CardTitle>
-          <CardBody className="mx-auto mt-2 max-w-[56ch] text-[13px]">
-            {apps.length === 0
-              ? 'Add the app whose server you want a gateway in front of. Perimeter reads it from the core.'
-              : 'Pick an app in the bar above; Perimeter follows the app the whole shell has selected.'}
-          </CardBody>
-          {apps.length === 0 && (
-            <Button variant="secondary" size="sm" className="mt-4" onClick={() => navigateTo('apps')}>
-              Open Apps
-            </Button>
-          )}
-        </Card>
+        <EmptyState
+          title={apps.length === 0 ? 'No app to protect yet' : 'No app selected'}
+          action={
+            apps.length === 0 ? (
+              <Button variant="secondary" onClick={() => navigateTo('apps')}>
+                Open Apps
+              </Button>
+            ) : undefined
+          }
+        >
+          {apps.length === 0
+            ? 'Add the app whose server you want a gateway in front of. Perimeter reads it from the core.'
+            : 'Pick an app in the bar above; Perimeter follows the app the whole shell has selected.'}
+        </EmptyState>
       ) : overviewError ? (
-        <Card className="py-8">
-          <CardTitle className="text-base">Perimeter is not available from this core</CardTitle>
-          <CardBody className="mt-2">
-            <p role="alert" className="text-[13px] text-ember">
-              {overviewError}
-            </p>
-            <Button variant="secondary" size="sm" className="mt-3" onClick={() => void loadOverview()}>
+        <EmptyState
+          title="Perimeter is not available from this core"
+          action={
+            <Button variant="secondary" onClick={() => void loadOverview()}>
               Try again
             </Button>
-          </CardBody>
-        </Card>
+          }
+        >
+          <p role="alert" className="text-ember">
+            {overviewError}
+          </p>
+        </EmptyState>
       ) : (
         <>
-          <ProtectionStrip overview={overview} loading={overviewLoading} />
+          <Step
+            id="perimeter-step"
+            step={1}
+            title="Put Perimeter in front"
+            description="If your app has a server, Perimeter sits in front of it: it stops whoever takes your data in bulk, marks what they took, and tells you."
+            action={
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!publicUrl}
+                  title={publicUrl || 'Set the public URL in the setup card'}
+                  onClick={() => publicUrl && openExternal(publicUrl)}
+                >
+                  Open protected app
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  loading={selfTestBusy}
+                  disabled={!connected || selfTestBusy}
+                  onClick={() => void runSelfTest()}
+                >
+                  Run self-test
+                </Button>
+              </>
+            }
+          >
+            <ProtectionStrip overview={overview} loading={overviewLoading} />
 
-          {overview && (
-            <NeedsYou
-              items={overview.hasServer ? overview.needsYou ?? [] : []}
-              busy={needsBusy || selfTestBusy}
-              onAction={runNeeds}
-            />
-          )}
+            {selfTestError && (
+              <Callout tone="ember" role="alert" className="mt-4">
+                {selfTestError}
+              </Callout>
+            )}
+            {selfTest && <SelfTestResult result={selfTest} />}
 
-          {selfTestError && (
-            <p role="alert" className="rounded-md border border-ember/40 bg-basalt px-4 py-3 text-[13px] text-ember">
-              {selfTestError}
-            </p>
-          )}
-          {selfTest && <SelfTestResult result={selfTest} />}
+            {notice && (
+              <Callout role="status" className="mt-4 text-[12px]">
+                {notice}
+              </Callout>
+            )}
 
-          {notice && (
-            <p role="status" className="rounded-md border border-seam/60 bg-basalt px-4 py-2 text-[12px] text-ash">
-              {notice}
-            </p>
-          )}
-
-          {noServer && (
-            <Card className="py-8">
-              <CardTitle className="text-base">No traffic to protect</CardTitle>
-              <CardBody className="mt-2 max-w-[62ch]">
-                <p className="text-[13px] leading-[1.55]">
+            {noServer && (
+              <div className="mt-5">
+                <h3 className="text-[13px] font-medium text-ivory">No traffic to protect</h3>
+                <p className="mt-1 max-w-[64ch] text-[13px] leading-[1.55] text-ash">
                   This app has no server URL — protect its files with Fortify.
                 </p>
                 <Button
-                  variant="secondary"
-                  size="sm"
                   className="mt-3"
+                  variant="secondary"
                   onClick={() => navigateTo('fortify', 'dragnet')}
                 >
                   Open Fortify
                 </Button>
-              </CardBody>
-            </Card>
-          )}
+              </div>
+            )}
 
-          {overview && overview.hasServer && !connected && (
-            overview.target?.kind === 'local' ? (
-              <Card className="py-6">
-                <CardTitle className="text-base">The local gateway is not answering</CardTitle>
-                <CardBody className="mt-2 max-w-[64ch]">
-                  <p className="text-[13px] leading-[1.55]">
+            {overview && overview.hasServer && !connected &&
+              (overview.target?.kind === 'local' ? (
+                <div className="mt-5">
+                  <h3 className="text-[13px] font-medium text-ivory">The local gateway is not answering</h3>
+                  <p className="mt-1 max-w-[64ch] text-[13px] leading-[1.55] text-ash">
                     Perimeter runs next to your app. Start it on{' '}
                     <span className="font-mono text-ivory">{overview.target.adminUrl || 'the local admin port'}</span>{' '}
                     and this screen fills in.
@@ -489,56 +483,89 @@ export function Monitor() {
                       {overview.target.lastError}
                     </p>
                   )}
-                  <Button variant="secondary" size="sm" className="mt-3" onClick={() => void loadOverview()}>
+                  <Button
+                    className="mt-3"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void loadOverview()}
+                  >
                     Retry
                   </Button>
-                </CardBody>
-              </Card>
-            ) : (
-              <div ref={setupRef}>
-                <PerimeterSetup
-                  key={selectedId ?? 'none'}
-                  appId={selectedId ?? 0}
-                  appName={appName}
-                  appUrl={app?.url}
-                  hasFolder={Boolean(app?.hasFolder)}
-                  overview={overview}
-                  onChanged={() => void loadOverview()}
-                  onSelfTest={() => void runSelfTest()}
-                  selfTestBusy={selfTestBusy}
-                  selfTestDone={selfTest !== null}
-                />
-              </div>
-            )
+                </div>
+              ) : (
+                <div ref={setupRef} className="mt-5">
+                  <PerimeterSetup
+                    key={selectedId ?? 'none'}
+                    appId={selectedId ?? 0}
+                    appName={appName}
+                    appUrl={app?.url}
+                    hasFolder={Boolean(app?.hasFolder)}
+                    overview={overview}
+                    onChanged={() => void loadOverview()}
+                    onSelfTest={() => void runSelfTest()}
+                    selfTestBusy={selfTestBusy}
+                    selfTestDone={selfTest !== null}
+                  />
+                </div>
+              ))}
+          </Step>
+
+          {needsStep !== null && (
+            <Step
+              id="perimeter-step"
+              step={needsStep}
+              title="Needs you"
+              description={`${num(needs.length)} to do.`}
+            >
+              <NeedsYou items={needs} busy={needsBusy || selfTestBusy} onAction={runNeeds} />
+            </Step>
           )}
 
           {connected && (
             <>
-              <ClientsPanel
-                clients={clients}
-                window={clientsWindow}
-                onWindowChange={setClientsWindow}
-                loading={clientsLoading}
-                error={clientsError}
-                onRetry={() => void loadClients()}
-                onOpen={setDrawerClient}
-                selectedId={drawerClient}
-              />
+              <Step
+                id="perimeter-step"
+                step={clientsStep}
+                title="Clients"
+                description={
+                  clientsLoading && clients.length === 0
+                    ? 'Reading clients…'
+                    : `${num(clients.length)} in the last ${clientsWindow}.`
+                }
+              >
+                <ClientsPanel
+                  clients={clients}
+                  window={clientsWindow}
+                  onWindowChange={setClientsWindow}
+                  loading={clientsLoading}
+                  error={clientsError}
+                  onRetry={() => void loadClients()}
+                  onOpen={setDrawerClient}
+                  selectedId={drawerClient}
+                />
+              </Step>
 
-              <Outcomes
-                activity={activity}
-                window={activityWindow}
-                onWindowChange={setActivityWindow}
-                loading={activityLoading}
-                error={activityError}
-                onRetry={() => void loadActivity()}
-                events={outcomeEvents}
-                clients={clients}
-                quiet24={quiet24}
-                onOpenClient={setDrawerClient}
-              />
+              <Step
+                id="perimeter-step"
+                step={outcomesStep}
+                title="What happened"
+                description="Outcomes only."
+              >
+                <Outcomes
+                  activity={activity}
+                  window={activityWindow}
+                  onWindowChange={setActivityWindow}
+                  loading={activityLoading}
+                  error={activityError}
+                  onRetry={() => void loadActivity()}
+                  events={outcomeEvents}
+                  clients={clients}
+                  quiet24={quiet24}
+                  onOpenClient={setDrawerClient}
+                />
+              </Step>
 
-              {selectedId !== null && <PolicyPanel key={selectedId} appId={selectedId} />}
+              {selectedId !== null && <PolicyPanel key={selectedId} appId={selectedId} step={outcomesStep + 1} />}
             </>
           )}
         </>
@@ -561,6 +588,6 @@ export function Monitor() {
           onDismiss={() => setToast(null)}
         />
       )}
-    </section>
+    </Screen>
   )
 }
