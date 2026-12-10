@@ -11,6 +11,7 @@ import {
   type NightscopeStatus,
 } from '../lib/api'
 import { useAppSelection } from '../lib/appSelection'
+import { cn } from '../lib/utils'
 import type { AppView } from '../lib/useApps'
 import type { CoreStatus } from '../lib/useCore'
 import { sourceCards, type RunLike, type SourceName } from '../lib/nightscopeSources'
@@ -686,11 +687,19 @@ export function Nightscope({
             </summary>
             <div className="border-t border-seam p-6">
               {lastRun ? (
-                <ul className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+                <ul className="grid gap-2 text-xs sm:grid-cols-2">
                   {cards.map((card) => (
-                    <li key={card.name} className="flex items-center justify-between gap-3 border-b border-seam/40 py-1 last:border-0">
+                    <li
+                      key={card.name}
+                      className="flex items-center justify-between gap-3 border border-seam/70 px-3 py-2"
+                    >
                       <span className="text-ash">{card.label}</span>
-                      <span className="text-right text-ivory">
+                      <span
+                        className={cn(
+                          'text-right',
+                          card.lastSearched ? 'text-ivory' : 'text-ash-dim',
+                        )}
+                      >
                         {card.lastSearched === undefined
                           ? 'not run'
                           : card.lastSearched
