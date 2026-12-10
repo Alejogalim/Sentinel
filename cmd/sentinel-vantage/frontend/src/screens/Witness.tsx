@@ -3,9 +3,9 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Copy,
   Download,
   FileCheck2,
-  Fingerprint,
   Minus,
   ShieldCheck,
 } from 'lucide-react'
@@ -15,6 +15,9 @@ import { useAppSelection } from '../lib/appSelection'
 import type { CoreStatus } from '../lib/useCore'
 import type { EventsState } from '../lib/useEvents'
 import { EvidencePanel } from '../components/EvidencePanel'
+import { RecordSummary } from '../components/witness/RecordSummary'
+import { VersionRow } from '../components/witness/VersionRow'
+import { compareReason, firstStamped, rekorLabel, verifyCommand } from '../components/witness/model'
 import { Toaster, type Toast } from '../components/dragnet/Toaster'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -81,13 +84,6 @@ function readProblem(e: unknown, what: 'list' | 'record' | 'snapshot' = 'record'
   }
 }
 
-/** Local, human date; an unreadable ISO value is shown as-is. */
-function stamp(iso: string) {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-}
-
 /** UTC is the unambiguous form a receipt and a third party should read. */
 function stampUTC(iso: string) {
   const d = new Date(iso)
@@ -100,7 +96,7 @@ function stampUTC(iso: string) {
 }
 
 function shortDigest(digest: string) {
-  return digest.length > 26 ? `${digest.slice(0, 16)}…${digest.slice(-8)}` : digest
+  return digest.length > 16 ? `${digest.slice(0, 8)}…${digest.slice(-4)}` : digest
 }
 
 /** A fingerprint is easier to compare in four-character groups. */
@@ -187,11 +183,16 @@ function statusOf(version: Version, check?: CheckRecord): ProofStatus {
     // (for example a claimed date far from the attested one) says so instead
     // of hiding the warning behind the badge.
     if ((r.problems?.length ?? 0) > 0) {
-      return { kind: 'warning', label: 'Checked · warning', tone: 'amber' }
+      const n = r.problems?.length ?? 0
+      return {
+        kind: 'warning',
+        label: `Verified · ${plural(n, 'note')}`,
+        tone: 'amber',
+      }
     }
     return { kind: 'verified', label: 'Verified', tone: 'verdigris' }
   }
-  return { kind: 'problem', label: 'Proof problem', tone: 'ember' }
+  return { kind: 'problem', label: 'Check failed', tone: 'amber' }
 }
 
 function changedCount(check?: CheckRecord) {
@@ -205,29 +206,38 @@ function sizeLabel(b: WitnessView) {
 
 function receiptText(version: Version, check: CheckRecord | undefined, appName: string): string {
   const v = version.proof
+  const first = firstStamped(version)
+  const firstAttested = first.tsaGenTime ?? first.created
   const lines: string[] = []
-  lines.push(`Proof of ${v.subjectName || appName || 'this app'}`)
+  lines.push(`Proof for ${v.subjectName || appName || 'this app'}`)
   lines.push('')
   lines.push(`Recorded: ${stampUTC(v.created)}`)
   if (version.views.length > 1) {
-    lines.push(`First recording: ${stampUTC(version.first.created)}`)
+    lines.push(`First recording: ${stampUTC(version.first.created)}${version.first.legacy ? ' (claimed)' : ''}`)
     lines.push(`This receipt quotes the proof recorded on ${stampUTC(v.created)}; the first recording is named for the history.`)
   }
   lines.push(`Content fingerprint: ${v.contentDigest}`)
   lines.push(`Proof file digest: ${v.digest}`)
   if (v.legacy) {
-    lines.push('This is a legacy v1 proof: the recorded date is the owner’s claim and')
-    lines.push('is not covered by the digest. The token time is the checkable date.')
+    lines.push('This is an older proof format: the recorded time, notes and mark locations')
+    lines.push('were typed in and are not covered by the digest. The stamped time is checkable.')
   }
   const tsaVerified = Boolean(check?.result.tsa)
   if (v.tsa) {
     const when = v.tsaGenTime ? stampUTC(v.tsaGenTime) : 'time not recorded'
-    lines.push(tsaVerified ? `Time signed: ${authorityName(v.tsaUrl)} · ${when}` : `Timestamp recorded: ${authorityName(v.tsaUrl)} · ${when} (not checked)`)
+    const authority = authorityName(v.tsaUrl)
+    lines.push(
+      check?.result
+        ? `Time signed: ${authority} · ${when}${tsaVerified ? '' : ' (check failed)'}`
+        : `Timestamp recorded: ${authority} · ${when} (not checked)`,
+    )
   } else {
     lines.push('Timestamp recorded: none')
   }
   if (v.rekor) {
-    lines.push(`Public log: entry ${v.rekorUuid || 'recorded'}${v.rekorIndex !== undefined && v.rekorIndex > 0 ? ` (#${v.rekorIndex})` : ''}`)
+    const idx = v.rekorIndex !== undefined ? ` (#${v.rekorIndex})` : ''
+    const suffix = check?.result ? (check.result.rekor ? '' : ' (check failed)') : ' (not checked)'
+    lines.push(`Public log: entry ${v.rekorUuid || 'recorded'}${idx}${suffix}`)
   } else {
     lines.push('Public log: none')
   }
@@ -261,8 +271,11 @@ function receiptText(version: Version, check: CheckRecord | undefined, appName: 
   lines.push('')
   lines.push('What this proves')
   if (check?.result.ok && check.result.tsa && check.result.rekor) {
-    const attested = v.tsaGenTime ? stampUTC(v.tsaGenTime) : stampUTC(v.created)
-    lines.push(`This exact version existed by ${attested}.`)
+    lines.push(
+      first.tsaGenTime
+        ? `This version existed by ${stampUTC(firstAttested)}.`
+        : `This version was recorded on ${stampUTC(firstAttested)}; that time is not signed.`,
+    )
     lines.push('The timestamp authority signed that time and the public log recorded the')
     lines.push('proof-file digest, which covers the content fingerprint.')
     if (check.result.subjectChecked && check.result.matchesCurrent) {
@@ -320,8 +333,8 @@ export function Witness({
   const [showEvidence, setShowEvidence] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const [toasts, setToasts] = useState<Toast[]>([])
-  const detailTrigger = useRef<HTMLButtonElement | null>(null)
-  const receiptTrigger = useRef<HTMLButtonElement | null>(null)
+  const detailTrigger = useRef<HTMLElement | null>(null)
+  const receiptTrigger = useRef<HTMLElement | null>(null)
 
   const selectedRef = useRef<number | null>(selected)
   const listSeq = useRef(0)
@@ -497,23 +510,44 @@ export function Witness({
     .filter((b) => b.tsa && b.tsaGenTime)
     .sort((a, b) => Date.parse(a.tsaGenTime ?? '') - Date.parse(b.tsaGenTime ?? ''))[0]
   const latest = versions[0]?.latest
-  const loadingRecords = !ready && status !== 'offline' && listProblem === null
-  const cannotRead = ready && (status !== 'online' || listProblem !== null) && bundles.length === 0
+  const loadingRecords = selected !== null && status === 'online' && !ready && listProblem === null
+  const cannotRead =
+    selected !== null && versions.length === 0 && (status !== 'online' || listProblem !== null)
 
   return (
     <>
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div className="max-w-2xl">
-          <p className="text-[10px] uppercase tracking-widest text-ash">
-            Witness{app ? ` · ${app.name}` : ''}
-          </p>
-          <h2 className="mt-1 font-display text-[26px] leading-tight text-ivory">
-            Proof of what this app was
+        <div className="max-w-[64ch]">
+          <h2 className="text-[22px] font-semibold leading-tight text-ivory">
+            Proof for {app?.name ?? 'this app'}
           </h2>
           <p className="mt-1.5 max-w-xl text-[13px] leading-[1.55] text-ash">
-            Record a version before you ship or share it. Only fingerprints leave this machine — never
-            your code.
+            Record a version before you ship. Your code never leaves this machine.
           </p>
+          <details className="mt-2">
+            <summary className="cursor-pointer text-[12px] text-ash hover:text-ivory">
+              How this works
+            </summary>
+            <div className="mt-3 grid gap-3 text-[12px] leading-snug text-ash sm:grid-cols-3">
+              <p>
+                <span className="text-ivory">1 · Fingerprint.</span> Hash every file here. One byte
+                changes it.
+              </p>
+              <p>
+                <span className="text-ivory">2 · Stamp the time.</span> An outside service signs the
+                fingerprint; it never sees the files.
+              </p>
+              <p>
+                <span className="text-ivory">3 · Log it publicly.</span> A public log records the
+                fingerprint so anyone can check it later.
+              </p>
+            </div>
+            <p className="mt-3 max-w-2xl text-[11px] leading-snug text-ash">
+              Recorded: file names, fingerprints, mark locations and the time. Not recorded: file
+              contents, code or absolute paths. A changed app does not invalidate an old record; the
+              record describes that older version.
+            </p>
+          </details>
         </div>
         <div className="flex flex-col items-end gap-1.5">
           <Button
@@ -532,7 +566,7 @@ export function Witness({
             </p>
           ) : (
             <p className="max-w-[260px] text-right text-[11px] text-ash">
-              Hashes here. Only the fingerprint is sent.
+              Hashes here. Only the proof leaves this machine.
             </p>
           )}
         </div>
@@ -556,8 +590,8 @@ export function Witness({
       ) : null}
 
       {snapshotProblem && (
-        <div role="alert" className="mb-5 border border-ember/40 bg-basalt px-4 py-3">
-          <p className="text-sm text-ember">{snapshotProblem.message}</p>
+        <div role="alert" className="mb-5 border border-amber/40 bg-basalt px-4 py-3">
+          <p className="text-sm text-amber">{snapshotProblem.message}</p>
           <p className="mt-1 text-xs text-ash">{snapshotProblem.hint}</p>
         </div>
       )}
@@ -567,10 +601,10 @@ export function Witness({
           role={listProblem.unavailable ? 'status' : 'alert'}
           className={cn(
             'mb-5 border bg-basalt px-4 py-3',
-            listProblem.unavailable ? 'border-seam text-sm text-ash' : 'border-ember/40',
+            listProblem.unavailable ? 'border-seam text-sm text-ash' : 'border-amber/40',
           )}
         >
-          <p className={cn(listProblem.unavailable ? 'text-sm text-ash' : 'text-sm text-ember')}>
+          <p className={cn(listProblem.unavailable ? 'text-sm text-ash' : 'text-sm text-amber')}>
             <span className="font-medium text-ivory">{listProblem.message}</span> {listProblem.hint}
           </p>
         </div>
@@ -601,82 +635,26 @@ export function Witness({
         </section>
       ) : (
         <>
-          <section aria-labelledby="witness-hero" className="border border-seam bg-panel px-6 py-5">
-            <div className="flex flex-wrap items-end justify-between gap-5">
-              <div>
-                <p id="witness-hero" className="text-[10px] uppercase tracking-widest text-ash">
-                  {loadingRecords
-                    ? 'Reading records'
-                    : cannotRead
-                      ? 'Records unavailable'
-                      : firstSigned
-                        ? 'Earliest timestamped record'
-                        : earliest
-                          ? 'Earliest record'
-                          : 'No proof yet'}
-                </p>
-                <p className="mt-1 font-display text-[30px] leading-none text-ivory">
-                  {loadingRecords
-                    ? 'Reading…'
-                    : cannotRead
-                      ? 'Can’t read records'
-                      : firstSigned?.tsaGenTime
-                        ? stamp(firstSigned.tsaGenTime)
-                        : earliest
-                          ? stamp(earliest.created)
-                          : 'Nothing recorded'}
-                </p>
-                <p className="mt-2 text-xs text-ash">
-                  {loadingRecords
-                    ? 'Fetching this app’s recorded versions from the local core.'
-                    : cannotRead
-                      ? 'Start the local core on :7710 with make dev, then refresh. Existing records stay on disk.'
-                      : firstSigned
-                        ? `${checks[firstSigned.id]?.result.tsa ? 'Time signed by' : 'Timestamp recorded by'} ${authorityName(firstSigned.tsaUrl)}.`
-                        : earliest
-                          ? 'This record has no timestamp; the date is the machine’s claim.'
-                          : 'A record is a fingerprint plus an outside timestamp.'}
-                </p>
-              </div>
-              <div className="text-right text-xs text-ash">
-                <p>
-                  {plural(versions.length, 'version')} · {plural(bundles.length, 'recording')}
-                </p>
-                {latest && <p className="mt-1">Latest {stamp(latest.created)}</p>}
-              </div>
-            </div>
-
-            <details className="mt-4 border-t border-seam pt-3">
-              <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
-                How this works <span aria-hidden>▸</span>
-              </summary>
-              <div className="mt-3 grid gap-4 text-[12px] leading-snug text-ash sm:grid-cols-3">
-                <p>
-                  <span className="text-ivory">1 · Fingerprint.</span> Hash every file here. One byte
-                  changes it.
-                </p>
-                <p>
-                  <span className="text-ivory">2 · Sign the time.</span> An outside service signs the
-                  fingerprint; it never sees the files.
-                </p>
-                <p>
-                  <span className="text-ivory">3 · Log it publicly.</span> A public log records the
-                  fingerprint so anyone can check it later.
-                </p>
-              </div>
-              <p className="mt-3 max-w-2xl text-[11px] leading-snug text-ash">
-                Recorded: file names, fingerprints, any tracing marks, and the time. Not recorded: file
-                contents, code, or absolute paths. A changed app does not invalidate an old record; it
-                just means the record describes that older version.
-              </p>
-            </details>
-          </section>
+          <RecordSummary
+            versions={versions}
+            bundles={shownBundles}
+            firstSigned={firstSigned}
+            earliest={earliest}
+            latest={latest}
+            ready={ready}
+            cannotRead={cannotRead}
+          />
 
           <section aria-labelledby="witness-versions" className="mt-6">
-            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-3">
-              <h3 id="witness-versions" className="text-[11px] uppercase tracking-widest text-ash">
-                Recorded versions · {ready ? versions.length : '…'}
-              </h3>
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h3 id="witness-versions" className="text-[14px] font-semibold text-ivory">
+                  Versions{ready && versions.length > 0 ? ` · ${versions.length}` : ''}
+                </h3>
+                <p className="mt-0.5 text-[12px] text-ash">
+                  One row per set of files. Recordings of identical files stay one version.
+                </p>
+              </div>
               <Button
                 type="button"
                 variant="ghost"
@@ -688,161 +666,74 @@ export function Witness({
               </Button>
             </div>
 
-            {!ready || (listLoading && bundles.length === 0) ? (
-              <p role="status" className="text-sm text-ash">
-                Reading records…
-              </p>
+            {loadingRecords ? (
+              <div className="space-y-2">
+                <div className="h-[88px] animate-pulse border border-seam bg-panel motion-reduce:animate-none" aria-hidden />
+                <div className="h-[88px] animate-pulse border border-seam bg-panel motion-reduce:animate-none" aria-hidden />
+                <p role="status" className="sr-only">Reading records…</p>
+              </div>
             ) : versions.length === 0 ? (
               <div className="border border-seam bg-panel px-6 py-8">
-                <h4 className="text-sm font-semibold text-ivory">
+                <h4 className="text-[14px] font-semibold text-ivory">
                   {cannotRead ? 'Records can’t be read right now' : 'No proof yet'}
                 </h4>
-                <p className="mt-1.5 max-w-xl text-[13px] leading-snug text-ash">
+                <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-ash">
                   {cannotRead
                     ? 'The local core is not answering, so this screen cannot tell you whether records exist. Start it with make dev and refresh.'
                     : 'Record this version to prove it existed today. It takes a few seconds; your code never leaves this machine.'}
                 </p>
                 {!cannotRead && (
-                  <div className="mt-4 grid gap-3 text-[12px] leading-snug text-ash sm:grid-cols-3">
-                    <p>
-                      <span className="text-ivory">Fingerprint</span> · every file hashed locally.
-                    </p>
-                    <p>
-                      <span className="text-ivory">Signed time</span> · an outside authority attests the
-                      date.
-                    </p>
-                    <p>
-                      <span className="text-ivory">Public log</span> · a checkable receipt anyone can
-                      verify.
-                    </p>
-                  </div>
+                  <>
+                    <div className="mt-4 grid gap-3 text-[12px] leading-snug text-ash sm:grid-cols-3">
+                      <p>
+                        <span className="text-ivory">Fingerprint</span> · every file hashed locally.
+                      </p>
+                      <p>
+                        <span className="text-ivory">Stamped time</span> · an outside authority
+                        attests the date.
+                      </p>
+                      <p>
+                        <span className="text-ivory">Public log</span> · a checkable receipt anyone
+                        can verify.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="mt-4"
+                      onClick={() => void takeSnapshot()}
+                      disabled={status !== 'online' || selected === null || snapshotting || unavailable}
+                      loading={snapshotting}
+                    >
+                      Record this version
+                    </Button>
+                  </>
                 )}
               </div>
             ) : (
-              <div className="border border-seam bg-panel">
-                <ol className="divide-y divide-seam">
-                  {versions.map((version) => {
-                    const check = checks[version.proof.id]
-                    const state = statusOf(version, check)
-                    const changed = changedCount(check)
-                    const isChecking = checking === version.proof.id
-                    return (
-                      <li key={version.key} className="transition-colors hover:bg-raised/40">
-                        <div className="flex flex-wrap items-center gap-3 px-5 py-3.5">
-                          <button
-                            type="button"
-                            className="min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
-                            onClick={(e) => {
-                              detailTrigger.current = e.currentTarget
-                              setDetailFor(version)
-                            }}
-                          >
-                            <span className="block text-[13px] font-medium text-ivory">
-                              {stamp(version.views.length > 1 ? version.latest.created : version.first.created)}
-                            </span>
-                            <span className="mt-0.5 block text-[11px] text-ash">
-                              {version.proof.subjectName || app?.name || 'app'} · {sizeLabel(version.proof)}
-                              {version.views.length > 1
-                                ? ` · first ${stamp(version.first.created)} · ${plural(version.views.length, 'recording')}`
-                                : ''}
-                              {version.proof.legacy ? ' · legacy proof' : ''}
-                            </span>
-                            {changed > 0 && (
-                              <span className="mt-1 block text-[11px] text-amber">
-                                {version.proof.kind === 'url'
-                                  ? 'The page changed since this record'
-                                  : `${plural(changed, 'file')} changed since this record`}
-                              </span>
-                            )}
-                            {check?.result.subjectChecked === false && (
-                              <span className="mt-1 block text-[11px] text-amber">
-                                Not compared: {check.result.subjectError || 'the app is unavailable'}
-                              </span>
-                            )}
-                            {state.kind === 'warning' && (
-                              <span className="mt-1 block text-[11px] text-amber">
-                                Check passed with {(check?.result.problems?.length ?? 0) === 1 ? 'a warning' : `${check?.result.problems?.length} warnings`}
-                              </span>
-                            )}
-                            {state.kind === 'incomplete' && (
-                              <span className="mt-1 block text-[11px] text-amber">
-                                {!version.proof.tsa ? 'No timestamp' : 'No public log entry'}
-                                {' · record again when the service is reachable'}
-                              </span>
-                            )}
-                            {version.proof.kind === 'folder' &&
-                              (version.proof.canariesMissing?.length ?? 0) > 0 && (
-                                <span className="mt-1 block text-[11px] text-amber">
-                                  {plural(version.proof.canariesMissing!.length, 'mark')} not found in
-                                  the files
-                                </span>
-                              )}
-                          </button>
-                          <Badge tone={state.tone}>{state.label}</Badge>
-                          <div className="flex items-center gap-1">
-                            {state.kind === 'verified' || state.kind === 'warning' ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                aria-label={`Open the receipt for the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
-                                onClick={(e) => {
-                                  receiptTrigger.current = e.currentTarget
-                                  setReceiptFor(version)
-                                }}
-                              >
-                                Receipt
-                              </Button>
-                            ) : state.kind === 'incomplete' ? (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                aria-label={`Record a new version of the app recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
-                                onClick={() => void takeSnapshot()}
-                                disabled={status !== 'online' || snapshotting}
-                                loading={snapshotting}
-                              >
-                                Record again
-                              </Button>
-                            ) : (
-                              <Button
-                                type="button"
-                                variant="secondary"
-                                size="sm"
-                                aria-label={`Check the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
-                                onClick={() => void runCheck(version.proof.id)}
-                                disabled={status !== 'online' || checking !== null}
-                                loading={isChecking}
-                              >
-                                {isChecking ? 'Checking…' : 'Check'}
-                              </Button>
-                            )}
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              onClick={(e) => {
-                                detailTrigger.current = e.currentTarget
-                                setDetailFor(version)
-                              }}
-                              aria-label={`Open details for the proof recorded ${stamp(version.views.length > 1 ? version.latest.created : version.first.created)}`}
-                            >
-                              <ChevronDown className="size-4" strokeWidth={1.5} aria-hidden />
-                            </Button>
-                          </div>
-                        </div>
-                        {checkErrors[version.proof.id] && (
-                          <p role="alert" className="border-t border-ember/30 px-5 py-2 text-[11px] text-ember">
-                            {checkErrors[version.proof.id].message}{' '}
-                            <span className="text-ash">{checkErrors[version.proof.id].hint}</span>
-                          </p>
-                        )}
-                      </li>
-                    )
-                  })}
-                </ol>
-              </div>
+              <ol className="divide-y divide-seam border border-seam bg-panel">
+                {versions.map((version) => {
+                  const check = checks[version.proof.id]
+                  return (
+                    <VersionRow
+                      key={version.key}
+                      version={version}
+                      appName={app?.name ?? 'this app'}
+                      check={check}
+                      checkError={checkErrors[version.proof.id]}
+                      checking={checking === version.proof.id}
+                      busy={checking !== null || snapshotting}
+                      onOpen={(trigger) => {
+                        detailTrigger.current = trigger
+                        setDetailFor(version)
+                      }}
+                      onCheck={() => void runCheck(version.proof.id)}
+                      onRecordAgain={() => void takeSnapshot()}
+                    />
+                  )
+                })}
+              </ol>
             )}
           </section>
 
@@ -857,8 +748,7 @@ export function Witness({
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium text-ivory">Evidence packs</span>
                 <span className="mt-0.5 block text-[11px] text-ash">
-                  Name a copy and cite a proof. This is the “who copied us” artifact, separate from a
-                  record.
+                  Put this proof in a pack when you need to show who received the marked bytes.
                 </span>
               </span>
               <ChevronDown
@@ -1027,125 +917,200 @@ function ProofDetail({
   const notes = bundle?.notes ?? v.notes ?? []
   const files = bundle?.subject?.files ?? []
 
+  const legacy = Boolean(v.legacy)
+  const firstLegacy = Boolean(version.first.legacy)
+  const attested = v.tsaGenTime ?? v.created
+  const first = firstStamped(version)
+  const firstAttested = first.tsaGenTime ?? first.created
+  const firstFact = first.tsaGenTime
+    ? `first stamped ${stampUTC(firstAttested)}`
+    : `first recorded ${stampUTC(firstAttested)}`
+  const sameProof = first.id === v.id
+  const summary = !v.tsa
+    ? `This version was ${firstFact}. This proof has no signed timestamp.`
+    : result?.ok
+      ? sameProof
+        ? `This version existed by ${stampUTC(attested)}. ${authorityName(v.tsaUrl)} signed that time, and the public log recorded the same fingerprint.`
+        : `This version was ${firstFact}. This proof was stamped ${stampUTC(attested)} by ${authorityName(v.tsaUrl)}, and the public log recorded the same fingerprint.`
+      : result
+        ? 'The record is stored, but not every check passed. See what failed below.'
+        : sameProof
+          ? `This version was ${firstFact}. Check it to confirm the timestamp and public log.`
+          : `This version was ${firstFact}. This proof was stamped ${stampUTC(attested)} by ${authorityName(v.tsaUrl)}. Check it to confirm the record.`
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         aria-describedby="witness-detail-desc"
-        className="w-[min(720px,calc(100vw-2rem))] max-h-[85vh] overflow-y-auto"
+        className="w-[min(1040px,calc(100vw-2rem))] max-h-[90vh] overflow-y-auto"
       >
-        <DialogTitle>Proof of {v.subjectName || 'this app'}</DialogTitle>
+        <DialogTitle>Proof for {v.subjectName || 'this app'}</DialogTitle>
         <DialogDescription id="witness-detail-desc">
-          This proof was recorded {stampUTC(v.created)}
-          {version.views.length > 1
-            ? ` · ${version.views.length} recordings of this version · first ${stampUTC(version.first.created)}`
-            : ''}
+          The record, its checks, and today's copy.
         </DialogDescription>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Badge tone={state.tone}>{state.label}</Badge>
-          {result?.subjectChecked && !result.matchesCurrent && (
-            <span className="text-[11px] text-amber">
-              {v.kind === 'url' ? 'The page changed since this record' : `${plural(changed.length, 'file')} changed since this record`}
-            </span>
+          {check?.at && (
+            <span className="text-[11px] text-ash">Checked {stampUTC(check.at)}</span>
           )}
-          {v.legacy && <Badge tone="ash">legacy proof</Badge>}
+          {legacy && <span className="text-[11px] text-ash-dim">Older proof format</span>}
         </div>
-        {v.legacy && (
-          <p className="mt-2 text-[11px] leading-snug text-ash">
-            Legacy v1 proof: the recorded date is the owner’s claim and is not covered by the
-            digest. The timestamp token’s time is the checkable date.
+        <p className="mt-2 max-w-[80ch] text-[13px] leading-relaxed text-ivory/90">{summary}</p>
+        {legacy && (
+          <p className="mt-1 max-w-[80ch] text-[11px] leading-relaxed text-ash">
+            The stamped time is checkable. The recorded time, notes and mark locations were typed in
+            and can be edited.
           </p>
         )}
 
-        <div className="mt-4 divide-y divide-seam border border-seam px-4">
-          <CheckLine
-            label={v.kind === 'url' ? 'Page matches' : 'Files match'}
-            state={
-              !result
-                ? 'idle'
-                : !result.subjectChecked
-                  ? 'warn'
-                  : result.matchesCurrent
-                    ? 'ok'
-                    : 'warn'
-            }
-            detail={
-              !result
-                ? 'Not checked yet. Check the proof to compare today’s app.'
-                : !result.subjectChecked
-                  ? `Not compared: ${result.subjectError || 'the app is unavailable'}`
-                  : result.matchesCurrent
-                    ? v.kind === 'url'
-                      ? 'The page hash matches the recorded fingerprint.'
-                      : `${plural(v.fileCount, 'file')} hash to the recorded fingerprint.`
-                    : v.kind === 'url'
-                      ? `The page no longer matches. The proof still stands for the version recorded on ${stampUTC(v.created)}.`
-                      : `${plural(changed.length, 'file')} no longer ${changed.length === 1 ? 'matches' : 'match'}. The proof still stands for the version recorded on ${stampUTC(v.created)}.`
-            }
-          >
-            {v.kind === 'url' && (
-              <p className="mt-1 text-[10px] leading-snug text-ash">
-                This record hashes the page body at {v.subjectName}. The path, query and status are
-                not part of this bundle version.
+        <div className="mt-4 grid gap-4 lg:grid-cols-[1.05fr_0.95fr]">
+          <section className="border border-seam">
+            <h3 className="border-b border-seam px-4 py-2.5 text-[12px] font-medium text-ivory">
+              The record
+            </h3>
+            <div className="divide-y divide-seam px-4">
+              <CheckLine
+                label="Proof file"
+                state={!result ? 'idle' : result.digest ? 'ok' : 'warn'}
+                detail={
+                  !result
+                    ? 'Not checked yet. Check the proof to confirm the file was not edited.'
+                    : result.digest
+                      ? 'The proof file still matches its digest.'
+                      : 'The proof file was edited after it was signed. Download the original if you have it.'
+                }
+              />
+              <CheckLine
+                label="Time stamp"
+                state={!v.tsa ? 'missing' : result && !result.tsa ? 'warn' : result?.tsa ? 'ok' : 'idle'}
+                detail={
+                  !v.tsa
+                    ? 'No timestamp was recorded. The date is the machine’s claim.'
+                    : result && !result.tsa
+                      ? 'The timestamp did not check out. Keep the proof file and check again.'
+                      : v.tsaGenTime
+                        ? `${authorityName(v.tsaUrl)} · ${stampUTC(v.tsaGenTime)}${result?.tsa ? '' : ' · check to verify'}`
+                        : `${authorityName(v.tsaUrl)} · time not recorded`
+                }
+              />
+              <CheckLine
+                label="Public log"
+                state={!v.rekor ? 'missing' : result && !result.rekor ? 'warn' : result?.rekor ? 'ok' : 'idle'}
+                detail={
+                  !v.rekor
+                    ? 'No public log entry was recorded.'
+                    : result && !result.rekor
+                      ? 'The log entry did not check out, or it could not be checked offline.'
+                      : `${rekorLabel(v)}${result?.rekor ? '' : ' · check to verify'}`
+                }
+              />
+            </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 border-t border-seam px-4 py-3 text-[11px]">
+              <dt className="text-ash">Stamped</dt>
+              <dd className="text-ivory">
+                {v.tsaGenTime ? stampUTC(v.tsaGenTime) : 'No timestamp'}
+              </dd>
+              <dt className="text-ash">Recorded{legacy ? ' (claimed)' : ''}</dt>
+              <dd className="text-ivory">{stampUTC(v.created)}</dd>
+              <dt className="text-ash">First recorded{firstLegacy ? ' (claimed)' : ''}</dt>
+              <dd className="text-ivory">{stampUTC(version.first.created)}</dd>
+              <dt className="text-ash">Format</dt>
+              <dd className="text-ivory">
+                {v.legacy ? 'v1 · older' : v.digestAlg || 'sha256-v2'}
+              </dd>
+            </dl>
+            {v.warnings && v.warnings.length > 0 && (
+              <p className="border-t border-seam px-4 py-2 text-[11px] leading-snug text-amber">
+                {v.warnings.join(' ')}
               </p>
             )}
-            {changed.length > 0 && (
-              <ul className="mt-1.5 space-y-0.5">
-                {changed.slice(0, CHANGED_SHOWN).map((f) => (
-                  <li key={f} className="break-all font-mono text-[11px] text-ivory/90">
-                    {f}
-                  </li>
-                ))}
-                {changed.length > CHANGED_SHOWN && (
-                  <li className="text-[11px] text-ash">
-                    and {changed.length - CHANGED_SHOWN} more
-                  </li>
+          </section>
+
+          <section className="border border-seam">
+            <h3 className="border-b border-seam px-4 py-2.5 text-[12px] font-medium text-ivory">
+              This copy
+            </h3>
+            <div className="px-4">
+              <CheckLine
+                label={v.kind === 'url' ? 'Current page' : 'Current files'}
+                state={
+                  !result
+                    ? 'idle'
+                    : !result.subjectChecked
+                      ? 'idle'
+                      : result.matchesCurrent
+                        ? 'ok'
+                        : 'warn'
+                }
+                detail={
+                  !result
+                    ? 'Not checked yet. Check the proof to compare today’s app.'
+                    : !result.subjectChecked
+                      ? `Not compared — ${compareReason(result.subjectError)}. The record is unaffected.`
+                      : result.matchesCurrent
+                        ? v.kind === 'url'
+                          ? 'The page matches the recorded fingerprint.'
+                          : `${plural(v.fileCount, 'file')} match the recorded fingerprint.`
+                        : v.kind === 'url'
+                          ? 'The page changed since this record. The record is unaffected.'
+                          : `${plural(changed.length, 'file')} changed since this record. The record is unaffected.`
+                }
+              >
+                {v.kind === 'url' && (
+                  <p className="mt-1 text-[11px] leading-snug text-ash">
+                    This record hashes the page body at {v.subjectName}. The path, query and status
+                    are not part of it.
+                  </p>
                 )}
-              </ul>
-            )}
-          </CheckLine>
-
-          <CheckLine
-            label={result?.tsa ? 'Time signed' : 'Timestamp'}
-            state={!v.tsa ? 'missing' : result && !result.tsa ? 'warn' : result?.tsa ? 'ok' : 'idle'}
-            detail={
-              !v.tsa
-                ? 'No timestamp was recorded. This record’s date is the machine’s claim.'
-                : result && !result.tsa
-                  ? 'The timestamp did not check out. Keep the proof file and check again.'
-                  : v.tsaGenTime
-                    ? `${authorityName(v.tsaUrl)} · ${stampUTC(v.tsaGenTime)}${result?.tsa ? '' : ' · check to verify'}`
-                    : `${authorityName(v.tsaUrl)} · time not recorded`
-            }
-          />
-
-          <CheckLine
-            label="Public log"
-            state={!v.rekor ? 'missing' : result && !result.rekor ? 'warn' : result?.rekor ? 'ok' : 'idle'}
-            detail={
-              !v.rekor
-                ? 'No public log entry was recorded.'
-                : result && !result.rekor
-                  ? 'The log entry did not check out, or it could not be checked offline.'
-                  : v.rekorUuid
-                    ? `Public log entry ${v.rekorUuid}${v.rekorIndex !== undefined && v.rekorIndex > 0 ? ` (#${v.rekorIndex})` : ''}${result?.rekor ? '' : ' · check to verify'}`
-                    : 'Public log entry recorded.'
-            }
-          />
-        </div>
-
-        <div className="mt-4 border border-seam px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[10px] uppercase tracking-widest text-ash">Content fingerprint</p>
-            <CopyValue value={v.contentDigest} label="Copy fingerprint" what="content fingerprint" />
-          </div>
-          <p className="mt-1 break-all font-mono text-[12px] leading-relaxed text-ivory">
-            {groupedDigest(v.contentDigest)}
-          </p>
-          <p className="mt-1 text-[11px] text-ash">
-            Same files, same fingerprint. One byte changes it. This fingerprint groups recordings of
-            this version; the proof-file digest below also covers the date and marks.
-          </p>
+                {changed.length > 0 && (
+                  <ul className="mt-1.5 space-y-0.5">
+                    {changed.slice(0, CHANGED_SHOWN).map((f) => (
+                      <li key={f} className="break-all font-mono text-[11px] text-ivory/90">
+                        {f}
+                      </li>
+                    ))}
+                    {changed.length > CHANGED_SHOWN && (
+                      <li className="text-[11px] text-ash">
+                        and {changed.length - CHANGED_SHOWN} more
+                      </li>
+                    )}
+                  </ul>
+                )}
+              </CheckLine>
+            </div>
+            <div className="border-t border-seam px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-ash">Content fingerprint</p>
+                <CopyValue value={v.contentDigest} label="Copy" what="content fingerprint" />
+              </div>
+              <p className="mt-1 break-all font-mono text-[12px] leading-relaxed text-ivory">
+                {shortDigest(v.contentDigest)}
+              </p>
+              <p className="mt-1 text-[11px] leading-snug text-ash">
+                Same files, same fingerprint. It groups recordings of this version.
+              </p>
+              <details className="mt-2">
+                <summary className="cursor-pointer text-[11px] text-ash">Show full</summary>
+                <p className="mt-1 break-all font-mono text-[11px] leading-relaxed text-ivory">
+                  {groupedDigest(v.contentDigest)}
+                </p>
+              </details>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-seam/60 pt-2">
+                <p className="text-[11px] text-ash">Proof-file digest</p>
+                <div className="flex items-center gap-2">
+                  <code className="font-mono text-[11px] text-ivory">{shortDigest(v.digest)}</code>
+                  <CopyValue value={v.digest} label="Copy" what="proof file digest" />
+                </div>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-ash">
+                The timestamp and public log cover this digest.
+                {legacy
+                  ? ' The recorded time, notes and mark locations are not covered.'
+                  : ' It also covers the recorded time and notes.'}
+              </p>
+            </div>
+          </section>
         </div>
 
         {result?.problems && result.problems.length > 0 && (
@@ -1172,48 +1137,80 @@ function ProofDetail({
           </Button>
           <Button type="button" variant="secondary" size="sm" onClick={onReceipt}>
             <FileCheck2 className="size-4" strokeWidth={1.5} aria-hidden />
-            Receipt
+            View receipt
           </Button>
           <Button type="button" variant="ghost" size="sm" onClick={onDownload}>
             <Download className="size-4" strokeWidth={1.5} aria-hidden />
             Download proof file
           </Button>
         </div>
+        <p className="mt-1.5 text-[11px] text-ash">
+          Receipt for a person · proof file for the verifier.
+        </p>
         {checkError && (
-          <div role="alert" className="mt-3 border border-ember/40 px-3 py-2">
-            <p className="text-[12px] text-ember">{checkError.message}</p>
+          <div role="alert" className="mt-3 border border-amber/40 px-3 py-2">
+            <p className="text-[12px] text-amber">{checkError.message}</p>
             <p className="mt-0.5 text-[11px] text-ash">{checkError.hint}</p>
           </div>
         )}
 
         <details className="mt-4 border-t border-seam pt-3">
-          <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
+          <summary className="cursor-pointer text-[12px] text-ivory">
+            What this proves
+          </summary>
+          <p className="mt-2 max-w-[80ch] text-[11px] leading-relaxed text-ash">
+            {first.tsaGenTime
+              ? `This exact content existed by ${stampUTC(firstAttested)}.`
+              : `This exact content was recorded on ${stampUTC(firstAttested)}; that time is not signed.`}{' '}
+            It does not prove authorship, or that a later copy came from you. A timestamp proves
+            existence at a time, not authorship.
+          </p>
+        </details>
+
+        <details className="mt-3 border-t border-seam pt-3">
+          <summary className="cursor-pointer text-[12px] text-ivory">
+            Check it yourself
+          </summary>
+          <p className="mt-2 text-[11px] leading-relaxed text-ash">
+            Keep the proof file and run:
+          </p>
+          <code className="mt-1 block break-all border border-seam bg-void px-2 py-1.5 font-mono text-[11px] text-ivory">
+            {verifyCommand(v)}
+          </code>
+          <p className="mt-1 text-[11px] leading-relaxed text-ash">
+            It needs no network; add <span className="font-mono">--root</span> or{' '}
+            <span className="font-mono">--url</span> to compare today’s copy.
+          </p>
+        </details>
+
+        <details className="mt-3 border-t border-seam pt-3">
+          <summary className="cursor-pointer text-[12px] text-ivory">
             Recordings of this version · {version.views.length}
           </summary>
           <ul className="mt-2 space-y-1 text-[11px] text-ash">
             {version.views.map((r) => (
               <li key={r.id} className="flex flex-wrap justify-between gap-2">
-                <span>{stamp(r.created)}</span>
-                <span className="font-mono">{r.tsa ? 'time signed' : 'no timestamp'} · {r.rekor ? 'logged' : 'no log'}</span>
+                <span>{stampUTC(r.created)}</span>
+                <span className="font-mono">
+                  {r.tsa ? 'time stamped' : 'no timestamp'} · {r.rekor ? 'logged' : 'no log'}
+                </span>
               </li>
             ))}
           </ul>
         </details>
 
         <details className="mt-3 border-t border-seam pt-3">
-          <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
-            Tracing marks
-          </summary>
+          <summary className="cursor-pointer text-[12px] text-ivory">Tracing marks</summary>
           {v.kind === 'url' ? (
             <p className="mt-2 text-[11px] leading-snug text-ash">
-              A URL record hashes the page it fetched. It cannot locate marks planted in source files,
-              so none are claimed here.
+              A URL record hashes the page it fetched. It can carry mark values but cannot locate
+              them in source files. Open a folder record to see where marks were found.
             </p>
           ) : marks.length === 0 ? (
             <>
               <p className="mt-2 text-[11px] leading-snug text-ash">
-                This version carried no tracing marks. Set them up in Tripwire before your next record
-                if you want a copy to be traceable.
+                This version carried no tracing marks. Set them up in Tripwire before your next
+                record if you want a copy to be traceable.
               </p>
               <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => onGoTo('tripwire')}>
                 Set up marks in Tripwire
@@ -1263,7 +1260,7 @@ function ProofDetail({
 
         {notes.length > 0 && (
           <details className="mt-3 border-t border-seam pt-3">
-            <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
+            <summary className="cursor-pointer text-[12px] text-ivory">
               Partial record · {plural(notes.length, 'detail')} left out
             </summary>
             <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] leading-snug text-ash">
@@ -1275,9 +1272,7 @@ function ProofDetail({
         )}
 
         <details className="mt-3 border-t border-seam pt-3">
-          <summary className="cursor-pointer list-none text-[12px] text-ivory marker:hidden">
-            Technical details
-          </summary>
+          <summary className="cursor-pointer text-[12px] text-ivory">Technical details</summary>
           <dl className="mt-2 space-y-1.5 text-[11px]">
             <div className="flex justify-between gap-4">
               <dt className="text-ash">Digest rule</dt>
@@ -1293,18 +1288,29 @@ function ProofDetail({
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-ash">Rekor entry</dt>
-              <dd className="truncate font-mono text-ivory" title={v.rekorUuid}>{v.rekorUuid || 'none'}</dd>
+              <dd className="flex min-w-0 items-center justify-end gap-2">
+                <span className="truncate font-mono text-ivory" title={v.rekorUuid}>
+                  {v.rekorUuid || 'none'}
+                </span>
+                {v.rekorUuid && <CopyValue value={v.rekorUuid} label="Copy" what="public log ID" />}
+              </dd>
             </div>
             <div className="flex justify-between gap-4">
               <dt className="text-ash">Proof digest</dt>
               <dd className="break-all font-mono text-ivory">{v.digest}</dd>
             </div>
+            {result?.subjectError && (
+              <div className="flex justify-between gap-4">
+                <dt className="text-ash">Comparison</dt>
+                <dd className="break-all text-ivory">{result.subjectError}</dd>
+              </div>
+            )}
           </dl>
           {loading && <p role="status" className="mt-2 text-[11px] text-ash">Reading the proof file…</p>}
           {bundleProblem && <p className="mt-2 text-[11px] text-amber">{bundleProblem}</p>}
           {files.length > 0 && (
             <div className="mt-3">
-              <p className="text-[10px] uppercase tracking-widest text-ash">File hashes</p>
+              <p className="text-[11px] text-ash">File hashes</p>
               <ul className="mt-1 space-y-0.5">
                 {files.slice(0, FILES_SHOWN).map((f) => (
                   <li key={f.path} className="flex justify-between gap-3 text-[11px]">
@@ -1331,6 +1337,7 @@ function ProofDetail({
     </Dialog>
   )
 }
+
 
 function ReceiptDialog({
   open,
@@ -1389,7 +1396,7 @@ function ReceiptDialog({
             <Download className="size-4" strokeWidth={1.5} aria-hidden />
             Download proof file
           </Button>
-          <span role="status" aria-live="polite" className={cn('text-[11px]', copied === 'failed' ? 'text-ember' : 'text-verdigris')}>
+          <span role="status" aria-live="polite" className={cn('text-[11px]', copied === 'failed' ? 'text-amber' : 'text-verdigris')}>
             {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Copy failed — select the text instead.' : ''}
           </span>
           <DialogClose asChild>
@@ -1419,11 +1426,11 @@ function CopyValue({ value, label, what }: { value: string; label: string; what:
   return (
     <span className="inline-flex items-center gap-2">
       <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-[11px]" onClick={() => void copy()}>
-        <Fingerprint className="size-3.5" strokeWidth={1.5} aria-hidden />
+        <Copy className="size-3.5" strokeWidth={1.5} aria-hidden />
         {label}
         <span className="sr-only"> for the {what}</span>
       </Button>
-      <span role="status" aria-live="polite" className={cn('text-[11px]', state === 'failed' ? 'text-ember' : 'text-verdigris')}>
+      <span role="status" aria-live="polite" className={cn('text-[11px]', state === 'failed' ? 'text-amber' : 'text-verdigris')}>
         {state === 'ok' ? 'Copied' : state === 'failed' ? 'Copy failed' : ''}
       </span>
     </span>

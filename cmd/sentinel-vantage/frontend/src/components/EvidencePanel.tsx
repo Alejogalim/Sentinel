@@ -35,7 +35,7 @@ function Mark({ ok, label }: { ok: boolean; label: string }) {
     <span
       className={cn(
         'rounded border px-1.5 py-0.5 text-[11px]',
-        ok ? 'border-verdigris/40 text-verdigris' : 'border-ember/40 text-ember',
+        ok ? 'border-verdigris/40 text-verdigris' : 'border-amber/40 text-amber',
       )}
     >
       {label} {ok ? 'ok' : 'failed'}
@@ -322,7 +322,7 @@ export function EvidencePanel({
               {created.manifest.sessions.length === 1 ? 'session' : 'sessions'} named ·{' '}
               {created.manifest.decoded.hits.length}{' '}
               {created.manifest.decoded.hits.length === 1 ? 'canary hit' : 'canary hits'} ·{' '}
-              {created.manifest.chain.ok ? 'ledger chain verifies' : 'ledger chain broken'}
+              {created.manifest.chain.ok ? 'ledger chain recorded ok' : 'ledger chain recorded broken'}
             </p>
             <p className="mt-1 text-[12px] text-ash">
               {created.manifest.witness
@@ -381,8 +381,8 @@ export function EvidencePanel({
                     <span className="block truncate text-[13px] text-ivory">{when(p.created)}</span>
                     <span className="block text-[11px]">
                       {p.sessions} {p.sessions === 1 ? 'session' : 'sessions'} · {p.hits}{' '}
-                      {p.hits === 1 ? 'hit' : 'hits'} · {p.signed ? 'signed' : 'unsigned'} ·{' '}
-                      {p.chainOk ? 'chain ok' : 'chain broken'}
+                      {p.hits === 1 ? 'hit' : 'hits'} · {p.signed ? 'signature present' : 'no signature'} ·{' '}
+                      {p.chainOk ? 'chain recorded ok' : 'chain recorded broken'}
                     </span>
                   </span>
                   <Button variant="ghost" size="sm" onClick={() => void download(p.id)}>

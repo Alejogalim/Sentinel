@@ -134,3 +134,42 @@ transport with a tripwire that fails on any request). That is the only way the
 - `go.mod` is now `go 1.27` because `digitorus/timestamp` requires it.
   `GOTOOLCHAIN=auto` (the default) fetches it; the lead should know before
   wondering why a build suddenly downloads a toolchain.
+
+### Dec 10 — UI pass on `teammate/witness-final`
+
+The first screen is now a record, not a milestone. The display face is gone from
+Witness; dates/times use Geist Sans + Geist Mono and UTC seconds. The screen opens
+with four facts (Stamped / Authority / Public log / History), followed by a ledger
+of versions with `First stamped`, last recorded, recording count and one status.
+
+The proof dialog is two columns: **The record** (proof file, time stamp, public
+log, format and the claimed vs stamped times) and **This copy** (today's page or
+files). A `Not compared` result is ash and says the record is unaffected; it no
+longer reads as a failed proof. Legacy v1 is labelled where it matters: the
+recorded time, notes and mark locations are claims; the stamped time is checkable.
+Short fingerprints keep a full-copy action; the public log uses its index as the
+human ID and keeps the UUID in Technical details.
+
+Other fixes in this pass:
+
+- `statusOf` now uses `Verified · N notes` and `Check failed`; proof failures use
+  amber, not ember (ember stays for attacks).
+- The row date is **First stamped**, with last recorded secondary; the dialog
+  names both the first stamped time and the cited proof's stamped time.
+- Offline/unknown records say “Records can't be read right now” instead of
+  “No proof yet”; incomplete rows show the actual `warnings` text.
+- The receipt names the first recording (claimed when v1), distinguishes a failed
+  timestamp/log check from an unchecked one, and includes the verify command.
+- “Only fingerprints leave” was narrowed to “Your code never leaves this machine”;
+  Rekor also receives the public key, signature and log entry.
+- Evidence pack rows now say “signature present” / “chain recorded ok” instead of
+  implying a live verification; the detail Verify remains the check.
+
+Files: `screens/Witness.tsx`, `components/witness/model.ts`,
+`components/witness/RecordSummary.tsx`, `components/witness/VersionRow.tsx`,
+plus an ember→amber fix in `EvidencePanel`.
+
+`npm run build` passes; `go test ./internal/witness ./internal/evidence` passes.
+Checked live with Tradequote and Sentinel data at 1440 and 1280, including a
+verified proof with the live page unavailable (`Not compared — the page isn't
+answering`, record remains Verified). No backend or shared-contract changes.
