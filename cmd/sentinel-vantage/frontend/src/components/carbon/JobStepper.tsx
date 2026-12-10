@@ -1,9 +1,10 @@
 import { motion, useReducedMotion } from 'motion/react'
-import { Check, ChevronDown, X } from 'lucide-react'
+import { Check, X } from 'lucide-react'
 import type { CarbonJob } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { jobProblem } from './format'
 import { Button } from '../ui/button'
+import { Disclosure } from '../ui/collapse'
 import { StatusChip } from '../screen/StatusChip'
 
 /** Plain labels for the steps the core reports. */
@@ -204,19 +205,11 @@ export function JobStepper({
         <div role="alert" className="mt-5">
           <p className="text-sm text-ivory">{problem.message}</p>
           {problem.detail && (
-            <details className="group mt-1.5">
-              <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-[11px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
-                <ChevronDown
-                  className="size-3 transition-transform group-open:rotate-180"
-                  strokeWidth={1.5}
-                  aria-hidden
-                />
-                Technical detail
-              </summary>
+            <Disclosure className="mt-1.5" summary="Technical detail" chevron="start">
               <p className="mt-1 break-words font-mono text-[11px] leading-relaxed text-ash/90">
                 {problem.detail}
               </p>
-            </details>
+            </Disclosure>
           )}
           <Button variant="primary" className="mt-4" onClick={onRetry} loading={retrying}>
             Try again

@@ -1,5 +1,5 @@
-import { ChevronDown } from 'lucide-react'
 import type { CarbonPlan } from '../../lib/api'
+import { Disclosure } from '../ui/collapse'
 import { agentName, detectedParts } from './format'
 
 /** One sentence naming who wrote the plan: a model, the user's agent, or the checklist. */
@@ -57,36 +57,20 @@ export function OriginNote({ plan }: { plan: CarbonPlan }) {
         <p className="mt-1 text-ash/80">Detected: {detected.join(' · ')}.</p>
       )}
       {detail && (
-        <details className="group mt-1.5">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-[11px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
-            <ChevronDown
-              className="size-3 transition-transform group-open:rotate-180"
-              strokeWidth={1.5}
-              aria-hidden
-            />
-            Technical details
-          </summary>
+        <Disclosure className="mt-1.5" summary="Technical details" chevron="start">
           <p className="mt-1 break-words font-mono text-[11px] leading-relaxed text-ash/90">
             {detail}
           </p>
-        </details>
+        </Disclosure>
       )}
       {plan.read.length > 0 && (
-        <details className="group mt-2">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
-            <ChevronDown
-              className="size-3 transition-transform group-open:rotate-180"
-              strokeWidth={1.5}
-              aria-hidden
-            />
-            {readLabel(plan)}
-          </summary>
+        <Disclosure className="mt-2" summary={readLabel(plan)} chevron="start">
           <ul className="scroll-thin mt-2 max-h-56 overflow-auto font-mono text-[11px] leading-relaxed text-ash/80">
             {plan.read.map((file) => (
               <li key={file}>{file}</li>
             ))}
           </ul>
-        </details>
+        </Disclosure>
       )}
     </div>
   )

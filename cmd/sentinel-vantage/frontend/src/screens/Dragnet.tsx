@@ -55,8 +55,11 @@ export function Dragnet({
 
   /** Per-finding dialogs; the button that opened one gets focus back when it closes. */
   const [fixFor, setFixFor] = useState<Finding | null>(null)
+  const [fixOpen, setFixOpen] = useState(false)
   const [agentFor, setAgentFor] = useState<Finding | null>(null)
+  const [agentOpen, setAgentOpen] = useState(false)
   const [dismissFor, setDismissFor] = useState<Finding | null>(null)
+  const [dismissOpen, setDismissOpen] = useState(false)
   const returnFocus = useRef<HTMLElement | null>(null)
   /** Set on success: the row is gone, so focus goes to the note instead. */
   const dismissDone = useRef(false)
@@ -132,8 +135,11 @@ export function Dragnet({
   // A switch clears the per-finding dialogs and the note, so nothing from one app acts on another.
   useEffect(() => {
     setFixFor(null)
+    setFixOpen(false)
     setAgentFor(null)
+    setAgentOpen(false)
     setDismissFor(null)
+    setDismissOpen(false)
     setAutoOpen(false)
     setDismissNote(null)
     setDismissedCount(null)
@@ -262,10 +268,11 @@ export function Dragnet({
   }
 
   /** Opens a per-finding dialog and remembers the button that did it. */
-  function open(set: (f: Finding) => void, f: Finding) {
+  function open(set: (f: Finding | null) => void, setOpen: (v: boolean) => void, f: Finding) {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     dismissDone.current = false
     set(f)
+    setOpen(true)
   }
 
   function restoreFocus() {
@@ -493,10 +500,10 @@ export function Dragnet({
                     hasFolder={hasFolder}
                     query={query}
                     onQuery={setQuery}
-                    onFixWithAgent={(f) => open(setAgentFor, f)}
-                    onFixAuto={(f) => open(setFixFor, f)}
+                    onFixWithAgent={(f) => open(setAgentFor, setAgentOpen, f)}
+                    onFixAuto={(f) => open(setFixFor, setFixOpen, f)}
                     onCopyFix={(f) => void copyFix(f)}
-                    onDismiss={(f) => open(setDismissFor, f)}
+                    onDismiss={(f) => open(setDismissFor, setDismissOpen, f)}
                   />
                 )}
 
@@ -542,12 +549,11 @@ export function Dragnet({
           <FixDialog
             // Remount per finding so a previous patch never flashes in the new one.
             key={`fix-${fixFor?.id ?? 'none'}`}
-            open={fixFor !== null}
-            onOpenChange={(o) => {
-              if (!o) {
-                setFixFor(null)
-                restoreFocus()
-              }
+            open={fixOpen}
+            onOpenChange={setFixOpen}
+            onClosed={() => {
+              setFixFor(null)
+              restoreFocus()
             }}
             appId={selected}
             finding={fixFor}
@@ -555,7 +561,7 @@ export function Dragnet({
             canBranch={hasFolder}
             onApplied={(r) => pushToast(`Patched ${r.path || 'the file'}${r.branch ? ` on ${r.branch}` : ''}`)}
             onScanAgain={() => {
-              setFixFor(null)
+              setFixOpen(false)
               void startScan()
             }}
           />
@@ -563,18 +569,17 @@ export function Dragnet({
           <AgentFixDialog
             // Remount per finding, as FixDialog does, so one finding's choices never show on another.
             key={`agent-${agentFor?.id ?? 'none'}`}
-            open={agentFor !== null}
-            onOpenChange={(o) => {
-              if (!o) {
-                setAgentFor(null)
-                restoreFocus()
-              }
+            open={agentOpen}
+            onOpenChange={setAgentOpen}
+            onClosed={() => {
+              setAgentFor(null)
+              restoreFocus()
             }}
             appId={selected}
             root={app?.root ?? ''}
             finding={agentFor}
             onRescan={() => {
-              setAgentFor(null)
+              setAgentOpen(false)
               void startScan()
             }}
           />
@@ -582,13 +587,12 @@ export function Dragnet({
           <DismissFindingDialog
             // Remount per finding, as the other dialogs do, so no stale wording shows.
             key={`dismiss-${dismissFor?.id ?? 'none'}`}
-            open={dismissFor !== null}
-            onOpenChange={(o) => {
-              if (!o) {
-                setDismissFor(null)
-                // A dismissal removes this row, so focus goes to the note (afterDismiss).
-                if (!dismissDone.current) restoreFocus()
-              }
+            open={dismissOpen}
+            onOpenChange={setDismissOpen}
+            onClosed={() => {
+              setDismissFor(null)
+              // A dismissal removes this row, so focus goes to the note (afterDismiss).
+              if (!dismissDone.current) restoreFocus()
             }}
             appId={selected}
             finding={dismissFor}

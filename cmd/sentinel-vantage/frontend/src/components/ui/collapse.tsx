@@ -1,4 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { ChevronDown } from 'lucide-react'
 import { useId, useState, type ReactNode } from 'react'
 import { cn } from '../../lib/utils'
 
@@ -53,6 +54,8 @@ export function Disclosure({
   className,
   contentClassName,
   summaryClassName,
+  chevron = 'none',
+  chevronClassName,
   defaultOpen = false,
 }: {
   summary: ReactNode
@@ -60,6 +63,9 @@ export function Disclosure({
   className?: string
   contentClassName?: string
   summaryClassName?: string
+  /** Where the chevron sits, if the design has one. It rotates from open state. */
+  chevron?: 'none' | 'start' | 'end'
+  chevronClassName?: string
   defaultOpen?: boolean
 }) {
   const [open, setOpen] = useState(defaultOpen)
@@ -73,10 +79,33 @@ export function Disclosure({
         onClick={() => setOpen((v) => !v)}
         className={cn(
           'cursor-pointer text-left text-[11px] text-ash transition-colors hover:text-ivory focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold',
+          chevron !== 'none' && 'flex items-center gap-1.5',
           summaryClassName,
         )}
       >
-        {summary}
+        {chevron === 'start' && (
+          <ChevronDown
+            className={cn(
+              'size-3 shrink-0 transition-transform duration-200',
+              open && 'rotate-180',
+              chevronClassName,
+            )}
+            strokeWidth={1.5}
+            aria-hidden
+          />
+        )}
+        <span className="min-w-0">{summary}</span>
+        {chevron === 'end' && (
+          <ChevronDown
+            className={cn(
+              'ml-auto size-3 shrink-0 transition-transform duration-200',
+              open && 'rotate-180',
+              chevronClassName,
+            )}
+            strokeWidth={1.5}
+            aria-hidden
+          />
+        )}
       </button>
       <Collapse open={open} id={contentId} className={contentClassName}>
         {children}

@@ -59,13 +59,16 @@ function problemOf(e: unknown): string {
 
 export function DismissFindingDialog({
   open,
-  onOpenChange,
+  onClosed,
+onOpenChange,
   appId,
   finding,
   onDismissed,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Runs after the exit animation, so the caller can drop the finding and move focus. */
+  onClosed?: () => void
   appId: number
   finding: Finding | null
   onDismissed: (result: DismissResult, kind: DismissKind) => void
@@ -111,7 +114,7 @@ export function DismissFindingDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={changeOpen} onExitComplete={onClosed}>
       <DialogContent aria-describedby="dismiss-finding-desc">
         <DialogTitle>
           {finding ? categoryLabel[finding.category] : 'Not an issue'}

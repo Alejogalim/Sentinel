@@ -103,3 +103,19 @@ Measured after the fix, same tree, on all three heads:
 The URL scan — the number the demo moment shows — is 23/100 on every head, so the
 "drops to 23/100" line stands. No extra findings were real new detections: the 10
 were per-build-output duplicates, and the fix is dedupe at the walk, not hiding.
+
+## Notes
+
+### Dec 10 — open/close motion and action-row alignment
+
+- Finding evidence rows, the structural group and the dismissed list use the
+  shared `Collapse`, so they glide both ways instead of snapping shut.
+- The finding actions menu and `NextStep`'s agent picker mount through
+  `AnimatePresence` (fade/rise/scale, ~120–140 ms, reduced-motion fade only).
+- `FixDialog`, `AgentFixDialog` and `DismissFindingDialog` are keyed by finding
+  and cleared on close, so React remounted them before `Dialog`'s 280 ms exit.
+  They now take `open`/`onClosed`; the finding is cleared after the exit.
+- The apply row in `ProtectionsPanel` aligns its buttons from the top: the
+  AgentLaunch column includes the "Show the prompt" link, so `items-center`
+  dropped the neighbouring button by about 10 px. Tripwire's step-3 row had the
+  same fix. Measured: both buttons top at the same pixel, 40 px tall.

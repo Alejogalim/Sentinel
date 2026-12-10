@@ -1,7 +1,7 @@
-import { ChevronDown } from 'lucide-react'
 import { useId } from 'react'
 import type { CarbonItem } from '../../lib/api'
 import { cn } from '../../lib/utils'
+import { Disclosure } from '../ui/collapse'
 import { riskLabel, statusChip, strengthLabel } from './format'
 
 /**
@@ -137,15 +137,13 @@ export function PlanItemCard({
           )}
 
           {(item.steps.length > 0 || item.files.length > 0) && (
-            <details className="group mt-4 border-t border-seam/60 pt-4">
-              <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[12px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
-                <ChevronDown
-                  className="size-3.5 transition-transform group-open:rotate-180"
-                  strokeWidth={1.5}
-                  aria-hidden
-                />
-                What will change
-              </summary>
+            <Disclosure
+              className="mt-4 border-t border-seam/60 pt-4"
+              summary="What will change"
+              chevron="start"
+              chevronClassName="size-3.5"
+              summaryClassName="text-[12px]"
+            >
               <div className="mt-3 space-y-3.5 pl-5">
                 {item.steps.length > 0 && (
                   <ol className="list-decimal space-y-1 text-[13px] leading-relaxed text-ivory/90">
@@ -168,7 +166,7 @@ export function PlanItemCard({
                   </p>
                 )}
               </div>
-            </details>
+            </Disclosure>
           )}
         </div>
       </div>

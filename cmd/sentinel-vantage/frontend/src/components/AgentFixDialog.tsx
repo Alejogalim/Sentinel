@@ -73,7 +73,8 @@ function Problem({ error }: { error: unknown }) {
  */
 export function AgentFixDialog({
   open,
-  onOpenChange,
+  onClosed,
+onOpenChange,
   appId,
   root,
   finding,
@@ -81,6 +82,8 @@ export function AgentFixDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Runs after the exit animation, so the caller can drop the finding and move focus. */
+  onClosed?: () => void
   appId: number
   /** The app's source folder, where the agent starts. */
   root: string
@@ -204,7 +207,7 @@ export function AgentFixDialog({
   const agentName = picked?.name ?? 'the agent'
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={changeOpen} onExitComplete={onClosed}>
       <DialogContent aria-describedby="agent-fix-desc">
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription id="agent-fix-desc">

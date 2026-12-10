@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ChevronDown, CircleCheck, EllipsisVertical } from 'lucide-react'
 import type { Finding } from '../../lib/api'
 import { confidenceLabel, effortOf, gainLine, plainTitle, shortLocation } from '../../lib/findings'
 import { cn } from '../../lib/utils'
 import { Badge } from '../ui/badge'
+import { Collapse } from '../ui/collapse'
 
 type RowActions = {
   hasFolder: boolean
@@ -98,11 +100,8 @@ export function FindingRow({ finding: f, ...actions }: RowActions & { finding: F
           <ActionsMenu finding={f} {...actions} />
         </div>
       </div>
-      {open && (
-        <div
-          id={panelId}
-          className="border-t border-seam/60 py-4 pl-1 sm:pl-3 [animation:detail-open_170ms_cubic-bezier(0.23,1,0.32,1)]"
-        >
+      <Collapse open={open} id={panelId}>
+        <div className="border-t border-seam/60 py-4 pl-1 sm:pl-3">
           <p className="scroll-thin max-h-40 overflow-auto whitespace-pre-wrap break-all py-1 font-mono text-[11px] text-ivory/90">
             {f.evidence}
           </p>
@@ -115,7 +114,7 @@ export function FindingRow({ finding: f, ...actions }: RowActions & { finding: F
             </Note>
           </div>
         </div>
-      )}
+      </Collapse>
     </li>
   )
 }
@@ -147,6 +146,7 @@ type MenuItem = { key: string; label: string; disabled?: boolean; hint?: string;
  */
 function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding }) {
   const [open, setOpen] = useState(false)
+  const reduce = useReducedMotion()
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const title = plainTitle[f.category]
@@ -240,14 +240,20 @@ function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding
       >
         <EllipsisVertical aria-hidden strokeWidth={1.5} className="size-4" />
       </button>
-      {open && (
-        <div
-          ref={menu}
-          role="menu"
-          aria-label={`Actions for ${title}`}
-          onKeyDown={onMenuKeyDown}
-          className="absolute right-0 top-full z-20 mt-1 w-56 max-w-[calc(100vw-3rem)] border border-seam bg-panel py-1 shadow-[0_12px_32px_rgba(0,0,0,0.6)]"
-        >
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            key="menu"
+            ref={menu}
+            role="menu"
+            aria-label={`Actions for ${title}`}
+            onKeyDown={onMenuKeyDown}
+            initial={reduce ? { opacity: 0 } : { opacity: 0, y: 2, scale: 0.98 }}
+            animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+            exit={reduce ? { opacity: 0 } : { opacity: 0, y: 2, scale: 0.98 }}
+            transition={{ duration: reduce ? 0 : 0.12, ease: 'easeOut' }}
+            className="absolute right-0 top-full z-20 mt-1 w-56 max-w-[calc(100vw-3rem)] border border-seam bg-panel py-1 shadow-[0_12px_32px_rgba(0,0,0,0.6)]"
+          >
           {items.map((item) => (
             <button
               key={item.key}
@@ -262,8 +268,9 @@ function ActionsMenu({ finding: f, ...actions }: RowActions & { finding: Finding
               {item.disabled && item.hint && <span className="text-[11px] text-ash-dim">{item.hint}</span>}
             </button>
           ))}
-        </div>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </>
   )
 }

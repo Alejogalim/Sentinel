@@ -4,6 +4,7 @@ import { api, type DismissKind, type DismissedFinding } from '../lib/api'
 import { categoryLabel } from '../lib/findings'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
+import { Collapse } from './ui/collapse'
 import { calloutClass } from './screen/Callout'
 import { cn } from '../lib/utils'
 
@@ -131,8 +132,8 @@ export function DismissedList({
         <ChevronDown aria-hidden strokeWidth={1.5} className={cn('size-4 shrink-0 transition-transform', open && 'rotate-180')} />
       </button>
 
-      {open && (
-        <div id="dismissed-panel" className="pt-3">
+      <Collapse open={open} id="dismissed-panel">
+        <div className="pt-3">
           {restoredCount > 0 && (
             <p
               ref={noteRef}
@@ -217,7 +218,7 @@ export function DismissedList({
             </ul>
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }

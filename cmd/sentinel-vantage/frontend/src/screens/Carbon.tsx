@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown } from 'lucide-react'
 import {
   type AgentLaunchResult,
   type CarbonItem,
@@ -20,6 +19,7 @@ import {
   type AnalysisStart,
 } from '../components/carbon/AnalysisWaiting'
 import { Button } from '../components/ui/button'
+import { Disclosure } from '../components/ui/collapse'
 import { Callout } from '../components/screen/Callout'
 import { EmptyState as StopState } from '../components/screen/EmptyState'
 import { Screen } from '../components/screen/Panel'
@@ -58,12 +58,9 @@ function ProblemNote({ problem }: { problem: CarbonProblem }) {
 /** The core's raw words, never the headline: one disclosure, no stack in the page. */
 function TechnicalDetails({ detail }: { detail: string }) {
   return (
-    <details className="group mt-1.5">
-      <summary className="w-fit cursor-pointer list-none text-[11px] text-ash hover:text-ivory [&::-webkit-details-marker]:hidden">
-        Technical details
-      </summary>
+    <Disclosure className="mt-1.5" summary="Technical details">
       <p className="mt-1 break-words font-mono text-[11px] leading-relaxed text-ash/90">{detail}</p>
-    </details>
+    </Disclosure>
   )
 }
 
@@ -193,34 +190,30 @@ function AgentWorking({
 
 function RejectedDisclosure({ plan }: { plan: CarbonPlan }) {
   return (
-    <details className="group">
-      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 py-2 [&::-webkit-details-marker]:hidden">
-        <span className="text-[13px] text-ivory">Why not just obfuscate everything?</span>
-        <ChevronDown
-          className="size-4 shrink-0 text-ash transition-transform group-open:rotate-180"
-          strokeWidth={1.5}
-          aria-hidden
-        />
-      </summary>
-      <div className="pt-2">
-        <p className="max-w-[76ch] text-[12px] leading-relaxed text-ash">
-          These are the techniques the research measured and Carbon does not recommend for your
-          app. Each buys time at best, and some actively mislead.
-        </p>
-        {plan.rejected.length > 0 ? (
-          <ul className="mt-3 divide-y divide-seam/60">
-            {plan.rejected.map((r) => (
-              <li key={r.id} className="py-2.5">
-                <p className="text-[13px] text-ivory">{r.title}</p>
-                <p className="mt-0.5 max-w-[76ch] text-[12px] leading-relaxed text-ash">{r.reason}</p>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-3 text-[12px] text-ash">Nothing was rejected for this stack.</p>
-        )}
-      </div>
-    </details>
+    <Disclosure
+      summary="Why not just obfuscate everything?"
+      chevron="end"
+      chevronClassName="size-4"
+      summaryClassName="flex min-h-10 w-full items-center justify-between gap-3 py-2 text-[13px] text-ivory"
+      contentClassName="pt-2"
+    >
+      <p className="max-w-[76ch] text-[12px] leading-relaxed text-ash">
+        These are the techniques the research measured and Carbon does not recommend for your
+        app. Each buys time at best, and some actively mislead.
+      </p>
+      {plan.rejected.length > 0 ? (
+        <ul className="mt-3 divide-y divide-seam/60">
+          {plan.rejected.map((r) => (
+            <li key={r.id} className="py-2.5">
+              <p className="text-[13px] text-ivory">{r.title}</p>
+              <p className="mt-0.5 max-w-[76ch] text-[12px] leading-relaxed text-ash">{r.reason}</p>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-3 text-[12px] text-ash">Nothing was rejected for this stack.</p>
+      )}
+    </Disclosure>
   )
 }
 

@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react'
 import { api, CoreError, type Decoded, type TripwireHit, type TripwireSession } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/button'
+import { Collapse } from '../ui/collapse'
 import { Callout } from '../screen/Callout'
 import { enter, panelClass } from '../screen/Panel'
 import { kindLabel } from './kinds'
@@ -173,8 +174,8 @@ export function DecodeSection({
         />
       </button>
 
-      {open && (
-        <div id={`${id}-panel`} className="mt-4 border-t border-seam/60 pt-4">
+      <Collapse open={open} id={`${id}-panel`}>
+        <div className="mt-4 border-t border-seam/60 pt-4">
           <label htmlFor={`${id}-text`} className="text-[12px] font-medium text-ash">
             Captured response
           </label>
@@ -301,7 +302,7 @@ export function DecodeSection({
             </div>
           )}
         </div>
-      )}
+      </Collapse>
     </section>
   )
 }

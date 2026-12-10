@@ -31,7 +31,8 @@ function ErrorNote({ error }: { error: { message: string; hint: string } }) {
 
 export function FixDialog({
   open,
-  onOpenChange,
+  onClosed,
+onOpenChange,
   appId,
   finding,
   canBranch,
@@ -40,6 +41,8 @@ export function FixDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Runs after the exit animation, so the caller can drop the finding and move focus. */
+  onClosed?: () => void
   appId: number
   finding: Finding | null
   /** Folder apps may keep the patch on a branch; a URL app has no files. */
@@ -134,7 +137,7 @@ export function FixDialog({
           : 'Reading the finding and building a patch. Nothing is written until you apply it.'
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={changeOpen} onExitComplete={onClosed}>
       <DialogContent
         aria-describedby="fix-dialog-desc"
         className="w-[min(720px,calc(100vw-2rem))]"

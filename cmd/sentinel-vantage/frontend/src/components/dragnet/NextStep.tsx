@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Check, ChevronDown } from 'lucide-react'
 import type { AgentInfo, AgentsResponse } from '../../lib/api'
 import type { FindingCounts } from '../../lib/findings'
@@ -41,6 +42,7 @@ function AgentSplit({
   onSave: (c: AgentChoice) => void
 }) {
   const [open, setOpen] = useState(false)
+  const reduce = useReducedMotion()
   const wrapRef = useRef<HTMLDivElement>(null)
   const chevronRef = useRef<HTMLButtonElement>(null)
 
@@ -98,24 +100,33 @@ function AgentSplit({
         >
           <ChevronDown className="size-4" strokeWidth={1.5} aria-hidden />
         </Button>
-        {open && (
-          <div className="absolute left-0 top-full z-40 mt-2">
-            <AgentPicker
-              agents={agents}
-              choice={choice}
-              canLaunch={!launchOff}
-              onUse={(c) => {
-                close(false)
-                onLaunch(c)
-              }}
-              onSave={(c) => {
-                close(true)
-                onSave(c)
-              }}
-              onEscape={() => close(true)}
-            />
-          </div>
-        )}
+        <AnimatePresence>
+          {open && (
+            <motion.div
+              key="picker"
+              initial={reduce ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.98 }}
+              animate={reduce ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1 }}
+              exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.98 }}
+              transition={{ duration: reduce ? 0 : 0.14, ease: 'easeOut' }}
+              className="absolute left-0 top-full z-40 mt-2"
+            >
+              <AgentPicker
+                agents={agents}
+                choice={choice}
+                canLaunch={!launchOff}
+                onUse={(c) => {
+                  close(false)
+                  onLaunch(c)
+                }}
+                onSave={(c) => {
+                  close(true)
+                  onSave(c)
+                }}
+                onEscape={() => close(true)}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
       {noTerminal && (
         <p className="text-[12px] text-ash">No terminal found. Set SENTINEL_TERMINAL or use Copy fix</p>

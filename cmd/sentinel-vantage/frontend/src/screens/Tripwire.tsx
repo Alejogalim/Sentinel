@@ -456,7 +456,7 @@ export function Tripwire({ apps, status }: { apps: AppView[]; status: CoreStatus
           done={Boolean(applied) || launched}
           action={
             <div className="flex flex-col items-start gap-1 lg:items-end">
-              <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+              <div className="flex flex-wrap items-start gap-2 lg:justify-end">
                 <AgentLaunch
                   appId={selected ?? 0}
                   items={['T-canaries']}

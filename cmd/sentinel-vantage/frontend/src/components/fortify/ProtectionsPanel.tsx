@@ -469,7 +469,7 @@ export function ProtectionsPanel({
                   )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-start gap-2">
                 <Button
                   type="button"
                   variant="secondary"

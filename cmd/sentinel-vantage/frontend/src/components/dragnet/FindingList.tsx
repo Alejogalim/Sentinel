@@ -13,6 +13,7 @@ import {
 } from '../../lib/findings'
 import { cn } from '../../lib/utils'
 import { inputClass } from '../screen/fields'
+import { Collapse } from '../ui/collapse'
 import { FindingRow, FixedRow } from './FindingRow'
 
 export function FindingList(p: {
@@ -122,8 +123,8 @@ export function FindingList(p: {
               className={cn('size-4 shrink-0 text-ash transition-transform', structuralOpen && 'rotate-180')}
             />
           </button>
-          {structuralOpen && (
-            <div id={structuralPanelId} className="pt-2">
+          <Collapse open={structuralOpen} id={structuralPanelId}>
+            <div className="pt-2">
               <p className="m-0 text-[13px] text-ash">
                 {`Structural, not scored: ${structuralTotal} ${structuralTotal === 1 ? 'route or surface' : 'routes and surfaces'} anyone who loads the app gets. Sentinel can make them less useful, not invisible.`}
               </p>
@@ -142,7 +143,7 @@ export function FindingList(p: {
                 ))}
               </ul>
             </div>
-          )}
+          </Collapse>
         </section>
       )}
 
