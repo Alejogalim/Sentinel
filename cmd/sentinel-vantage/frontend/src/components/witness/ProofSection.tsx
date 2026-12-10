@@ -54,6 +54,7 @@ export function ProofSection({
   title,
   summary,
   count,
+  countTone = 'muted',
   defaultOpen = false,
   className,
   children,
@@ -62,10 +63,18 @@ export function ProofSection({
   title: string
   summary: string
   count?: string
+  /** The count carries the result: marks found are verdigris, missing ones amber. */
+  countTone?: 'muted' | 'verdigris' | 'amber' | 'gold'
   defaultOpen?: boolean
   className?: string
   children: ReactNode
 }) {
+  const countClass = {
+    muted: 'text-ash',
+    verdigris: 'text-verdigris',
+    amber: 'text-amber',
+    gold: 'text-gold',
+  }[countTone]
   return (
     <details
       open={defaultOpen}
@@ -80,7 +89,7 @@ export function ProofSection({
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-2 pt-0.5">
-          {count && <span className="font-mono text-[11px] text-ash">{count}</span>}
+          {count && <span className={cn('font-mono text-[11px]', countClass)}>{count}</span>}
           <ChevronRight
             className="size-4 text-ash transition-transform group-open:rotate-90"
             strokeWidth={1.5}

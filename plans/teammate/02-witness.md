@@ -203,3 +203,30 @@ The six plain `<details>` rows are now a designed set of boxes:
 open/closed, the Technical hash list, the copy controls and a mocked partial
 record. `go test ./internal/witness ./internal/evidence` passes. No backend or
 shared-contract changes.
+
+### Dec 10 — colour-coded check states
+
+The proof dialog had colour, but at 1 px strokes and with "not checked" and
+"not recorded" drawn identically. Colour is now earned, not applied:
+
+- **5-state glyph** (`CheckGlyph`): hollow ring = not checked (ash-dim), gold
+  spinner = checking, solid verdigris disc + dark check = verified, amber disc
+  + × = failed, bare dash = never recorded. A `skip` state (slashed circle) is
+  "not compared", distinct from "not checked".
+- **Shape carries the state.** Verified is greyscale-tested: the disc is filled
+  where the provisional rows are hollow, so the dialog reads without hue.
+- **State words** ("Not checked", "Verified", "Not recorded", "Failed") sit at
+  the right of each row, so colour is never the only channel.
+- **Resolution counter** next to the badge: `0 of 3 checked` with one tick per
+  recorded check, ash → gold (while checking) → verdigris. A check that was
+  never recorded stays out of the denominator.
+- **`Check proof` is the gold primary**; receipt and download step back.
+- **`What this proves`**: verdigris frame when verified, amber for a warning or
+  failed check (it used to give a warning a green frame), neutral otherwise;
+  the `Proves` row reuses the solid-disc glyph.
+- **`Tracing marks` count** is verdigris when found and amber when some are
+  missing.
+
+No palette changes: verdigris/gold/amber/ash only, ember stays out of Witness.
+Checked at 1440 in recorded, checking and verified states, plus a greyscale
+pass; `npm run build` passes. No backend or shared-contract changes.

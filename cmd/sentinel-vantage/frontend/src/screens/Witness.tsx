@@ -3,15 +3,19 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Circle,
+  CircleSlash,
   Copy,
   Download,
   FileCheck2,
   History,
+  LoaderCircle,
   Minus,
   Settings2,
   ShieldCheck,
   Tag,
   Terminal,
+  X,
 } from 'lucide-react'
 import { api, CoreError, type VerifyResult, type WitnessBundle, type WitnessView } from '../lib/api'
 import type { AppView } from '../lib/useApps'
@@ -824,6 +828,71 @@ export function Witness({
   )
 }
 
+type CheckState = 'ok' | 'warn' | 'missing' | 'idle' | 'checking' | 'skip'
+
+const CHECK_WORD: Record<CheckState, string> = {
+  ok: 'Verified',
+  warn: 'Failed',
+  missing: 'Not recorded',
+  idle: 'Not checked',
+  checking: 'Checking',
+  skip: 'Not compared',
+}
+
+const CHECK_WORD_TONE: Record<CheckState, string> = {
+  ok: 'text-verdigris',
+  warn: 'text-amber',
+  missing: 'text-ash-dim',
+  idle: 'text-ash-dim',
+  checking: 'text-gold',
+  skip: 'text-ash',
+}
+
+/**
+ * Shape carries the state, colour only confirms it: a hollow ring is
+ * provisional, a solid disc is earned, a bare dash is a permanent absence. The
+ * row must still read correctly in greyscale, so a failed check is an × rather
+ * than a dimmer triangle.
+ */
+function CheckGlyph({ state }: { state: CheckState }) {
+  if (state === 'ok') {
+    return (
+      <span
+        aria-hidden
+        className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-verdigris text-basalt"
+      >
+        <Check className="size-2.5" strokeWidth={3} />
+      </span>
+    )
+  }
+  if (state === 'warn') {
+    return (
+      <span
+        aria-hidden
+        className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-amber/70 bg-amber/15 text-amber"
+      >
+        <X className="size-2.5" strokeWidth={3} />
+      </span>
+    )
+  }
+  if (state === 'checking') {
+    return (
+      <LoaderCircle
+        className="mt-0.5 size-4 shrink-0 animate-spin text-gold"
+        strokeWidth={2}
+        aria-hidden
+      />
+    )
+  }
+  if (state === 'skip') {
+    return <CircleSlash className="mt-0.5 size-4 shrink-0 text-ash" strokeWidth={1.75} aria-hidden />
+  }
+  if (state === 'missing') {
+    return <Minus className="mt-0.5 size-4 shrink-0 text-ash-dim" strokeWidth={2} aria-hidden />
+  }
+  return <Circle className="mt-0.5 size-4 shrink-0 text-ash-dim" strokeWidth={1.75} aria-hidden />
+}
+
 function CheckLine({
   label,
   state,
@@ -831,30 +900,66 @@ function CheckLine({
   children,
 }: {
   label: string
-  state: 'ok' | 'warn' | 'missing' | 'idle'
+  state: CheckState
   detail: string
   children?: ReactNode
 }) {
-  const Icon = state === 'ok' ? Check : state === 'warn' ? AlertTriangle : Minus
   return (
     <div className="flex gap-3 py-2.5">
-      <Icon
-        className={cn(
-          'mt-0.5 size-4 shrink-0',
-          state === 'ok' && 'text-verdigris',
-          state === 'warn' && 'text-amber',
-          state === 'missing' && 'text-ash',
-          state === 'idle' && 'text-ash',
-        )}
-        strokeWidth={1.5}
-        aria-hidden
-      />
-      <div className="min-w-0">
-        <p className="text-[13px] text-ivory">{label}</p>
+      <CheckGlyph state={state} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="text-[13px] text-ivory">{label}</p>
+          <span
+            className={cn(
+              'shrink-0 text-[10px] uppercase tracking-[0.08em]',
+              CHECK_WORD_TONE[state],
+            )}
+          >
+            {CHECK_WORD[state]}
+          </span>
+        </div>
         <p className="mt-0.5 text-[11px] leading-snug text-ash">{detail}</p>
         {children}
       </div>
     </div>
+  )
+}
+
+/**
+ * Coverage, not a status: three ticks fill as the checks resolve. It gives the
+ * unchecked rows a shape (pending, not empty) without colouring them.
+ */
+function CheckProgress({
+  total,
+  done,
+  checking,
+}: {
+  total: number
+  done: number
+  checking: boolean
+}) {
+  const label = `${done} of ${total} checks passed`
+  return (
+    <span className="inline-flex items-center gap-2" title={label}>
+      <span aria-hidden className="flex items-center gap-1">
+        {Array.from({ length: total }, (_, i) => (
+          <span
+            key={i}
+            className={cn(
+              'h-1 w-4',
+              i < done ? 'bg-verdigris' : checking && i === done ? 'bg-gold' : 'bg-ash/30',
+            )}
+          />
+        ))}
+      </span>
+      <span className="text-[11px] text-ash">
+        <span className={done === total && total > 0 ? 'text-verdigris' : 'text-ivory'}>
+          {done}
+        </span>{' '}
+        of {total} checked
+      </span>
+    </span>
   )
 }
 
@@ -893,6 +998,13 @@ function ProofDetail({
   const result = check?.result
   const state = statusOf(version, check)
   const changed = result?.changed ?? []
+  // A check that exists in the record can pass or fail; one that was never
+  // recorded is absent, not pending, so it stays out of the denominator.
+  const checksTotal = 1 + (v.tsa ? 1 : 0) + (v.rekor ? 1 : 0)
+  const checksDone =
+    (result?.digest ? 1 : 0) + (result?.tsa ? 1 : 0) + (result?.rekor ? 1 : 0)
+  /** A first check turns every provisional row gold until the result lands. */
+  const shownState = (s: CheckState): CheckState => (checking && s === 'idle' ? 'checking' : s)
 
   useEffect(() => {
     if (!open) return
@@ -960,8 +1072,9 @@ function ProofDetail({
           The record, its checks, and today's copy.
         </DialogDescription>
 
-        <div className="mt-4 flex flex-wrap items-center gap-2">
+        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2">
           <Badge tone={state.tone}>{state.label}</Badge>
+          <CheckProgress total={checksTotal} done={checksDone} checking={checking} />
           {check?.at && (
             <span className="text-[11px] text-ash">Checked {stampUTC(check.at)}</span>
           )}
@@ -983,7 +1096,7 @@ function ProofDetail({
             <div className="divide-y divide-seam px-4">
               <CheckLine
                 label="Proof file"
-                state={!result ? 'idle' : result.digest ? 'ok' : 'warn'}
+                state={shownState(!result ? 'idle' : result.digest ? 'ok' : 'warn')}
                 detail={
                   !result
                     ? 'Not checked yet. Check the proof to confirm the file was not edited.'
@@ -994,7 +1107,9 @@ function ProofDetail({
               />
               <CheckLine
                 label="Time stamp"
-                state={!v.tsa ? 'missing' : result && !result.tsa ? 'warn' : result?.tsa ? 'ok' : 'idle'}
+                state={shownState(
+                  !v.tsa ? 'missing' : result && !result.tsa ? 'warn' : result?.tsa ? 'ok' : 'idle',
+                )}
                 detail={
                   !v.tsa
                     ? 'No timestamp was recorded. The date is the machine’s claim.'
@@ -1007,7 +1122,9 @@ function ProofDetail({
               />
               <CheckLine
                 label="Public log"
-                state={!v.rekor ? 'missing' : result && !result.rekor ? 'warn' : result?.rekor ? 'ok' : 'idle'}
+                state={shownState(
+                  !v.rekor ? 'missing' : result && !result.rekor ? 'warn' : result?.rekor ? 'ok' : 'idle',
+                )}
                 detail={
                   !v.rekor
                     ? 'No public log entry was recorded.'
@@ -1045,15 +1162,15 @@ function ProofDetail({
             <div className="px-4">
               <CheckLine
                 label={v.kind === 'url' ? 'Current page' : 'Current files'}
-                state={
+                state={shownState(
                   !result
                     ? 'idle'
                     : !result.subjectChecked
-                      ? 'idle'
+                      ? 'skip'
                       : result.matchesCurrent
                         ? 'ok'
-                        : 'warn'
-                }
+                        : 'warn',
+                )}
                 detail={
                   !result
                     ? 'Not checked yet. Check the proof to compare today’s app.'
@@ -1138,7 +1255,7 @@ function ProofDetail({
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button
             type="button"
-            variant="secondary"
+            variant="primary"
             size="sm"
             onClick={onCheck}
             disabled={busy}
@@ -1193,7 +1310,13 @@ function ProofDetail({
 
           <ProofCallout
             icon={ShieldCheck}
-            tone={state.kind === 'verified' || state.kind === 'warning' ? 'verdigris' : 'default'}
+            tone={
+              state.kind === 'verified'
+                ? 'verdigris'
+                : state.kind === 'warning' || state.kind === 'problem'
+                  ? 'amber'
+                  : 'default'
+            }
             title="What this proves"
             summary={
               first.tsaGenTime
@@ -1204,16 +1327,7 @@ function ProofDetail({
           >
             <dl className="grid gap-2">
               <div className="flex gap-2">
-                <Check
-                  className={cn(
-                    'mt-0.5 size-4 shrink-0',
-                    state.kind === 'verified' || state.kind === 'warning'
-                      ? 'text-verdigris'
-                      : 'text-ash',
-                  )}
-                  strokeWidth={1.5}
-                  aria-hidden
-                />
+                <CheckGlyph state={state.kind === 'verified' || state.kind === 'warning' ? 'ok' : 'idle'} />
                 <div>
                   <dt className="text-[11px] text-ash">Proves</dt>
                   <dd className="text-[12px] leading-relaxed text-ivory">
@@ -1299,6 +1413,7 @@ function ProofDetail({
                     : `${plural(found.length, 'mark')} found${missing.length > 0 ? ` · ${missing.length} missing` : ''}`
               }
               count={marks.length > 0 ? String(marks.length) : undefined}
+              countTone={missing.length > 0 ? 'amber' : found.length > 0 ? 'verdigris' : 'muted'}
             >
               {v.kind === 'url' ? (
                 <p className="text-[11px] leading-relaxed text-ash">
