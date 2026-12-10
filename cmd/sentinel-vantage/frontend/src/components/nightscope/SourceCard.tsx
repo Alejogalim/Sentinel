@@ -97,10 +97,7 @@ export function SourceCard({
         <div className="flex min-w-0 items-start gap-3">
           <span
             aria-hidden
-            className={cn(
-              'grid size-9 shrink-0 place-items-center border bg-void',
-              active ? 'border-gold/40 text-gold' : 'border-seam text-ash',
-            )}
+            className="grid size-9 shrink-0 place-items-center border border-gold/40 bg-void text-gold"
           >
             <Icon className="size-4" strokeWidth={1.5} />
           </span>
