@@ -4,7 +4,9 @@ package ai
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,11 +16,15 @@ import (
 	"time"
 )
 
-// Defaults for the Sentinel Cloud presets.
+// Defaults for the Sentinel Cloud presets: OpenCode Go (OpenAI-compatible).
 const (
-	defaultBaseURL = "https://api.commandcode.ai/provider/v1"
-	defaultModel   = "deepseek/deepseek-v4.1-flash"
+	defaultBaseURL = "https://opencode.ai/inference/go/v1"
+	defaultModel   = "deepseek-v4.1-flash"
 )
+
+// userAgent names Sentinel to the provider. OpenCode Go refuses traffic that
+// identifies as a generic HTTP library.
+const userAgent = "sentinel/1.0"
 
 // Provider is one OpenAI-compatible endpoint (WORKFLOW.md contract — do not change fields).
 type Provider struct {
@@ -75,10 +81,20 @@ type Client interface {
 var httpClient = &http.Client{Timeout: 300 * time.Second}
 
 // client is the stdlib implementation of Client.
-type client struct{ p Provider }
+type client struct {
+	p       Provider
+	session string // stable for this client's conversation (x-opencode-session)
+}
 
-// New returns a Client for p. Uses one shared http.Client with 120s timeout.
-func New(p Provider) Client { return &client{p: p} }
+// New returns a Client for p. Uses one shared http.Client with a 300s timeout.
+func New(p Provider) Client { return &client{p: p, session: newSession()} }
+
+// newSession returns a random "sentinel-<hex>" id for one conversation.
+func newSession() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails on supported platforms
+	return "sentinel-" + hex.EncodeToString(b[:])
+}
 
 // textPart is the text element of a multimodal content array.
 type textPart struct {
@@ -165,6 +181,10 @@ func (c *client) Chat(ctx context.Context, msgs []Message, opts ChatOpts) (Reply
 		return Reply{}, fmt.Errorf("ai: %s: %w", c.p.Name, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	// One session per client: OpenCode Go requires it to route the request and
+	// reuse its prompt cache; other providers ignore the header.
+	req.Header.Set("x-opencode-session", c.session)
 	if c.p.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.p.APIKey)
 	}
