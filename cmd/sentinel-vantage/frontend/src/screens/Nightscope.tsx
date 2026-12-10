@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Clock, Play, RefreshCw } from 'lucide-react'
+import { ChevronDown, Clock, Play, RefreshCw } from 'lucide-react'
 import {
   api,
   CoreError,
@@ -17,10 +17,11 @@ import type { CoreStatus } from '../lib/useCore'
 import { sourceCards, type RunLike, type SourceName } from '../lib/nightscopeSources'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
-import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/card'
+import { Card, CardBody, CardTitle } from '../components/ui/card'
 import { SourceCard } from '../components/nightscope/SourceCard'
 import { SourceSetupDialog } from '../components/nightscope/SourceSetupDialog'
 import { AlertsCard, ScheduleCard } from '../components/nightscope/SettingsPanels'
+import { CanaryCard, LookalikeCard } from '../components/nightscope/HitCards'
 import { prefillLineupSuspect } from './Lineup'
 
 type ProblemAction = {
@@ -153,79 +154,6 @@ function nextSweepLabel(
  * One hit. A canary hit is the only thing on this screen that gets the ember
  * accent: it is a mark off this app, which is evidence rather than a guess.
  */
-function HitRow({
-  hit,
-  onOpen,
-  opening,
-}: {
-  hit: NightscopeHit
-  onOpen: (hit: NightscopeHit) => void
-  opening: boolean
-}) {
-  const isCanary = hit.kind === 'canary'
-  const similarity =
-    typeof hit.score === 'number' && Number.isFinite(hit.score) && hit.score > 0
-      ? `${Math.round(hit.score * 100)}% similar`
-      : ''
-  const source = SOURCE_LABELS[hit.source] ?? hit.source
-  return (
-    <li
-      className={cn(
-        'rounded-md border px-4 py-3',
-        isCanary ? 'border-ember/40 bg-basalt' : 'border-seam bg-basalt/60',
-      )}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={isCanary ? 'ember' : 'ash'}>{isCanary ? 'canary hit' : 'lookalike'}</Badge>
-            <span className="text-[11px] uppercase tracking-widest text-ash">{source}</span>
-            {similarity && <span className="text-[11px] text-ash">{similarity}</span>}
-          </div>
-          <div className="mt-1.5 truncate text-sm font-medium text-ivory">
-            {hit.title || hit.repo || hit.url}
-          </div>
-          <div className="mt-0.5 text-xs text-ash">
-            {hit.path && <span className="font-mono">{hit.path}</span>}
-            {hit.path && hit.canary && ' · '}
-            {hit.canary && (
-              <span className={isCanary ? 'font-mono text-ember' : 'font-mono'}>{hit.canary}</span>
-            )}
-          </div>
-          {hit.snippet && (
-            <p className="mt-2 max-w-2xl font-mono text-[11px] leading-snug text-ash/80">
-              {hit.snippet}
-            </p>
-          )}
-          <div className="mt-1.5 text-[11px] text-ash/70">
-            first seen {stamp(hit.firstSeen)}
-            {hit.lastSeen !== hit.firstSeen && ` · last seen ${relative(hit.lastSeen)}`}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <a
-            href={hit.url}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="rounded-md border border-seam px-2.5 py-1 text-xs text-ash hover:text-ivory"
-          >
-            {hit.source === 'itunes' ? 'View on App Store' : 'Open'}
-          </a>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => onOpen(hit)}
-            disabled={opening}
-            aria-label={`Open ${hit.title || hit.url} in Lineup`}
-          >
-            {opening ? 'Cloning…' : 'Open in Lineup'}
-          </Button>
-        </div>
-      </div>
-    </li>
-  )
-}
-
 export function Nightscope({
   apps,
   status,
@@ -481,12 +409,16 @@ export function Nightscope({
     schedulerOnline,
     appName: app?.name ?? 'this app',
   })
-  const readyCount = cards.filter(
-    (c) => c.enabled && !['off', 'needs-key', 'needs-folder', 'needs-marks', 'unknown'].includes(c.state),
-  ).length
+  const readyCount = cards.filter((c) => c.state === 'watching').length
   const dueLabel = nextSweepLabel(remote, settings, selectedId, lastRun)
   const canaryHits = hits.filter((h) => h.kind === 'canary')
-  const lookalikes = hits.filter((h) => h.kind !== 'canary')
+  const lookalikes = hits
+    .filter((h) => h.kind !== 'canary')
+    .sort(
+      (a, b) =>
+        (b.score ?? 0) - (a.score ?? 0) ||
+        new Date(b.firstSeen).getTime() - new Date(a.firstSeen).getTime(),
+    )
   const disabled = status !== 'online' || selectedId === null || running !== null || !settings?.entitled
   const alertsLabel = settings ? (settings.hasWebhook ? 'Alerts on' : 'Alerts off') : 'Alerts'
   const trialExpired = Boolean(settings && !settings.entitled && !settings.trialAvailable && !settings.trialActive)
@@ -670,7 +602,6 @@ export function Nightscope({
                   Public sources only; no logins.
                 </p>
               </div>
-              <span className="text-[11px] text-ash-dim">{readyCount} ready</span>
             </div>
 
             <ul className="grid gap-3 md:grid-cols-2">
@@ -704,36 +635,45 @@ export function Nightscope({
             {remoteNote && <p className="mt-2 text-[11px] text-amber">{remoteNote}</p>}
           </section>
 
-          <Card id="nightscope-last-sweep" className="mb-6 scroll-mt-24">
-            <CardHeader>
+          <details
+            id="nightscope-last-sweep"
+            className="group mb-6 scroll-mt-24 border border-seam bg-transparent"
+          >
+            <summary className="flex cursor-pointer list-none items-start justify-between gap-3 p-6 marker:content-none [&::-webkit-details-marker]:hidden">
               <div>
-                <CardTitle>
-                  Last sweep
-                  {lastRun && <span className="ml-2 text-ash">{relative(lastRun.started)}</span>}
-                </CardTitle>
+                <h2 className="text-sm font-semibold tracking-wide text-ivory">Last sweep</h2>
                 <p className="mt-1 text-[12px] leading-snug text-ash">
                   {lastRun
-                    ? `${lastRun.newHits} new · ${lastRun.totalHits} known${duration(lastRun) ? ` · ${duration(lastRun)}` : ''}`
+                    ? `${relative(lastRun.started)} · ${lastRun.newHits} new · ${lastRun.totalHits} known${duration(lastRun) ? ` · ${duration(lastRun)}` : ''}`
                     : 'Nightscope has not swept yet. Run now, or wait for the schedule.'}
                 </p>
               </div>
-              {lastRun ? (
-                <Badge
-                  tone={
-                    lastRun.status === 'ok'
-                      ? 'verdigris'
-                      : lastRun.status === 'error' || lastRun.status === 'partial'
-                        ? 'amber'
-                        : 'ash'
-                  }
-                >
-                  {lastRun.status}
-                </Badge>
-              ) : (
-                <Badge tone="ash">never</Badge>
-              )}
-            </CardHeader>
-            <CardBody>
+              <span className="flex shrink-0 items-center gap-2">
+                {lastRun ? (
+                  <Badge
+                    tone={
+                      lastRun.status === 'ok'
+                        ? 'verdigris'
+                        : lastRun.status === 'error' || lastRun.status === 'partial'
+                          ? 'amber'
+                          : 'ash'
+                    }
+                  >
+                    {lastRun.status}
+                  </Badge>
+                ) : (
+                  <Badge tone="ash">never</Badge>
+                )}
+                <span className="flex items-center gap-1 text-[11px] text-ash">
+                  Details
+                  <ChevronDown
+                    aria-hidden
+                    className="size-4 transition-transform group-open:rotate-180"
+                  />
+                </span>
+              </span>
+            </summary>
+            <div className="border-t border-seam p-6">
               {lastRun ? (
                 <ul className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
                   {cards.map((card) => (
@@ -775,101 +715,172 @@ export function Nightscope({
                   </ul>
                 </details>
               )}
-            </CardBody>
-          </Card>
+            </div>
+          </details>
 
-          <div id="nightscope-findings" className="mb-6 scroll-mt-24 space-y-3">
-            <CardHeader className="mb-0">
+          <section
+            id="nightscope-findings"
+            aria-labelledby="nightscope-findings-title"
+            className="mb-6 scroll-mt-24 space-y-6"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
               <div>
-                <CardTitle>
-                  Findings
-                  {hits.length > 0 && <span className="ml-2 text-ash">{hits.length}</span>}
-                </CardTitle>
-                <p className="mt-1 text-[12px] text-ash">
-                  {canaryHits.length} canary hit{canaryHits.length === 1 ? '' : 's'} ·{' '}
-                  {lookalikes.length} lookalike{lookalikes.length === 1 ? '' : 's'}
+                <h2
+                  id="nightscope-findings-title"
+                  className="text-sm font-semibold tracking-wide text-ivory"
+                >
+                  What it found
+                </h2>
+                <p className="mt-1 text-[12px] leading-relaxed text-ash">
+                  Copies carrying your marks come first. A similar name is a lead, not proof.
                 </p>
               </div>
-              {lastRun && (
-                <span className="text-[11px] text-ash">last sweep {stamp(lastRun.started)}</span>
-              )}
-            </CardHeader>
+            </div>
 
-            {loading && <p className="text-sm text-ash">Loading hits…</p>}
+            {loading && <p className="text-sm text-ash">Reading the radar…</p>}
 
             {!loading && hits.length === 0 && (
-              <Card>
-                <CardBody>
-                  {app ? (
-                    <>
-                      Nothing found for {app.name} yet. That is not proof there are none: Nightscope
-                      only sees the public sources it can reach. Check the setup above, then run a
-                      sweep or wait for the schedule.
-                    </>
-                  ) : (
-                    'Pick an app to see what the radar has found.'
-                  )}
+              <Card className="py-10 text-center">
+                <CardTitle className="text-[15px]">
+                  {lastRun
+                    ? `Nothing found for ${app?.name ?? 'this app'} yet`
+                    : `${app?.name ?? 'This app'} has not been checked yet`}
+                </CardTitle>
+                <CardBody className="mx-auto mt-2 max-w-[52ch] text-[13px]">
+                  {lastRun
+                    ? 'The last sweep found no copies and no similar names. Nightscope checks the sources above again on schedule.'
+                    : 'Run a sweep now, or wait for the next scheduled check. A copy only shows up once something public carries a mark.'}
                 </CardBody>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="mt-4"
+                  onClick={() => void runNow()}
+                  disabled={disabled}
+                >
+                  Run now
+                </Button>
               </Card>
             )}
 
-            {canaryHits.length > 0 && (
+            {!loading && hits.length > 0 && (
               <>
-                <div className="text-[10px] uppercase tracking-widest text-ember">
-                  Canary hits — a mark off this app
-                </div>
-                <ul className="space-y-2">
-                  {canaryHits.map((h) => (
-                    <HitRow
-                      key={h.id}
-                      hit={h}
-                      onOpen={openInLineup}
-                      opening={openingId === h.id}
-                    />
-                  ))}
-                </ul>
+                <section aria-labelledby="nightscope-copies" className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3
+                        id="nightscope-copies"
+                        className={cn(
+                          'text-[12px] font-semibold uppercase tracking-[0.08em]',
+                          canaryHits.length > 0 ? 'text-ember' : 'text-ash',
+                        )}
+                      >
+                        Copies found
+                      </h3>
+                      <p className="mt-1 text-[12px] leading-relaxed text-ash">
+                        A copy containing a hidden mark from your app.
+                      </p>
+                    </div>
+                    <Badge tone={canaryHits.length > 0 ? 'ember' : 'ash'}>
+                      {canaryHits.length}
+                    </Badge>
+                  </div>
+                  {canaryHits.length > 0 ? (
+                    <ul className="space-y-3">
+                      {canaryHits.map((h) => (
+                        <CanaryCard
+                          key={h.id}
+                          hit={h}
+                          opening={openingId === h.id}
+                          onOpen={openInLineup}
+                        />
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[13px] text-ash">
+                      No copy has carried one of your marks yet.
+                    </p>
+                  )}
+                </section>
+
+                <section aria-labelledby="nightscope-similar" className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3
+                        id="nightscope-similar"
+                        className="text-[12px] font-semibold uppercase tracking-[0.08em] text-ivory"
+                      >
+                        Similar apps
+                      </h3>
+                      <p className="mt-1 text-[12px] leading-relaxed text-ash">
+                        Listings with a name close to yours. No mark was found in these.
+                      </p>
+                    </div>
+                    <Badge tone="ash">{lookalikes.length}</Badge>
+                  </div>
+                  {lookalikes.length > 0 ? (
+                    <ul className="grid gap-4 md:grid-cols-2">
+                      {lookalikes.map((h) => (
+                        <LookalikeCard
+                          key={h.id}
+                          hit={h}
+                          appName={app?.name ?? 'your app'}
+                          opening={openingId === h.id}
+                          onOpen={openInLineup}
+                        />
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[13px] text-ash">No similar app names found.</p>
+                  )}
+                </section>
               </>
             )}
+          </section>
 
-            {lookalikes.length > 0 && (
-              <>
-                <div className="pt-2 text-[10px] uppercase tracking-widest text-ash">
-                  Lookalikes — similar names, no mark
-                </div>
-                <ul className="space-y-2">
-                  {lookalikes.map((h) => (
-                    <HitRow
-                      key={h.id}
-                      hit={h}
-                      onOpen={openInLineup}
-                      opening={openingId === h.id}
-                    />
-                  ))}
-                </ul>
-                <p className="text-[11px] text-ash/70">
-                  App Store data via Apple’s iTunes Search API. A lookalike is a lead, not proof.
+          <details
+            id="nightscope-alerts"
+            className="group scroll-mt-24 border border-seam bg-transparent"
+          >
+            <summary className="flex cursor-pointer list-none items-start justify-between gap-3 p-6 marker:content-none [&::-webkit-details-marker]:hidden">
+              <div>
+                <h2 className="text-sm font-semibold tracking-wide text-ivory">
+                  Alerts and scope
+                </h2>
+                <p className="mt-1 text-[12px] leading-relaxed text-ash">
+                  {settings
+                    ? settings.hasWebhook
+                      ? `Alerts go to ${settings.webhookHost} · checked every ${settings.intervalHours} h`
+                      : `No alerts set up yet · checked every ${settings.intervalHours} h`
+                    : 'Alert settings are unavailable right now.'}
                 </p>
-              </>
-            )}
-          </div>
-
-          <div id="nightscope-alerts" className="grid scroll-mt-24 gap-4 lg:grid-cols-2">
-            <ScheduleCard
-              settings={settings}
-              nextSweep={dueLabel}
-              onSaved={setSettings}
-              onProblem={(message) =>
-                setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
-              }
-            />
-            <AlertsCard
-              settings={settings}
-              onSaved={setSettings}
-              onProblem={(message) =>
-                setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
-              }
-            />
-          </div>
+              </div>
+              <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-ash">
+                Edit
+                <ChevronDown
+                  aria-hidden
+                  className="size-4 transition-transform group-open:rotate-180"
+                />
+              </span>
+            </summary>
+            <div className="grid gap-4 border-t border-seam p-6 lg:grid-cols-2">
+              <ScheduleCard
+                settings={settings}
+                nextSweep={dueLabel}
+                onSaved={setSettings}
+                onProblem={(message) =>
+                  setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
+                }
+              />
+              <AlertsCard
+                settings={settings}
+                onSaved={setSettings}
+                onProblem={(message) =>
+                  setProblem({ message, hint: 'Try again, or restart Vantage.', unavailable: false })
+                }
+              />
+            </div>
+          </details>
         </>
       )}
 

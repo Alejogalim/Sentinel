@@ -199,3 +199,18 @@ Verified with real services on 2026-12-09:
   401 per GitHub source instead of six per mark. A second run deduped (0 new).
 - Screenshots: `docs/results/nightscope/nightscope-sources.png` and
   `docs/results/nightscope/nightscope-github-dialog.png`.
+
+UI pass on the product branch (2026-12-10, `teammate/nightscope-ui-on-lead`):
+
+- Kept the lead's source cards, in-app GitHub/Brave setup, trial and scheduler lifecycle.
+- Rebuilt the findings half in the planned style: an ember-ruled "Copies found" evidence
+  card per canary hit, and a two-column "Similar apps" grid with host, seller · genre,
+  name match, first/last seen, and `Open in Lineup` / `View on App Store`.
+- Collapsed "Last sweep" and "Alerts and scope" by default; removed the duplicate
+  "last sweep" and "ready" counts so the page reads top to bottom.
+- `readyCount` now counts only sources in the `watching` state, not locked/paused ones.
+- `npm run build` passes. Verified against the live core at 1440 with the trial started.
+- Existing DB was already past this branch's migrations, so `0022_nightscope_product.sql`
+  could not add its columns; `watch_repos` and `trial_started` were added by hand after a
+  backup at `~/.local/share/sentinel/sentinel.db.before-lead-nightscope-*`. A rebase onto
+  current `origin/main` will make this unnecessary.
