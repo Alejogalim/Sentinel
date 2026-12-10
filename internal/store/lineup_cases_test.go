@@ -25,12 +25,15 @@ func TestMigrationBackfillsCasesFromReports(t *testing.T) {
 	if len(names) < 31 || names[len(names)-1] != "0031_lineup_cases.sql" {
 		t.Fatalf("migration list ends at %v, want 0031_lineup_cases.sql", names)
 	}
-	for i, name := range names[:len(names)-1] {
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied TEXT NOT NULL) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names[:len(names)-1] {
 		body, err := migrations.ReadFile(migrationsDir + "/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := applyMigration(db, i, name, string(body)); err != nil {
+		if err := applyMigration(db, name, string(body), false); err != nil {
 			t.Fatalf("apply %s: %v", name, err)
 		}
 	}

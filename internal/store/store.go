@@ -143,38 +143,87 @@ func (s *Store) Close() error {
 }
 
 // migrate applies embedded migrations in filename order, one transaction each,
-// and records progress in PRAGMA user_version (the number of applied files).
+// and records each applied file by name in schema_migrations.
 func migrate(db *sql.DB) error {
-	names, err := migrationNames()
+	return migrateFS(db, migrations)
+}
+
+// migrateFS applies embedded migrations by name, in filename order.
+//
+// The original migrator tracked progress as a count (PRAGMA user_version).
+// That works until two branches each add a file with the same number: the merged
+// list shifts, an already-applied file lands at a new index, and it runs again —
+// which is how "duplicate column name: tls" and "table perimeter_targets already
+// exists" stopped this store from opening.
+//
+// Names are the identity, so a merged list is just a list. Existing databases
+// that were created before the names existed are bootstrapped: the first pass
+// tolerates "already applied" errors and records the name, so a shifted file is
+// retired instead of re-run. A brand-new database gets no such tolerance: a
+// broken migration must fail loudly on first install.
+func migrateFS(db *sql.DB, fsys fs.FS) error {
+	names, err := migrationNamesFS(fsys)
 	if err != nil {
 		return err
 	}
-
-	var version int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("store: read user_version: %w", err)
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+		name TEXT PRIMARY KEY,
+		applied TEXT NOT NULL
+	) STRICT`); err != nil {
+		return fmt.Errorf("store: create schema_migrations: %w", err)
 	}
 
-	for i, name := range names {
-		body, err := migrations.ReadFile(migrationsDir + "/" + name)
+	done, err := appliedMigrations(db)
+	if err != nil {
+		return err
+	}
+	var legacy int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&legacy); err != nil {
+		return fmt.Errorf("store: read user_version: %w", err)
+	}
+	// An existing database with no recorded names predates this table.
+	bootstrapping := len(done) == 0 && legacy > 0
+
+	for _, name := range names {
+		if done[name] {
+			continue
+		}
+		body, err := fs.ReadFile(fsys, migrationsDir+"/"+name)
 		if err != nil {
 			return fmt.Errorf("store: read migration %s: %w", name, err)
 		}
-		if err := applyMigration(db, i, name, string(body)); err != nil {
+		if err := applyMigration(db, name, string(body), bootstrapping); err != nil {
 			return err
 		}
+		done[name] = true
 	}
+	// Keep user_version meaningful for older builds that read it. It is no
+	// longer the source of truth.
+	_, _ = db.Exec(fmt.Sprintf("PRAGMA user_version = %d", len(names)))
 	return nil
 }
 
-// applyMigration applies one file on its own connection under BEGIN IMMEDIATE,
-// re-reading user_version inside the write lock.
-//
-// The re-read is what makes two processes starting together (the core and
-// Nucleus) safe: both would otherwise see the old version, both would try to
-// apply the same file, and the loser would fail on a table that already exists.
-// With the lock held first, the second one sees the new version and skips.
-func applyMigration(db *sql.DB, index int, name, body string) error {
+func appliedMigrations(db *sql.DB) (map[string]bool, error) {
+	rows, err := db.Query("SELECT name FROM schema_migrations")
+	if err != nil {
+		return nil, fmt.Errorf("store: read schema_migrations: %w", err)
+	}
+	defer rows.Close()
+	done := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("store: scan schema_migrations: %w", err)
+		}
+		done[name] = true
+	}
+	return done, rows.Err()
+}
+
+// applyMigration applies one file on its own connection under BEGIN IMMEDIATE.
+// The name is re-checked inside the write lock, so two processes starting
+// together (the core and Nucleus) cannot both apply it.
+func applyMigration(db *sql.DB, name, body string, tolerateApplied bool) error {
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -187,21 +236,36 @@ func applyMigration(db *sql.DB, index int, name, body string) error {
 	}
 	rollback := func() { _, _ = conn.ExecContext(ctx, "ROLLBACK") }
 
-	var current int
-	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+	var exists int
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE name = ?", name).Scan(&exists); err != nil {
 		rollback()
-		return fmt.Errorf("store: read user_version in %s: %w", name, err)
+		return fmt.Errorf("store: check %s: %w", name, err)
 	}
-	if index < current {
-		// Another process applied it while this one waited for the lock.
+	if exists > 0 {
 		rollback()
-		return nil
+		return nil // another process applied it while this one waited
 	}
 	if _, err := conn.ExecContext(ctx, body); err != nil {
+		if tolerateApplied && alreadyApplied(err) {
+			// A pre-names database already has this file's effect.
+			if _, insErr := conn.ExecContext(ctx,
+				`INSERT OR IGNORE INTO schema_migrations (name, applied) VALUES (?, ?)`,
+				name, time.Now().UTC().Format(time.RFC3339)); insErr != nil {
+				rollback()
+				return fmt.Errorf("store: record %s: %w", name, insErr)
+			}
+			if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+				rollback()
+				return fmt.Errorf("store: commit %s: %w", name, err)
+			}
+			return nil
+		}
 		rollback()
 		return fmt.Errorf("store: apply %s: %w", name, err)
 	}
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", index+1)); err != nil {
+	if _, err := conn.ExecContext(ctx,
+		`INSERT OR IGNORE INTO schema_migrations (name, applied) VALUES (?, ?)`,
+		name, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		rollback()
 		return fmt.Errorf("store: record %s: %w", name, err)
 	}
@@ -212,9 +276,21 @@ func applyMigration(db *sql.DB, index int, name, body string) error {
 	return nil
 }
 
+// alreadyApplied reports the errors SQLite returns when a migration's effect is
+// already present: the bootstrap case, not a broken file.
+func alreadyApplied(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate column name") ||
+		strings.Contains(msg, "already exists")
+}
+
 // migrationNames lists the embedded .sql files in filename order.
 func migrationNames() ([]string, error) {
-	entries, err := fs.ReadDir(migrations, migrationsDir)
+	return migrationNamesFS(migrations)
+}
+
+func migrationNamesFS(fsys fs.FS) ([]string, error) {
+	entries, err := fs.ReadDir(fsys, migrationsDir)
 	if err != nil {
 		return nil, fmt.Errorf("store: list migrations: %w", err)
 	}

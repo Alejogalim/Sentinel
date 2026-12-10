@@ -22,7 +22,10 @@ func TestRepairAddsLineupCaseColumnsToOldSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, name := range names {
+	if _, err := db.Exec(`CREATE TABLE schema_migrations (name TEXT PRIMARY KEY, applied TEXT NOT NULL) STRICT`); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
 		body, err := migrations.ReadFile(migrationsDir + "/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -39,7 +42,7 @@ func TestRepairAddsLineupCaseColumnsToOldSchema(t *testing.T) {
 			}
 			sql = strings.Join(kept, "\n")
 		}
-		if err := applyMigration(db, i, name, sql); err != nil {
+		if err := applyMigration(db, name, sql, false); err != nil {
 			t.Fatalf("apply %s: %v", name, err)
 		}
 	}
