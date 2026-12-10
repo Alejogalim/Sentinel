@@ -349,7 +349,7 @@ export function Select<T extends string | number>({
                 initial={{ opacity: 0, scale: 0.98 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.98 }}
-                transition={{ duration: 0.12, ease: 'easeOut' }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
               >
                 {items}
               </motion.div>

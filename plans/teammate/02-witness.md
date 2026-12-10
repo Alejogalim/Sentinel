@@ -267,3 +267,23 @@ disclosures are now controlled:
 The gold hover-fill buttons are untouched, and the proof/receipt dialogs and
 toasts already animated. Checked open and close, mid-animation frames, keyboard
 `aria-expanded`, content unmount, reduced motion (instant), and `npm run build`.
+
+### Dec 10 — dialogs now play their exit
+
+The sections closed smoothly but the proof and receipt dialogs vanished in one
+frame. Cause: both were rendered as `{detailFor && <ProofDetail open={detailFor
+!== null} …>}` and `onOpenChange(false)` cleared the version immediately, so the
+dialog wrapper's 280 ms exit never ran — the parent unmounted it first.
+
+- `Dialog` takes an optional `onExitComplete`, called inside its existing
+  280 ms timer (held in a ref so an inline handler cannot restart the timer).
+- Witness keeps the version mounted and tracks `detailOpen` / `receiptOpen`
+  separately; `onOpenChange` only flips the boolean, and `onClosed` clears the
+  version and restores focus to the row trigger.
+- "View receipt" queues the receipt until the proof dialog's exit completes, so
+  the two dialogs never fight over focus.
+- The app selector menu's exit goes from 120 ms to 160 ms to match the rest.
+
+Measured after the fix: panel present ~300 ms with opacity 1 → 0 and scale
+1 → 0.96, then unmount; Escape and X behave the same; reopening during the exit
+cancels the clear. `npm run build` passes.

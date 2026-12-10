@@ -339,7 +339,11 @@ export function Witness({
   const [checks, setChecks] = useState<Record<number, CheckRecord>>({})
   const [checkErrors, setCheckErrors] = useState<Record<number, Problem>>({})
   const [detailFor, setDetailFor] = useState<Version | null>(null)
+  const [detailOpen, setDetailOpen] = useState(false)
   const [receiptFor, setReceiptFor] = useState<Version | null>(null)
+  const [receiptOpen, setReceiptOpen] = useState(false)
+  /** Queued behind the proof dialog's exit, so the two never fight for focus. */
+  const [pendingReceipt, setPendingReceipt] = useState<Version | null>(null)
   const [showEvidence, setShowEvidence] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -738,6 +742,7 @@ export function Witness({
                       onOpen={(trigger) => {
                         detailTrigger.current = trigger
                         setDetailFor(version)
+                        setDetailOpen(true)
                       }}
                       onCheck={() => void runCheck(version.proof.id)}
                       onRecordAgain={() => void takeSnapshot()}
@@ -794,18 +799,23 @@ export function Witness({
           checking={checking === detailFor.proof.id}
           busy={checking !== null}
           checkError={checkErrors[detailFor.proof.id]}
-          open={detailFor !== null}
-          onOpenChange={(open) => {
-            if (!open) {
-              setDetailFor(null)
-              window.requestAnimationFrame(() => detailTrigger.current?.focus())
+          open={detailOpen}
+          onOpenChange={setDetailOpen}
+          onClosed={() => {
+            setDetailFor(null)
+            if (pendingReceipt) {
+              setReceiptFor(pendingReceipt)
+              setPendingReceipt(null)
+              setReceiptOpen(true)
+              return
             }
+            window.requestAnimationFrame(() => detailTrigger.current?.focus())
           }}
           onCheck={() => void runCheck(detailFor.proof.id)}
           onReceipt={() => {
             receiptTrigger.current = detailTrigger.current
-            setDetailFor(null)
-            setReceiptFor(detailFor)
+            setPendingReceipt(detailFor)
+            setDetailOpen(false)
           }}
           onDownload={() => void downloadProof(detailFor.proof)}
           onGoTo={onGoTo}
@@ -815,15 +825,16 @@ export function Witness({
       {receiptFor && (
         <ReceiptDialog
           key={`receipt-${receiptFor.proof.id}`}
-          open={receiptFor !== null}
+          open={receiptOpen}
           version={receiptFor}
           check={checks[receiptFor.proof.id]}
           appName={app?.name ?? 'app'}
-          onOpenChange={(open) => {
-            if (!open) {
-              setReceiptFor(null)
-              window.requestAnimationFrame(() => (receiptTrigger.current ?? detailTrigger.current)?.focus())
-            }
+          onOpenChange={setReceiptOpen}
+          onClosed={() => {
+            setReceiptFor(null)
+            window.requestAnimationFrame(() =>
+              (receiptTrigger.current ?? detailTrigger.current)?.focus(),
+            )
           }}
           onDownload={() => void downloadProof(receiptFor.proof)}
         />
@@ -976,6 +987,7 @@ function ProofDetail({
   checkError,
   open,
   onOpenChange,
+  onClosed,
   onCheck,
   onReceipt,
   onDownload,
@@ -989,6 +1001,8 @@ function ProofDetail({
   checkError?: Problem
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Runs after the exit animation, so the caller can drop the version and move focus. */
+  onClosed?: () => void
   onCheck: () => void
   onReceipt: () => void
   onDownload: () => void
@@ -1066,7 +1080,7 @@ function ProofDetail({
           : `This version was ${firstFact}. This proof was stamped ${stampUTC(attested)} by ${authorityName(v.tsaUrl)}. Check it to confirm the record.`
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} onExitComplete={onClosed}>
       <DialogContent
         aria-describedby="witness-detail-desc"
         className="w-[min(1040px,calc(100vw-2rem))] max-h-[90vh] overflow-y-auto"
@@ -1574,6 +1588,7 @@ function ReceiptDialog({
   check,
   appName,
   onOpenChange,
+  onClosed,
   onDownload,
 }: {
   open: boolean
@@ -1581,6 +1596,8 @@ function ReceiptDialog({
   check?: CheckRecord
   appName: string
   onOpenChange: (open: boolean) => void
+  /** Runs after the exit animation, so the caller can drop the version and move focus. */
+  onClosed?: () => void
   onDownload: () => void
 }) {
   const text = receiptText(version, check, appName)
@@ -1599,7 +1616,7 @@ function ReceiptDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} onExitComplete={onClosed}>
       <DialogContent
         aria-describedby="receipt-desc"
         className="w-[min(680px,calc(100vw-2rem))] max-h-[85vh] overflow-y-auto"

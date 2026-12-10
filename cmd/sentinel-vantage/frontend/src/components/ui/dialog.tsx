@@ -13,10 +13,20 @@ const ClosingContext = React.createContext(false)
 export function Dialog({
   open,
   onOpenChange,
+  onExitComplete,
   children,
-}: React.ComponentProps<typeof DialogPrimitive.Root>) {
+}: React.ComponentProps<typeof DialogPrimitive.Root> & {
+  /** Called once the exit animation has finished and the dialog has unmounted. */
+  onExitComplete?: () => void
+}) {
   const [mounted, setMounted] = React.useState(Boolean(open))
   const [closing, setClosing] = React.useState(false)
+  // Keep the latest callback without making it an effect dependency, so a new
+  // inline function on every render cannot restart the close timer.
+  const exitComplete = React.useRef(onExitComplete)
+  React.useEffect(() => {
+    exitComplete.current = onExitComplete
+  })
 
   // Controlled close: the parent flips `open` to false, we play the exit first,
   // then let Radix unmount. Without this the panel vanishes mid-transition.
@@ -31,6 +41,7 @@ export function Dialog({
     const timer = window.setTimeout(() => {
       setMounted(false)
       setClosing(false)
+      exitComplete.current?.()
     }, 280)
     return () => window.clearTimeout(timer)
   }, [open, mounted])
