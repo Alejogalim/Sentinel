@@ -133,3 +133,7 @@ The other native checkboxes are unchanged for now.
 
 Also removed Nightscope's `ok` run badge: the Last sweep header only shows a
 badge for `never`, `error`, `partial` or another non-ok status.
+Follow-up: `peer-disabled:opacity-40` on the tick overrode its base `opacity-0`,
+so a disabled *unchecked* box still showed a faint check (the AI judge with no
+provider). The disabled rule now dims the tick's colour instead, and the box is
+empty until checked.

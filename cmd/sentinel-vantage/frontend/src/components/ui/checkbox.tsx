@@ -29,7 +29,7 @@ export const Checkbox = React.forwardRef<
     <Check
       aria-hidden
       strokeWidth={3}
-      className="pointer-events-none absolute inset-0 m-auto size-2.5 text-gold opacity-0 transition-opacity duration-100 peer-checked:opacity-100 peer-disabled:opacity-40"
+      className="pointer-events-none absolute inset-0 m-auto size-2.5 text-gold opacity-0 transition-opacity duration-100 peer-checked:opacity-100 peer-disabled:text-gold/40"
     />
   </span>
 ))
