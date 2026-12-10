@@ -620,7 +620,7 @@ export function Witness({
       )}
 
       {apps.length === 0 && status !== 'online' ? (
-        <section className="border border-seam bg-panel px-6 py-10 text-center">
+        <section className="border border-seam bg-transparent px-6 py-10 text-center shadow-[inset_0_1px_0_rgba(239,232,216,0.05)]">
           <h3 className="text-sm font-semibold text-ivory">Can’t read the app list</h3>
           <p className="mx-auto mt-1.5 max-w-md text-[13px] text-ash">
             The local core is not answering, so this screen cannot tell you whether apps exist. Start it
@@ -628,7 +628,7 @@ export function Witness({
           </p>
         </section>
       ) : apps.length === 0 ? (
-        <section className="border border-seam bg-panel px-6 py-10 text-center">
+        <section className="border border-seam bg-transparent px-6 py-10 text-center shadow-[inset_0_1px_0_rgba(239,232,216,0.05)]">
           <h3 className="text-sm font-semibold text-ivory">Add an app first</h3>
           <p className="mx-auto mt-1.5 max-w-md text-[13px] text-ash">
             A proof belongs to one app — a live URL or a source folder. Add it, then record the version
@@ -639,7 +639,7 @@ export function Witness({
           </Button>
         </section>
       ) : selected === null ? (
-        <section className="border border-seam bg-panel px-6 py-10 text-center">
+        <section className="border border-seam bg-transparent px-6 py-10 text-center shadow-[inset_0_1px_0_rgba(239,232,216,0.05)]">
           <p className="text-sm text-ash">Pick an app above to see its proof.</p>
         </section>
       ) : (
@@ -677,12 +677,12 @@ export function Witness({
 
             {loadingRecords ? (
               <div className="space-y-2">
-                <div className="h-[88px] animate-pulse border border-seam bg-panel motion-reduce:animate-none" aria-hidden />
-                <div className="h-[88px] animate-pulse border border-seam bg-panel motion-reduce:animate-none" aria-hidden />
+                <div className="h-[88px] animate-pulse border border-seam bg-ivory/[0.04] motion-reduce:animate-none" aria-hidden />
+                <div className="h-[88px] animate-pulse border border-seam bg-ivory/[0.04] motion-reduce:animate-none" aria-hidden />
                 <p role="status" className="sr-only">Reading records…</p>
               </div>
             ) : versions.length === 0 ? (
-              <div className="border border-seam bg-panel px-6 py-8">
+              <div className="border border-seam bg-transparent px-6 py-8 shadow-[inset_0_1px_0_rgba(239,232,216,0.05)]">
                 <h4 className="text-[14px] font-semibold text-ivory">
                   {cannotRead ? 'Records can’t be read right now' : 'No proof yet'}
                 </h4>
@@ -721,7 +721,7 @@ export function Witness({
                 )}
               </div>
             ) : (
-              <ol className="divide-y divide-seam border border-seam bg-panel">
+              <ol className="divide-y divide-seam border border-seam bg-transparent shadow-[inset_0_1px_0_rgba(239,232,216,0.05)]">
                 {versions.map((version) => {
                   const check = checks[version.proof.id]
                   return (
@@ -746,7 +746,7 @@ export function Witness({
             )}
           </section>
 
-          <section className="mt-6 border border-seam bg-panel">
+          <section className="mt-6 border border-seam bg-transparent shadow-[inset_0_1px_0_rgba(239,232,216,0.05)]">
             <button
               type="button"
               className="flex w-full flex-wrap items-center gap-3 px-5 py-4 text-left"

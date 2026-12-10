@@ -39,7 +39,10 @@ export function RecordSummary({
   const value = (text: string) => (unavailable ? 'Not available' : ready ? text : 'Reading…')
 
   return (
-    <section aria-labelledby="witness-first-proof" className="border border-seam bg-panel p-6">
+    <section
+      aria-labelledby="witness-first-proof"
+      className="border border-seam bg-transparent p-6 shadow-[inset_0_1px_0_rgba(239,232,216,0.05)]"
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="witness-first-proof" className="text-[13px] font-medium text-ivory">
           First proof

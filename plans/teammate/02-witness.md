@@ -230,3 +230,17 @@ The proof dialog had colour, but at 1 px strokes and with "not checked" and
 No palette changes: verdigris/gold/amber/ash only, ember stays out of Witness.
 Checked at 1440 in recorded, checking and verified states, plus a greyscale
 pass; `npm run build` passes. No backend or shared-contract changes.
+
+### Dec 10 — main screen matches the bordered, transparent treatment
+
+Witness was the only screen painting solid panels: the First proof summary, the
+Versions list, the empty states and the Evidence packs header all used
+`bg-panel` (`#18150f`), which made the badges and buttons inside read as filled
+chips. They now use `border border-seam bg-transparent` plus the standard inset
+top highlight, the same treatment as the Nightscope cards and the shell's
+`panelClass`. Rows keep `hover:bg-raised/30`, dividers, spacing and controls.
+Skeletons use a faint `bg-ivory/[0.04]` so the pulse stays visible.
+
+The proof dialog's own cards keep `bg-panel/40`: they sit on the basalt dialog
+surface, not on the canvas. `npm run build` passes; checked with the list,
+hover, empty and expanded Evidence packs.
