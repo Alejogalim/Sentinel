@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sentinel preflight — checks P1–P6 from WORKFLOW.md.
+# Sentinel preflight — checks P1–P6 from docs/archive/WORKFLOW.md.
 # Runs on macOS (Darwin) and Linux (Hyprland/X11 alike); tells you which
 # platform-specific half of P3 applies.
 #
@@ -212,6 +212,6 @@ fi
 if [ "$FAILED" -eq 0 ]; then
   printf '\n%s\n' "${GRN}No failures. Manual pass tests still to do are listed as notes above.${OFF}"
 else
-  printf '\n%s\n' "${RED}There are failures — see WORKFLOW.md for the fallback of each check.${OFF}"
+        printf '\n%s\n' "${RED}There are failures — see docs/archive/WORKFLOW.md for the fallback of each check.${OFF}"
 fi
 exit "$FAILED"

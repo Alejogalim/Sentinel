@@ -6,7 +6,7 @@ package carbon
 //
 // The catalog is deliberately conservative. It says what each change is worth
 // against an AI agent with a fixed budget, taken from
-// docs/superpowers/specs/2026-12-08-carbon-research.md, and what it costs. A
+// docs/archive/superpowers/specs/2026-12-08-carbon-research.md, and what it costs. A
 // technique whose real value is "buys an afternoon" is labelled low even when
 // it sounds impressive.
 

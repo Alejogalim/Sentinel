@@ -31,7 +31,7 @@ var redactRules = []redactRule{
 // placeholderRe recognizes a placeholder this package already inserted.
 var placeholderRe = regexp.MustCompile(`^\[[A-Z_]+_[0-9]+\]$`)
 
-// Redact replaces secrets and PII with stable placeholders before any cloud call (WORKFLOW.md contract).
+// Redact replaces secrets and PII with stable placeholders before any cloud call (docs/archive/WORKFLOW.md contract).
 func Redact(s string) (string, []Redaction) {
 	if s == "" {
 		return "", nil

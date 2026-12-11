@@ -1,6 +1,6 @@
 package carbon
 
-// Carbon v2 contract (docs/superpowers/specs/2026-12-08-carbon-v2-design.md).
+// Carbon v2 contract (docs/archive/superpowers/specs/2026-12-08-carbon-v2-design.md).
 //
 // Carbon v2 works on the selected app: Scan reads its folder and writes a
 // hardening plan drawn from a fixed catalog, Measure builds the app on a

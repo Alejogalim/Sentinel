@@ -32,7 +32,7 @@ export type CoreApp = {
   perimeter?: 'connected' | 'pending' | 'none'
 }
 
-/** One leak, per the WORKFLOW.md finding contract. */
+/** One leak, per the docs/archive/WORKFLOW.md finding contract. */
 export type Finding = {
   id: string
   /** The stable fingerprint: item ids are "D-" plus this, not the display id. */

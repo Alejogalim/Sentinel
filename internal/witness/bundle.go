@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Bundle is the on-disk <app>.witness.json, per the WORKFLOW.md contract.
+// Bundle is the on-disk <app>.witness.json, per the docs/archive/WORKFLOW.md contract.
 type Bundle struct {
 	V       int     `json:"v"`
 	Subject Subject `json:"subject"`

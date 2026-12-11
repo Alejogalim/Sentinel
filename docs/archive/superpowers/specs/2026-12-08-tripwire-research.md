@@ -75,7 +75,7 @@ Commits `7584841` (planted marks look like the app's own code) and `f81237e` (fr
 ### 2.1 Setup
 
 ```sh
-export S=/home/alejogalim/Documents/Projects/Sentinel
+export S="$(git rev-parse --show-toplevel)"
 mkdir -p /tmp/twres && cd /tmp/twres
 ( cd $S && git archive HEAD ) | tar -x -C /tmp/twres/src-repo        # repo copy, never the repo
 # throwaway driver: calls the real package (generate → preview → apply)

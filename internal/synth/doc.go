@@ -3,7 +3,7 @@
 // Perimeter serves a decoy row to a flagged session, and the row has to look like its
 // neighbours: real values, the app's own words, and an id in the app's own id format. A row
 // filled with zero values is dropped by a copying agent as junk, which is what the
-// 2026-12-08 measurement showed (docs/superpowers/specs/2026-12-08-tripwire-v3-design.md).
+// 2026-12-08 measurement showed (docs/archive/superpowers/specs/2026-12-08-tripwire-v3-design.md).
 //
 // Learn takes the records a response is made of, Record makes one more, and Plausible
 // checks that a record is indistinguishable from the real ones: every field present and

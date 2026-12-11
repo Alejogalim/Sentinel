@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* Visual identity — docs/superpowers/specs/2026-12-05-sentinel-design.md
+/* Visual identity — docs/design.md
    Black and gold. Ember only for detected attacks. Gold is earned: the metallic
    gradient appears only on the Sentinel mark and Perimeter's watch ring. */
 @theme {

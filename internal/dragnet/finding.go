@@ -2,7 +2,7 @@
 // bundle, logic that should have stayed on the server, source maps, endpoint
 // maps, prompts and debug leftovers.
 //
-// Findings follow the WORKFLOW.md contract exactly; the UI, Witness and Lineup
+// Findings follow the docs/archive/WORKFLOW.md contract exactly; the UI, Witness and Lineup
 // all read this shape.
 package dragnet
 
@@ -21,7 +21,7 @@ const (
 	Low      Severity = "low"
 )
 
-// Category is what kind of leak it is (WORKFLOW.md contract).
+// Category is what kind of leak it is (docs/archive/WORKFLOW.md contract).
 type Category string
 
 const (

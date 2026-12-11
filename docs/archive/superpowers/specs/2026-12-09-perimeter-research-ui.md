@@ -1,6 +1,6 @@
 # Perimeter / Live group — functional audit and information architecture
 
-Read-only audit. No repo edits, no git writes, no state-changing requests. The running dev stack (`:7710`, `:7701`, `:8000`, `:34115`) was read with GET/SSE only; a browser session on the Wails dev server was used for screenshots. Paths below are repo-relative to `/home/alejogalim/Documents/Projects/Sentinel`.
+Read-only audit. No repo edits, no git writes, no state-changing requests. The running dev stack (`:7710`, `:7701`, `:8000`, `:34115`) was read with GET/SSE only; a browser session on the Wails dev server was used for screenshots. Paths below are repo-relative to the repository root.
 
 **Evidence files:** `/tmp/perimeter-ui/live-perimeter.png`, `perimeter-detail.png`, `perimeter-all.png`, `live-maze.png`, `posture.png`, `settings.png`, `live-default.png`. Playwright ran from `demo/attacker/node_modules/playwright-core` with `/usr/bin/chromium`, headless, viewport 1600×1000.
 

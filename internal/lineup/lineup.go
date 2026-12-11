@@ -173,7 +173,7 @@ type WitnessRef struct {
 	Digest  string    `json:"digest"`
 }
 
-// Report is one clone comparison, per the WORKFLOW.md contract.
+// Report is one clone comparison, per the docs/archive/WORKFLOW.md contract.
 type Report struct {
 	ID      int64   `json:"id"`
 	CaseID  int64   `json:"caseId,omitempty"`

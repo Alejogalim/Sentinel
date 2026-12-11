@@ -26,7 +26,7 @@ const (
 // identifies as a generic HTTP library.
 const userAgent = "sentinel/1.0"
 
-// Provider is one OpenAI-compatible endpoint (WORKFLOW.md contract — do not change fields).
+// Provider is one OpenAI-compatible endpoint (docs/archive/WORKFLOW.md contract — do not change fields).
 type Provider struct {
 	Name, BaseURL, Model, APIKey string
 	Local                        bool
@@ -72,7 +72,7 @@ func (e *TruncatedError) Error() string {
 	return fmt.Sprintf("ai: %s: reply cut off by max_tokens (%d) before any text; reasoning models need a larger budget", e.provider, e.maxTokens)
 }
 
-// Client sends chat requests (WORKFLOW.md contract).
+// Client sends chat requests (docs/archive/WORKFLOW.md contract).
 type Client interface {
 	Chat(ctx context.Context, msgs []Message, opts ChatOpts) (Reply, error)
 }

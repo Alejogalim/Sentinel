@@ -14,7 +14,7 @@ import (
 // code identifiers survive in a source copy, and the app-visible ones (copy,
 // seed, route, response field, CSS name, page tag, storage key, error text,
 // config constant) also survive a rendered-page or API scrape, which is where
-// the real clones are made. See docs/superpowers/specs/2026-12-08-tripwire-research.md.
+// the real clones are made. See docs/archive/superpowers/specs/2026-12-08-tripwire-research.md.
 const (
 	KindCopy          = "copy"           // visible text on a screen users reach
 	KindRecord        = "record"         // a whole catalogue row for the app's own data source

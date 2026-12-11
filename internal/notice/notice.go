@@ -7,7 +7,7 @@
 // comparison, and every draft ends by saying it is not legal advice.
 //
 // The per-channel requirements come from
-// docs/superpowers/specs/2026-12-09-lineup-research-market.md, whose §2.1-2.4
+// docs/archive/superpowers/specs/2026-12-09-lineup-research-market.md, whose §2.1-2.4
 // and §5.3-5.6 are cited at each channel and each rule below.
 package notice
 

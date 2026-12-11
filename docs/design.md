@@ -1,6 +1,6 @@
 # Sentinel — Design
 
-Hackathon: BUILD 4 ALL (Devpost), Dec 5–12 2026, deadline **Dec 12, 8:00 PM PST**. Deliverables: working prototype, ≤3-min video, Devpost write-up. Judging: Impact 30%, Creativity 20%, CS 15%, Working demo 15%, Accessibility 10%, Presentation 10%. Targets: Grand Prize, Best AI/ML. Team: 2 (lead + guided teammate). Execution: [`WORKFLOW.md`](../../../WORKFLOW.md) and [`plans/`](../../../plans/).
+Hackathon: BUILD 4 ALL (Devpost), Dec 5–12 2026, deadline **Dec 12, 8:00 PM PST**. Deliverables: working prototype, ≤3-min video, Devpost write-up. Judging: Impact 30%, Creativity 20%, CS 15%, Working demo 15%, Accessibility 10%, Presentation 10%. Targets: Grand Prize, Best AI/ML. Team: 2 (lead + guided teammate). Execution: [`docs/archive/WORKFLOW.md`](archive/WORKFLOW.md) and [`docs/archive/plans/`](archive/plans/).
 
 ## 1. Intent
 

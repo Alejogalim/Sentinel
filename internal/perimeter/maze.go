@@ -36,7 +36,7 @@ func DefaultMazeDir() string {
 	return filepath.Join(filepath.Dir(maze.KeyPath()), "maze")
 }
 
-// Bundle is a Maze decoy bundle (WORKFLOW.md contract).
+// Bundle is a Maze decoy bundle (docs/archive/WORKFLOW.md contract).
 type Bundle struct {
 	V         int               `json:"v"`
 	App       string            `json:"app"`

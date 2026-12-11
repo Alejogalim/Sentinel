@@ -1,0 +1,224 @@
+name: Release
+
+# Tags build and publish a GitHub release. workflow_dispatch builds the same
+# artifacts and uploads them to the run only; it never creates a release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  vantage:
+    name: Vantage (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+            platform: linux/amd64
+            wails_args: -tags webkit2_41
+          - name: macos-universal
+            os: macos-latest
+            platform: darwin/universal
+            wails_args: ''
+          - name: windows-amd64
+            os: windows-latest
+            platform: windows/amd64
+            wails_args: -nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Install Wails CLI (version pinned in go.mod)
+        run: |
+          version=$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)
+          go install "github.com/wailsapp/wails/v2/cmd/wails@${version}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Ensure NSIS (Windows installer)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed" }
+          }
+          echo "${env:ProgramFiles(x86)}\NSIS" >> $env:GITHUB_PATH
+
+      # Nucleus ships beside the app on Windows: NSIS and the portable zip copy it
+      # from here. It is staged outside build/bin because `wails build -clean`
+      # wipes that directory before NSIS runs.
+      - name: Build nucleus (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p cmd/sentinel-vantage/build/nucleus
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o cmd/sentinel-vantage/build/nucleus/sentinel-nucleus.exe ./cmd/sentinel-nucleus
+
+      # The Makefile's binding run needs a core port other than the dev one
+      # and no nucleus autostart; mirror it so wails build behaves the same.
+      - name: Build Vantage
+        working-directory: cmd/sentinel-vantage
+        env:
+          SENTINEL_CORE_ADDR: 127.0.0.1:17712
+          SENTINEL_NUCLEUS_AUTOSTART: '0'
+        run: >-
+          wails build -clean -trimpath
+          -platform ${{ matrix.platform }}
+          ${{ matrix.wails_args }}
+
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          stage=$RUNNER_TEMP/stage
+          mkdir -p "$stage" release-assets
+          cp cmd/sentinel-vantage/build/bin/sentinel-vantage "$stage/"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$stage/sentinel-nucleus" ./cmd/sentinel-nucleus
+          cat > "$stage/INSTALL.txt" <<'EOF'
+          Sentinel Vantage, Linux x86-64
+
+          Run:  ./sentinel-vantage
+
+          Files:
+            sentinel-vantage  the app
+            sentinel-nucleus  the scheduler the app starts for Nightscope;
+                              keep it in the same folder as sentinel-vantage
+
+          Runtime dependencies (GTK 3 and WebKitGTK 4.1 are required):
+            Debian/Ubuntu: sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0
+            Arch:          sudo pacman -S gtk3 webkit2gtk-4.1
+            Fedora:        sudo dnf install gtk3 webkit2gtk4.1
+
+          Optional, used only by the features that call them:
+            git                 repository features
+            notify-send         desktop alerts (libnotify-bin on Debian/Ubuntu)
+            chromium or chrome  browser capture
+            bubblewrap (bwrap)  sandboxed test runs
+            node and npm        Dragnet and Carbon JavaScript checks
+            a terminal emulator agent handoff
+
+          This build is not code-signed.
+          EOF
+          tar -C "$stage" -czf release-assets/Sentinel-linux-amd64.tar.gz sentinel-vantage sentinel-nucleus INSTALL.txt
+
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          app="cmd/sentinel-vantage/build/bin/Sentinel Vantage.app"
+          mkdir -p release-assets
+          # Nucleus (scheduler) ships inside the bundle, as the Makefile does.
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o "$RUNNER_TEMP/nucleus-arm64" ./cmd/sentinel-nucleus
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/nucleus-amd64" ./cmd/sentinel-nucleus
+          lipo -create -output "$app/Contents/MacOS/sentinel-nucleus" "$RUNNER_TEMP/nucleus-arm64" "$RUNNER_TEMP/nucleus-amd64"
+          codesign --force --deep -s - "$app"
+          ditto -c -k --keepParent "$app" release-assets/Sentinel-macos-universal.zip
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'cmd/sentinel-vantage/build/bin'
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          $installer = Get-ChildItem "$bin/*-installer.exe" | Select-Object -First 1
+          Copy-Item $installer.FullName release-assets/Sentinel-windows-amd64-installer.exe
+          Compress-Archive -Path "$bin/sentinel-vantage.exe", 'cmd/sentinel-vantage/build/nucleus/sentinel-nucleus.exe' -DestinationPath release-assets/Sentinel-windows-amd64.zip
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.name }}
+          path: release-assets/
+          if-no-files-found: error
+
+  perimeter:
+    name: sentinel-perimeter (linux/${{ matrix.arch }})
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build static binary
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p release-assets
+          go build -trimpath -o release-assets/sentinel-perimeter-linux-${{ matrix.arch }} ./cmd/sentinel-perimeter
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-perimeter-${{ matrix.arch }}
+          path: release-assets/
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [vantage, perimeter]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
+          body: |
+            ## Sentinel ${{ github.ref_name }}
+
+            | Platform | Download |
+            |---|---|
+            | Linux x86-64 | `Sentinel-linux-amd64.tar.gz` |
+            | macOS (Apple Silicon and Intel) | `Sentinel-macos-universal.zip` |
+            | Windows x86-64 | `Sentinel-windows-amd64-installer.exe`, or `Sentinel-windows-amd64.zip` (portable) |
+            | Perimeter gateway, Linux | `sentinel-perimeter-linux-amd64`, `sentinel-perimeter-linux-arm64` |
+
+            Check downloads against `SHA256SUMS.txt`.
+
+            These builds are **unsigned**. macOS Gatekeeper and Windows SmartScreen show a warning on first launch. The README explains how to open the app.

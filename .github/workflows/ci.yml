@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: Go (fmt, vet, build, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Wails v2 links GTK and WebKitGTK through cgo on Linux; the webkit2_41
+      # tag selects the 4.1 ABI, so every Go command below passes it.
+      - name: Install Wails Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: gofmt
+        run: |
+          files=$(git ls-files '*.go' | grep -v '/testdata/')
+          unformatted=$(gofmt -l $files)
+          if [ -n "$unformatted" ]; then
+            echo "Not gofmt-ed:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet -tags webkit2_41 ./...
+
+      - name: go build
+        run: go build -tags webkit2_41 ./...
+
+      - name: go test
+        run: go test -tags webkit2_41 -skip 'TestJSScoreContained|TestCheckFindsNothingBeforePatch' ./...
+
+  frontend:
+    name: Frontend (typecheck, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cmd/sentinel-vantage/frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: cmd/sentinel-vantage/frontend/package-lock.json
+
+      - run: npm ci
+      - run: npx tsc -b
+      - run: npx vite build

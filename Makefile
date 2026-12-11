@@ -7,7 +7,7 @@ endif
 WAILS_FLAGS := $(if $(WAILS_TAGS),-tags $(WAILS_TAGS))
 -include .env   # local secrets (gitignored); exported to every target
 export
-.PHONY: dev build dist test demo tradequote studyforge vantage-lab clean hooks release-carbon stop bench-dragnet bench-tripwire
+.PHONY: dev build dist test tradequote studyforge vantage-lab clean hooks release-carbon stop bench-dragnet bench-tripwire
 
 # Ports `make dev` owns. A second `make dev` over a live one fails half-way
 # (the new core loses :7710 and the window says "core is not running").
@@ -82,21 +82,18 @@ build: hooks
 # It is not a notarized installer; the README says so.
 dist: build
 	@mkdir -p dist
-	@rm -rf dist/sentinel-nightscope-$(UNAME)-$(shell uname -m) dist/sentinel-nightscope-$(UNAME)-$(shell uname -m).zip
+	@rm -rf dist/sentinel-$(UNAME)-$(shell uname -m) dist/sentinel-$(UNAME)-$(shell uname -m).zip
 	@if [ "$(UNAME)" = "Darwin" ]; then \
-		mkdir -p "dist/sentinel-nightscope-$(UNAME)-$(shell uname -m)"; \
-		cp -R "bin/Sentinel Vantage.app" "dist/sentinel-nightscope-$(UNAME)-$(shell uname -m)/"; \
-		cp README.md "dist/sentinel-nightscope-$(UNAME)-$(shell uname -m)/README.md"; \
-		(cd dist && zip -qry "sentinel-nightscope-$(UNAME)-$(shell uname -m).zip" "sentinel-nightscope-$(UNAME)-$(shell uname -m)"); \
+		mkdir -p "dist/sentinel-$(UNAME)-$(shell uname -m)"; \
+		cp -R "bin/Sentinel Vantage.app" "dist/sentinel-$(UNAME)-$(shell uname -m)/"; \
+		cp README.md "dist/sentinel-$(UNAME)-$(shell uname -m)/README.md"; \
+		(cd dist && zip -qry "sentinel-$(UNAME)-$(shell uname -m).zip" "sentinel-$(UNAME)-$(shell uname -m)"); \
 	else \
-		mkdir -p "dist/sentinel-nightscope-$(UNAME)-$(shell uname -m)"; \
-		cp bin/sentinel-vantage bin/sentinel-nucleus README.md "dist/sentinel-nightscope-$(UNAME)-$(shell uname -m)/"; \
-		(cd dist && zip -qry "sentinel-nightscope-$(UNAME)-$(shell uname -m).zip" "sentinel-nightscope-$(UNAME)-$(shell uname -m)"); \
+		mkdir -p "dist/sentinel-$(UNAME)-$(shell uname -m)"; \
+		cp bin/sentinel-vantage bin/sentinel-nucleus README.md "dist/sentinel-$(UNAME)-$(shell uname -m)/"; \
+		(cd dist && zip -qry "sentinel-$(UNAME)-$(shell uname -m).zip" "sentinel-$(UNAME)-$(shell uname -m)"); \
 	fi
-	@echo "dist: $(PWD)/dist/sentinel-nightscope-$(UNAME)-$(shell uname -m).zip"
-
-demo:
-	@echo "demo: wired in Checkpoint 2"
+	@echo "dist: $(PWD)/dist/sentinel-$(UNAME)-$(shell uname -m).zip"
 
 # release-carbon: the hardened release Carbon measures. Garble obfuscates
 # Perimeter and Nucleus (literals + size-tuned metadata); Wails obfuscates

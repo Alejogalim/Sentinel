@@ -26,7 +26,7 @@ Source: read-only GETs. Timestamps are UTC.
 | id | name | kind | url / root | perimeter |
 |---:|---|---|---|---|
 | 1 | Tradequote | web | `http://localhost:8080/` | connected (`protectedUrl http://localhost:8000`) |
-| 3 | Tradequote source | desktop | `/home/alejogalim/Documents/Projects/Sentinel/demo/tradequote` | none |
+| 3 | Tradequote source | desktop | `demo/tradequote` | none |
 | 9 | Vantage Lab | web | `http://127.0.0.1:8091` | none |
 
 `GET /api/lineup/reports?appId=1` returns exactly three rows:

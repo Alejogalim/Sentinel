@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Bundle is the signed maze.bundle.json from the WORKFLOW.md contract.
+// Bundle is the signed maze.bundle.json from the docs/archive/WORKFLOW.md contract.
 type Bundle struct {
 	V        int    `json:"v"`
 	App      string `json:"app"`

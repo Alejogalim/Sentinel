@@ -27,7 +27,7 @@ type Route struct {
 }
 
 // Route kinds and decoy kinds are exported so Perimeter and the Vantage UI do not
-// have to retype the strings from the WORKFLOW contract.
+// have to retype the strings from the docs/archive/WORKFLOW.md contract.
 const (
 	RouteAPI  = "api"
 	RoutePage = "page"
@@ -567,7 +567,7 @@ var canaryStems = []string{
 
 var skuPrefixes = []string{"BM", "TX", "KQ", "ZV"}
 
-// PlaceholderCanaries synthesises canaries in the WORKFLOW example's style
+// PlaceholderCanaries synthesises canaries in the docs/archive/WORKFLOW.md example's style
 // (resolveTenantLedgerAliasV7, SKU BM-7741-Q). They are placeholders and are no
 // longer used by any production path: markSet never falls back to them.
 //

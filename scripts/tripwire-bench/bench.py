@@ -3,7 +3,7 @@
 
 The bench answers one question with numbers: when a copying agent rebuilds one of
 our demo apps, which of the marks Sentinel planted does the copy actually carry?
-It is the executable form of docs/superpowers/specs/2026-12-08-tripwire-v3-design.md
+It is the executable form of docs/archive/superpowers/specs/2026-12-08-tripwire-v3-design.md
 part D, and it never invents a number: every cell is a grep, a fetch or a decode.
 
   bench.py prepare --app tradequote --app studyforge

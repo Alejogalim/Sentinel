@@ -1,4 +1,4 @@
-# StudyForge demo app. Serves the built dist on :5174 (WORKFLOW ports).
+# StudyForge demo app. Serves the built dist on :5174 (docs/archive/WORKFLOW.md ports).
 # `serve` is what the demo and Vantage's "folder" app expect; `dev` is live reload.
 
 .PHONY: dev build serve deps clean

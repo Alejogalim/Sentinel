@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// testBundle is a minimal bundle in the WORKFLOW shape: an app name, honest
+// testBundle is a minimal bundle in the docs/archive/WORKFLOW.md shape: an app name, honest
 // files, and the decoys under test.
 func testBundle(decoys ...Decoy) Bundle {
 	return Bundle{

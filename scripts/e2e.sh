@@ -2,7 +2,7 @@
 # scripts/e2e.sh — end-to-end evidence for Sentinel T0–T6.
 #
 # Prints one PASS/FAIL/SKIP line per check with the value actually observed, so
-# the output can be pasted into docs/e2e-report.md as evidence, not assertion.
+# the output can be pasted into docs/archive/e2e-report.md as evidence, not assertion.
 # Re-runnable. Needs curl, jq, go and openssl. Nothing is installed and no
 # service is stopped; a throwaway Perimeter (fresh build, temporary key, a free
 # high port) is started to exercise the Vouch rule, and stopped on exit.

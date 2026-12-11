@@ -29,7 +29,7 @@ const (
 	KindUpstreamUp   Kind = "upstream_up"
 )
 
-// Event is one Perimeter event, as streamed over SSE (WORKFLOW.md contract).
+// Event is one Perimeter event, as streamed over SSE (docs/archive/WORKFLOW.md contract).
 // Client is the grouped client id (ip hash + user agent) when known.
 type Event struct {
 	TS      time.Time `json:"ts"`

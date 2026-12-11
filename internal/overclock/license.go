@@ -22,7 +22,7 @@ const (
 	PlanStudent   = "student"
 )
 
-// Claims is the signed payload (WORKFLOW.md: {email, plan, exp}).
+// Claims is the signed payload (docs/archive/WORKFLOW.md: {email, plan, exp}).
 type Claims struct {
 	Email string `json:"email"`
 	Plan  string `json:"plan"`

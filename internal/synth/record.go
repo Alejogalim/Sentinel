@@ -840,7 +840,7 @@ func (p Profile) checkValueWords(f Field, st Style, v any) error {
 
 // checkWords rejects a key or value carrying a word that makes it read as test data. The list is
 // the one the v3 contract enforces on every generated artefact
-// (docs/superpowers/specs/2026-12-08-tripwire-v3-design.md, "Rules").
+// (docs/archive/superpowers/specs/2026-12-08-tripwire-v3-design.md, "Rules").
 func checkWords(key string, v any) error {
 	if w := forbiddenWord(key); w != "" {
 		return fmt.Errorf("synth: field name %q contains %q", key, w)

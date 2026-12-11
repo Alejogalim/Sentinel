@@ -176,7 +176,7 @@ func Ensure(ctx context.Context, st *store.Store, app store.App, min int) ([]Can
 // clone cannot drop because the page it renders needs the row; the rest are the
 // visible sentences, displayed values, the storage key and style name a
 // render-and-rebuild copy keeps, closing with the code kinds and decoy route
-// Perimeter and Maze use. See docs/superpowers/specs/2026-12-08-tripwire-v3-design.md.
+// Perimeter and Maze use. See docs/archive/superpowers/specs/2026-12-08-tripwire-v3-design.md.
 const DefaultCount = 15
 
 // canaryKinds is the order a set is generated in. It is the package's kind

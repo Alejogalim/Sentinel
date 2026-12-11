@@ -199,7 +199,7 @@ func TestBundleSaveErrorIsWrapped(t *testing.T) {
 	}
 }
 
-// TestBundleJSONShape keeps us honest about the WORKFLOW contract: keys and types
+// TestBundleJSONShape keeps us honest about the docs/archive/WORKFLOW.md contract: keys and types
 // the other side reads must not drift.
 func TestBundleJSONShape(t *testing.T) {
 	b := Bundle{V: 1, App: "tradequote", Rotation: "2026-12-06", Files: map[string]string{"AGENTS.md": "x"}, Decoys: []Decoy{{Route: "/api/x", Kind: "endpoint", Body: "b", Canary: "c"}}}
