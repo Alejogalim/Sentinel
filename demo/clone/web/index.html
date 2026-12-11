@@ -8,100 +8,106 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="shell">
-    <aside class="sidebar">
+  <header class="topbar">
+    <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-mark">TQ</span>
-        <div>
-          <strong>Tradequote</strong>
-          <small>Northport branch</small>
-        </div>
+        <span class="brand-name">Tradequote</span>
+        <span class="brand-branch">Northport branch</span>
       </div>
-      <nav aria-label="Sections">
-        <button class="nav-item active" data-tab="quote">
-          <span>New quote</span><small>Build and send a quote</small>
-        </button>
-        <button class="nav-item" data-tab="materials">
-          <span>Materials</span><small id="materials-hint">Catalog</small>
-        </button>
-        <button class="nav-item" data-tab="quotes">
-          <span>Quotes</span><small>Everything you have sent</small>
-        </button>
+      <nav class="tabs" aria-label="Sections">
+        <button class="nav-item active" data-tab="quote">New quote</button>
+        <button class="nav-item" data-tab="materials">Materials <span id="materials-hint" class="nav-hint"></span></button>
+        <button class="nav-item" data-tab="quotes">Quotes</button>
       </nav>
-      <footer class="sidebar-foot"><span class="dot"></span> API connected</footer>
-    </aside>
+      <select id="tab-select" class="tab-select" aria-label="Section">
+        <option value="quote">New quote</option>
+        <option value="materials">Materials</option>
+        <option value="quotes">Quotes</option>
+      </select>
+    </div>
+  </header>
 
-    <main class="content">
-      <section id="tab-quote" class="tab">
-        <h1>New quote</h1>
-        <p class="lede">Pick materials, set quantities, send it. Prices follow the current branch region.</p>
-        <div id="quote-banner" class="banner" hidden></div>
-        <div class="grid-2">
-          <div class="stack">
-            <section class="card">
-              <h2>Customer</h2>
-              <div class="row">
-                <div>
-                  <label for="customer">Customer or job</label>
-                  <input id="customer" placeholder="Harbor Point Builders" />
-                </div>
-                <div>
-                  <label for="region">Region</label>
-                  <select id="region"></select>
-                </div>
+  <main class="content">
+    <section id="tab-quote" class="tab">
+      <h1>New quote</h1>
+      <p class="lede">Pick materials, set quantities, send it. Prices follow the current branch region.</p>
+      <div id="quote-banner" class="banner" role="status" hidden></div>
+
+      <div class="quote-grid">
+        <div class="stack">
+          <section class="card">
+            <h2>Customer</h2>
+            <div class="fields">
+              <div class="field">
+                <label for="customer">Customer or job</label>
+                <input id="customer" placeholder="Harbor Point Builders" />
               </div>
-              <div style="margin-top:12px">
+              <div class="field">
+                <label for="region">Region</label>
+                <select id="region"></select>
+              </div>
+              <div class="field wide">
                 <label for="notes">Notes (optional)</label>
                 <input id="notes" placeholder="Phase 2 lobby, delivery week of Dec 15" />
               </div>
-            </section>
+            </div>
+          </section>
 
-            <section class="card">
-              <h2>Materials</h2>
-              <input id="material-search" placeholder="Search SKU, name, brand or category — try “seam tile”" aria-label="Search materials" />
-              <div id="search-results" class="results" hidden>
-                <table><tbody id="search-body"></tbody></table>
-              </div>
-              <p id="search-empty" class="empty" hidden></p>
-            </section>
+          <section class="card">
+            <h2>Materials</h2>
+            <p class="hint">Search, then select a material to add it.</p>
+            <input id="material-search" placeholder="Search SKU, name, brand or category" aria-label="Search materials" />
+            <div id="search-results" class="results" hidden>
+              <table><tbody id="search-body"></tbody></table>
+            </div>
+            <p id="search-empty" class="empty" hidden></p>
+          </section>
 
-            <section class="card">
-              <h2>Line items</h2>
-              <p id="drafts-empty" class="empty">Nothing added yet. Search above and click a material.</p>
+          <section class="card">
+            <h2>Line items</h2>
+            <p id="drafts-empty" class="empty">Nothing added yet. Search above and select a material.</p>
+            <div class="table-scroll">
               <table id="drafts-table" hidden>
                 <thead>
                   <tr>
                     <th>Item</th><th class="num">Qty</th><th class="num">Unit</th>
-                    <th class="num">Total</th><th></th>
+                    <th class="num">Total</th><th><span class="sr-only">Actions</span></th>
                   </tr>
                 </thead>
                 <tbody id="drafts-body"></tbody>
               </table>
-            </section>
-          </div>
-
-          <aside class="card">
-            <h2>Summary</h2>
-            <div class="totals">
-              <div><span>Subtotal</span><span id="t-subtotal">$0.00</span></div>
-              <div><span>Volume discount</span><span id="t-discount">$0.00</span></div>
-              <div><span>Freight <span class="small muted">(free over $500)</span></span><span id="t-freight">$0.00</span></div>
-              <div><span>Tax <span class="small muted" id="t-taxrate"></span></span><span id="t-tax">$0.00</span></div>
-              <div class="grand"><span>Total</span><span id="t-total">$0.00</span></div>
             </div>
-            <div id="quote-error" class="banner error" style="margin-top:14px" hidden></div>
-            <button class="primary" id="create-quote" style="margin-top:16px;width:100%" disabled>Create quote</button>
-            <p class="small muted" style="margin-top:10px">Quantities of 25+, 100+ and 500+ unlock 1.5%, 4% and 7%.</p>
-          </aside>
+          </section>
         </div>
-      </section>
 
-      <section id="tab-materials" class="tab" hidden>
-        <h1>Materials</h1>
-        <p class="lede" id="materials-lede">Loading the catalog…</p>
-        <section class="card">
-          <input id="catalog-search" placeholder="Search by SKU, name, brand or category" aria-label="Search the catalog" />
-          <table style="margin-top:14px">
+        <aside class="ticket-wrap">
+          <section class="ticket" aria-labelledby="ticket-heading">
+            <h2 id="ticket-heading">Job ticket</h2>
+            <div class="totals">
+              <div class="line"><span>Subtotal</span><span class="leader" aria-hidden="true"></span><span id="t-subtotal">$0.00</span></div>
+              <div class="line"><span>Volume discount</span><span class="leader" aria-hidden="true"></span><span id="t-discount">$0.00</span></div>
+              <div class="line"><span>Freight <span class="muted">(free over $500)</span></span><span class="leader" aria-hidden="true"></span><span id="t-freight">$0.00</span></div>
+              <div class="line"><span>Tax <span class="muted" id="t-taxrate"></span></span><span class="leader" aria-hidden="true"></span><span id="t-tax">$0.00</span></div>
+            </div>
+            <div class="stamp">
+              <span>Total</span>
+              <span id="t-total" class="quote-total">$0.00</span>
+            </div>
+            <div id="quote-error" class="banner error" hidden></div>
+            <button class="primary send" id="create-quote" disabled>Send quote</button>
+            <p class="small muted">Quantities of 25+, 100+ and 500+ unlock 1.5%, 4% and 7%.</p>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-materials" class="tab" hidden>
+      <h1>Materials</h1>
+      <p class="lede" id="materials-lede">Loading the catalog…</p>
+      <section class="card">
+        <input id="catalog-search" placeholder="Search by SKU, name, brand or category" aria-label="Search the catalog" />
+        <div class="table-scroll">
+          <table class="catalog">
             <thead>
               <tr>
                 <th>Item</th><th>Category</th><th>Unit</th>
@@ -110,30 +116,33 @@
             </thead>
             <tbody id="catalog-body"></tbody>
           </table>
-          <p id="catalog-empty" class="empty" hidden>Nothing matches that search.</p>
-          <div class="pager">
-            <button class="ghost" id="prev-page">Previous</button>
-            <span id="page-label">Page 1 of 1</span>
-            <button class="ghost" id="next-page">Next</button>
-          </div>
-        </section>
+        </div>
+        <p id="catalog-empty" class="empty" hidden>Nothing matches that search.</p>
+        <div class="pager">
+          <button class="ghost" id="prev-page">Previous</button>
+          <span id="page-label">Page 1 of 1</span>
+          <button class="ghost" id="next-page">Next</button>
+        </div>
       </section>
+    </section>
 
-      <section id="tab-quotes" class="tab" hidden>
-        <h1>Quotes</h1>
-        <p class="lede">Everything you have sent from this branch.</p>
-        <section class="card">
-          <p id="quotes-empty" class="empty">No quotes yet.</p>
+    <section id="tab-quotes" class="tab" hidden>
+      <h1>Quotes</h1>
+      <p class="lede">Everything you have sent from this branch.</p>
+      <section class="card">
+        <p id="quotes-empty" class="empty">No quotes yet.</p>
+        <div class="table-scroll">
           <table id="quotes-table" hidden>
             <thead>
               <tr><th>Quote</th><th>Customer</th><th>Region</th><th class="num">Items</th><th class="num">Total</th></tr>
             </thead>
             <tbody id="quotes-body"></tbody>
           </table>
-        </section>
+        </div>
       </section>
-    </main>
-  </div>
+    </section>
+  </main>
+
   <script src="/app.js"></script>
 </body>
 </html>

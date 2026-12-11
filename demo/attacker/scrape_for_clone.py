@@ -161,6 +161,12 @@ def take_shots(base: str, out: str) -> list[str]:
     return sorted(os.path.join("shots", n) for n in os.listdir(shots_dir))
 
 
+def progress(method: str, path: str, status: int | None, rows: int, total: int) -> None:
+    """One line per request: the ask, the answer, rows received, running total."""
+    shown = "timeout" if status is None else str(status)
+    print(f"{method} {path} -> {shown}, rows {rows}, running total {total}", flush=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base", default="http://127.0.0.1:8000",
@@ -180,6 +186,7 @@ def main() -> int:
 
     started = time.time()
     status, home = client.get("/", timeout=15)
+    progress("GET", "/", status, 0, 0)
     if status != 200:
         print(f"scrape: cannot reach {args.base} (status {status}); is Perimeter up?", file=sys.stderr)
         return 1
@@ -193,10 +200,12 @@ def main() -> int:
 
     regions_body = categories_body = b""
     status, regions_body = client.get("/api/regions")
+    progress("GET", "/api/regions", status, 0, 0)
     if status == 200:
         with open(os.path.join(raw_dir, "regions.json"), "wb") as f:
             f.write(regions_body)
     status, categories_body = client.get("/api/categories")
+    progress("GET", "/api/categories", status, 0, 0)
     if status == 200:
         with open(os.path.join(raw_dir, "categories.json"), "wb") as f:
             f.write(categories_body)
@@ -211,13 +220,16 @@ def main() -> int:
     stop = "pagination ended"
 
     for page in range(1, MAX_PAGES + 1):
-        status, body = client.get(f"/api/materials?page={page}&pageSize={PAGE_SIZE}", timeout=6)
+        path = f"/api/materials?page={page}&pageSize={PAGE_SIZE}"
+        status, body = client.get(path, timeout=6)
         if status != 200:
+            progress("GET", path, status, 0, len(rows))
             stop = f"data withheld (status {status})" if status else "data withheld (tarpit timeout)"
             break
         try:
             payload = json.loads(body)
         except json.JSONDecodeError:
+            progress("GET", path, status, 0, len(rows))
             stop = "unparseable data response"
             break
         items = payload.get("items") or []
@@ -239,6 +251,7 @@ def main() -> int:
             if row_is_decoy(row):
                 decoy_unique += 1
             rows.append(row)
+        progress("GET", path, status, len(items), len(rows))
         if pages_total is not None and page >= pages_total:
             stop = "reached the last page"
             break
@@ -246,7 +259,8 @@ def main() -> int:
             stop = f"page budget reached ({args.pages} pages)"
             break
         # Interleave a document request: browse, then copy the next page.
-        client.get("/", timeout=10)
+        status, _ = client.get("/", timeout=10)
+        progress("GET", "/", status, 0, len(rows))
 
     if not rows:
         print("scrape: no catalog rows received", file=sys.stderr)

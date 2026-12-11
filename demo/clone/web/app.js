@@ -336,6 +336,7 @@ async function boot() {
     renderDrafts()
   })
   $('#create-quote').addEventListener('click', createQuote)
+  $('#tab-select').addEventListener('change', (e) => showTab(e.target.value))
 
   showTab('quote')
   renderDrafts()
