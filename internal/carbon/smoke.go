@@ -32,7 +32,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
@@ -399,7 +398,7 @@ func smokeStartGo(ctx context.Context, t *Tree, out BuildOutput, serve Serve, al
 	cmd := exec.CommandContext(runCtx, out.Binary, args...)
 	cmd.Dir = t.Dir
 	cmd.Env = append(os.Environ(), env...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	tail := &testrunBuffer{max: 4000}
 	cmd.Stdout, cmd.Stderr = tail, tail
 	if err := cmd.Start(); err != nil {
@@ -413,7 +412,7 @@ func smokeStartGo(ctx context.Context, t *Tree, out BuildOutput, serve Serve, al
 	}()
 	stop := func() {
 		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = killProcessGroup(cmd)
 		}
 		cancel()
 		select {
@@ -470,10 +469,10 @@ func smokeWebDirFlag(ctx context.Context, binary, run string) string {
 	hctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(hctx, binary, "-h")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	out, _ := cmd.CombinedOutput()
 	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = killProcessGroup(cmd)
 	}
 	return smokeFlagIn(string(out))
 }

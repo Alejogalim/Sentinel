@@ -31,6 +31,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
 
+      # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor, so
+      # the headless Chrome the browser tests start dies with "No usable
+      # sandbox". Lift the restriction for the runner before running the tests.
+      - name: Allow Chrome's sandbox (Ubuntu AppArmor)
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
       - name: gofmt
         run: |
           files=$(git ls-files '*.go' | grep -v '/testdata/')

@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/dop251/goja"
@@ -324,8 +323,7 @@ func MaybeServeScore() {
 // more than 1 GiB of address space at startup, so an absolute 1 GiB cap would
 // kill the runtime itself) and allocation bombs die with the process.
 func serveScore() {
-	limit := &syscall.Rlimit{Cur: scorerAddressLimit(), Max: scorerAddressLimit()}
-	_ = syscall.Setrlimit(syscall.RLIMIT_AS, limit)
+	capScorerAddressSpace()
 
 	var req scoreRequest
 	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {

@@ -21,7 +21,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -259,10 +258,10 @@ func testrunRunCommand(ctx context.Context, treeDir, dir string, argv []string) 
 	cmd := exec.CommandContext(ctx, full[0], full[1:]...)
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			return killProcessGroup(cmd)
 		}
 		return nil
 	}
@@ -270,7 +269,7 @@ func testrunRunCommand(ctx context.Context, treeDir, dir string, argv []string) 
 	cmd.Stdout, cmd.Stderr = out, out
 	runErr := cmd.Run()
 	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = killProcessGroup(cmd)
 	}
 	return out.buf, runErr, prefix != nil
 }
